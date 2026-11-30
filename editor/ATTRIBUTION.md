@@ -1,7 +1,7 @@
 # Attribution
 
 Every non-code asset in FilmCraft, with its author, source and licence. Each file listed here also has
-a `<file>.attribution` sidecar with full details. The rules are in [AGENTS.md](AGENTS.md) §1: no Adobe
+a `<file>.attribution` sidecar with full details. The rules are in [clean-room.md](https://github.com/storytold/craft-contrib/blob/main/standards/clean-room.md): no Adobe
 iconography, images or other Adobe assets; open licences only; every asset attributed.
 `cargo xtask assets` checks that this index and the sidecars cover every asset in the repository.
 
@@ -36,12 +36,18 @@ iconography, images or other Adobe assets; open licences only; every asset attri
 | `docs/images/filmcraft-keyframes.png` | FilmCraft contributors | Original work: FilmCraft screenshot; frames from Night of the Living Dead (1968, public domain) | MIT OR Apache-2.0; film frames public domain |
 | `docs/images/filmcraft-export.png` | FilmCraft contributors | Original work: FilmCraft screenshot; frame from Night of the Living Dead (1968, public domain) | MIT OR Apache-2.0; film frames public domain |
 | `docs/images/filmcraft-assembly.png` | FilmCraft contributors | Original work: FilmCraft screenshot; frames from Carnival of Souls (1962), Night of the Living Dead (1968), thumbnails of all demo media | MIT OR Apache-2.0; film frames public domain |
+| `docs/images/filmcraft-script-window.png` | @whatever-industries | Original work: user-provided FilmCraft Script window screenshot with synthetic test media and an original smoke-test script | MIT OR Apache-2.0 |
 | `docs/images/filmcraft-color-panel.png` | FilmCraft contributors | Original work: FilmCraft UI crop (color grading panel) | MIT OR Apache-2.0 |
 | `docs/images/filmcraft-scopes.png` | FilmCraft contributors | Original work: FilmCraft UI crop (scopes of a Charade (1963) frame, public domain) | MIT OR Apache-2.0 |
 | `docs/images/filmcraft-effects.png` | FilmCraft contributors | Original work: FilmCraft screenshot crop; NASA Earth Views (US Government work, public domain) | MIT OR Apache-2.0; footage public domain |
 | `docs/images/filmcraft-timeline.png` | FilmCraft contributors | Original work: FilmCraft UI crop; thumbnails from Night of the Living Dead (1968) and Carnival of Souls (1962), CC0 Chopin waveform | MIT OR Apache-2.0; film frames public domain |
 | `packaging/macos/dmg/background.svg` | @XusBadia | Original work: FilmCraft macOS DMG window background, derived from the FilmCraft app icon (`assets/app-icon/filmcraft.svg`); rendered to `background.tiff` by `packaging/macos/dmg/generate.py` | MIT OR Apache-2.0 (`LICENSE-MIT`, `LICENSE-APACHE`) |
 | `packaging/macos/dmg/background.tiff` | @XusBadia | Rendered from `packaging/macos/dmg/background.svg` by `packaging/macos/dmg/generate.py` | MIT OR Apache-2.0 (`LICENSE-MIT`, `LICENSE-APACHE`) |
+| `assets/app-icon/filmcraft-nightly.png` | Brandon Thomas (FilmCraft owner) | Derived from the FilmCraft app icon: only the background contribution is recoloured for the Nightly channel (deep field `#3c2a63`); artwork, alpha and padding unchanged; native 256 px | MIT OR Apache-2.0 (upstream FilmCraft's icon licence; the nightly icon is unused by this fork's builds) |
+| `assets/app-icon/filmcraft-nightly-1024.png` | Brandon Thomas (FilmCraft owner) | Nightly recolour of `filmcraft-1024.png`; 1024 px master on the Apple icon grid | MIT OR Apache-2.0 (upstream FilmCraft's icon licence; the nightly icon is unused by this fork's builds) |
+| `assets/app-icon/filmcraft-nightly.ico` | Brandon Thomas (FilmCraft owner) | Nightly recolour of the FilmCraft app icon, Windows .ico (16-256 px); embedded in `filmcraft.exe` for the nightly channel only | MIT OR Apache-2.0 (upstream FilmCraft's icon licence; the nightly icon is unused by this fork's builds) |
+| `assets/app-icon/filmcraft-nightly.icns` | Brandon Thomas (FilmCraft owner) | Nightly recolour of the FilmCraft app icon, macOS .icns (16-1024 px PNG slots) | MIT OR Apache-2.0 (upstream FilmCraft's icon licence; the nightly icon is unused by this fork's builds) |
+| `assets/app-icon/filmcraft-nightly-macos-512.png` | Brandon Thomas (FilmCraft owner) | Nightly recolour of `filmcraft-macos-512.png`; the runtime Dock icon of FilmCraft Nightly | MIT OR Apache-2.0 (upstream FilmCraft's icon licence; the nightly icon is unused by this fork's builds) |
 
 ## Golden test images
 
@@ -100,6 +106,7 @@ is traced or derived from Adobe artwork.
 | Asset | Where |
 |---|---|
 | UI icons (tools, transport, panels, header) | `crates/ui-egui/src/icons.rs`: vector paths on a 16×16 grid |
+| Script window marks, candle outlines, off-screen notation, and thumbnail frames | `crates/ui-egui/src/panels/script/canvas.rs`: original generic vector shapes drawn with the egui painter |
 | Source and Program range braces and trim hover cues | `crates/ui-egui/src/panels/monitor.rs` and `source_range.rs`: original generic vector shapes by FilmCraft contributors, MIT OR Apache-2.0; no third-party artwork |
 | Align / distribute / paragraph-alignment glyphs in the graphics panel | `crates/ui-egui/src/panels/graphics.rs` (`align_glyph`): bars and lines drawn with the egui painter |
 | Demo footage (ocean sunset, aurora, city night, dunes, forest, plasma), bars and tone, counting leader, colour matte | `crates/media/src/generators.rs` |

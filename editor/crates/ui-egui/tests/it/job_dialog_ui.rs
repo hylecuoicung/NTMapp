@@ -33,11 +33,7 @@ impl Driver {
         let (tx, rx) = channel();
         let app = FilmcraftApp::new(s).with_control(rx);
         let snapshots = std::env::var_os("FILMCRAFT_UI_SNAPSHOT_DIR").map(std::path::PathBuf::from);
-        let mut b = Harness::builder().with_size(egui::vec2(1600.0, 980.0)).with_step_dt(1.0 / 60.0).with_max_steps(10_000);
-        if snapshots.is_some() {
-            b = b.wgpu();
-        }
-        let harness = b.build_eframe(move |_cc| app);
+        let harness = crate::support::build(crate::support::with_snapshots(crate::support::builder().with_step_dt(1.0 / 60.0)), app);
         let mut d = Driver { harness, tx, window: Vec::new(), snapshots };
         d.frames(4);
         d
