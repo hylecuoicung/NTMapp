@@ -214,7 +214,7 @@ pub fn quiet_cut(samples: &[f32], rate: u32, keep_later: bool, pad: usize, near:
             let (from, to) = (at(*a), at(*b));
             // the handle on the kept word's side; the other side keeps a guard
             let guard = ((to - from) / 2).min((f64::from(rate) * GUARD_SECONDS) as usize);
-            let cut = if keep_later { to.saturating_sub(pad).max(from + guard) } else { (from + pad).min(to - guard) };
+            let cut = if keep_later { to.saturating_sub(pad).max(from + guard) } else { from.saturating_add(pad).min(to - guard) };
             return Some(Quiet { cut, from, to, gap: true });
         }
         // No silence: the actor starts on the call. The dip nearest to where the transcript puts
@@ -372,6 +372,19 @@ fn marker_p(p: &Value, cmd: &str) -> Result<Option<String>> {
     }
 }
 
+/// Word ranges in order, those that overlap or touch made one: between them there is no cut.
+fn joined(mut ranges: Vec<(usize, usize)>) -> Vec<(usize, usize)> {
+    ranges.sort_unstable();
+    let mut out: Vec<(usize, usize)> = Vec::new();
+    for (a, b) in ranges {
+        match out.last_mut() {
+            Some(last) if a <= last.1.saturating_add(1) => last.1 = last.1.max(b),
+            _ => out.push((a, b)),
+        }
+    }
+    out
+}
+
 fn text_of(words: &[&SeqWord], range: impl Iterator<Item = usize>) -> String {
     range.filter_map(|i| words.get(i)).map(|w| w.text.as_str()).collect::<Vec<_>>().join(" ")
 }
@@ -419,7 +432,7 @@ pub fn trim_takes(s: &mut Session, p: &Value) -> Result<Value> {
         // takes as positions in `own`
         let (takes, unsure, found): (Vec<(usize, usize)>, Vec<usize>, bool) = match &keep {
             Some(k) => match k.get(clip) {
-                Some(given) => (given.iter().filter_map(|(a, b)| idx.binary_search(a).ok().zip(idx.binary_search(b).ok())).collect(), Vec::new(), true),
+                Some(given) => (joined(given.iter().filter_map(|(a, b)| idx.binary_search(a).ok().zip(idx.binary_search(b).ok())).collect()), Vec::new(), true),
                 None => continue,
             },
             None => {
@@ -651,8 +664,11 @@ mod tests {
         let samples = sound(4.0, &[(1.0, 1.6, 0.5), (2.0, 3.0, 0.5)]);
         for keep_later in [true, false] {
             for near in [0, usize::MAX] {
-                let q = quiet_cut(&samples, RATE, keep_later, usize::MAX, near).unwrap();
-                assert!(q.from <= q.cut && q.cut <= q.to && q.to <= samples.len(), "{q:?}");
+                // the whole sound, and a part of it whose silence does not start at sample 0
+                for part in [&samples[..], &samples[at(1.2)..at(2.4)]] {
+                    let q = quiet_cut(part, RATE, keep_later, usize::MAX, near).unwrap();
+                    assert!(q.from <= q.cut && q.cut <= q.to && q.to <= part.len(), "{q:?}");
+                }
             }
         }
     }
@@ -764,6 +780,12 @@ mod tests {
         let mut s = session(TAKE);
         s.execute("transcript.trimTakes", json!({"keep": [{"from": 1, "to": 3}]})).unwrap();
         assert_eq!(words(&mut s), ["action!", "Xin", "chào."]);
+
+        // ranges that overlap or touch are one range: nothing between them is cut
+        let mut s = session(TAKE);
+        let r = s.execute("transcript.trimTakes", json!({"keep": [{"from": 1, "to": 4}, {"from": 2, "to": 3}, {"from": 5}]})).unwrap();
+        assert_eq!(words(&mut s), ["action!", "Xin", "chào.", "Cut!", "Ok."], "{r}");
+        assert_eq!(r["clips"][0]["kept"].as_array().map(Vec::len), Some(1), "{r}");
 
         // a spelling the recogniser made up, and a built-in call switched off
         let mut s = session(&[("Ắc", 0.2, 0.4), ("xừn", 0.4, 0.8), ("Cắt", 1.3, 1.6), ("hành.", 1.6, 2.0), ("Kít!", 2.6, 2.9)]);
