@@ -76,6 +76,8 @@ ntm-brand = { workspace = true }
 winresource = "0.1"
 
 [target.'cfg(windows)'.dependencies]
+# NTMapp: the same winit as eframe, to set the title bar's theme when the window is created (main.rs, `ChromeTheme`).
+winit = { version = "0.30", default-features = false }
 craft-update = { workspace = true }
 # graphics/probe.rs: the display drivers' names and versions, so a driver update tests the
 # graphics start again (MIT).

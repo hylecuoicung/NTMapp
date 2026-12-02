@@ -337,6 +337,10 @@ fn main() -> eframe::Result {
         let mut options = native_options(launch.control_port.is_some());
         // Before eframe creates the wgpu instance (e.g. no OpenGL on Windows, see graphics.rs).
         graphics::apply(&mut options, graphics.mode(), backend_override);
+        // NTMapp: the title bar starts in the theme the saved preferences select (`ChromeTheme`).
+        let appearance_mode =
+            data_root.as_ref().map(|dir| filmcraft_engine::autosave::Preferences::load(&dir.join("preferences.json")).appearance.appearance_mode);
+        options.viewport_hooks = Some(Arc::new(ChromeTheme(chrome_theme(appearance_mode.as_deref().unwrap_or("dark")))));
         let app_created = Arc::new(AtomicBool::new(false));
         let creator = app_creator(launch.clone(), graphics.clone(), Arc::clone(&app_created), session_notice.clone());
         let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| eframe::run_native(filmcraft_ui_egui::os_window::name(), options, creator)));
@@ -454,6 +458,30 @@ fn relaunch_args(args: impl IntoIterator<Item = std::ffi::OsString>, mode: graph
 /// The message of a caught panic, if it has one.
 fn panic_text(panic: &(dyn std::any::Any + Send)) -> &str {
     panic.downcast_ref::<String>().map(String::as_str).or_else(|| panic.downcast_ref::<&str>().copied()).unwrap_or("no message")
+}
+
+/// NTMapp: gives the main window's title bar the app's theme when the window is created. egui
+/// sets the window theme only after the first frame, when the window already shows, and Windows
+/// does not repaint a title bar whose theme changes then: it stayed light until the window was
+/// next activated.
+struct ChromeTheme(Option<winit::window::Theme>);
+
+impl eframe::ViewportHooks for ChromeTheme {
+    fn window_created(&self, viewport: egui::ViewportId, window: &winit::window::Window) {
+        if viewport == egui::ViewportId::ROOT {
+            window.set_theme(self.0);
+        }
+    }
+}
+
+/// The title bar theme for Settings ▸ Appearance ▸ Appearance Mode: dark or light, and the
+/// system's own (`None`) for Auto.
+fn chrome_theme(appearance_mode: &str) -> Option<winit::window::Theme> {
+    match appearance_mode {
+        "light" => Some(winit::window::Theme::Light),
+        "auto" => None,
+        _ => Some(winit::window::Theme::Dark),
+    }
 }
 
 /// The main window's options; built for each start attempt (they hold a one-shot hook).
