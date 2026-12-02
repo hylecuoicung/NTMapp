@@ -96,7 +96,8 @@ File ▸ Import and links the media by its paths (Link Media asks when the paths
 ([`crates/automation/src/editing_rules.md`](../crates/automation/src/editing_rules.md), in Vietnamese,
 the same for every team and brand): rough cuts, the director's calls (action, cut, ok) told apart
 from dialogue, choosing takes, track layout, the effects that survive the Premiere Pro handoff, and
-what to deliver. They are appended to the server instructions, returned by the `editing_rules`
+what to deliver. Takes are cut with `transcript.trimTakes` (also this fork), which places the cuts
+in the clip's sound so that no part of a call stays. They are appended to the server instructions, returned by the `editing_rules`
 tool, and pointed at from `command_run` and `command_batch`, since not every AI app shows server
 instructions to its model. What the user asks in the chat comes first. Changing the rules means
 editing that file and shipping a new build.

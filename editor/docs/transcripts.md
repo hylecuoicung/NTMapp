@@ -31,6 +31,7 @@ the control channel and MCP agents can do the same.
 | `transcript.extract` / `transcript.lift` | Extract (ripple) or lift the words' frames on the targeted tracks. |
 | `transcript.renameSpeaker` | Rename a speaker by name (every transcript) or by index in one `item`. |
 | `transcript.removeFillers` | Ripple-delete filler words (`fillers`, default um/uh/erm/…; phrases such as "you know" allowed). |
+| `transcript.trimTakes` | This fork: keep the performance of each take and ripple-delete the director's calls around it (ready, action, cut; `start`, `ready`, `end` replace the built-in word lists). Cuts are placed in the clip's sound, in the silence next to the kept words, with `padSeconds` of handle; a cut that has no silence there is placed in the dip between the two words, reported (`startsIn` / `endsIn`) and, with `marker`, marked. `keep` gives the word ranges to keep instead; `dryRun` reports without editing. |
 | `transcript.removePauses` | Ripple-delete pauses longer than `minSeconds`, keeping `keepSeconds` of air on both sides. |
 | `transcript.createCaptions` | Lay the words out as captions on a new caption track (`maxChars`, `lines`, `minSeconds`, `maxSeconds`, `gapFrames`). |
 | `transcript.models` / `transcript.downloadModel` | List the speech models (size, licence, installed) / download one. |

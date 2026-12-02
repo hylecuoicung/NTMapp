@@ -524,9 +524,23 @@ async fn the_team_editing_rules_reach_every_client() {
     let text = r["result"]["content"][0]["text"].as_str().unwrap();
     assert_eq!(text, EDITING_RULES);
     // the rules this team asked for: director's calls, telling them from dialogue, Vietnamese transcripts
-    for want in ["\"action\"", "\"cut\"", "\"ok\"", "Phân biệt tiếng hô của đạo diễn với lời thoại", "\"language\": \"vi\"", "file.exportPremiere"]
-    {
+    for want in [
+        "\"action\"",
+        "\"ready\"",
+        "\"cut\"",
+        "\"ok\"",
+        "Phân biệt tiếng hô của đạo diễn với lời thoại",
+        "\"language\": \"vi\"",
+        "file.exportPremiere",
+        "transcript.trimTakes",
+    ] {
         assert!(text.contains(want), "the rules lack {want}");
+    }
+    // the command the rules cut takes with exists, with the parameters they name
+    let list = c.call(4, "command_list", json!({"filter": "transcript.trimTakes"})).await;
+    let listed = list["result"]["content"][0]["text"].as_str().unwrap_or_default();
+    for want in ["transcript.trimTakes", "dryRun", "keep", "marker", "padSeconds"] {
+        assert!(listed.contains(want), "{want}: {list}");
     }
     let r = c.call(3, "editing_rules", json!({"topic": "cuts"})).await;
     assert_eq!(r["error"]["code"], -32602, "{r}");

@@ -19,19 +19,38 @@
 
 Các từ hay gặp. Whisper có thể viết theo nhiều kiểu, nên tìm cả các biến thể:
 
-- **Bắt đầu:** "action", "ác-sần", "ắc sần", "diễn", "bắt đầu", "máy", "máy chạy", "rolling", "camera", "speed", "chuẩn bị", "vào vị trí", "im lặng", "yên lặng", "một hai ba", "3 2 1".
+- **Chuẩn bị:** "ready", "sẵn sàng", "chuẩn bị", "máy", "máy chạy", "rolling", "camera", "speed", "vào vị trí", "im lặng", "yên lặng", "một hai ba", "3 2 1".
+- **Bắt đầu:** "action", "ác-sần", "ắc sần", "diễn", "bắt đầu".
 - **Kết thúc:** "cut", "cắt", "cát", "kát", "dừng", "stop".
 - **Nhận xét sau take:** "ok", "okay", "oke", "ô kê", "được", "được rồi", "tốt", "đẹp", "qua", "lại", "làm lại", "lần nữa", "thêm lần nữa".
 - **Đọc số cảnh/take:** "take …", "cảnh … lần …".
 
-Cách cắt:
+Phần dùng được của một take nằm giữa tiếng "action" (hoặc "diễn") và tiếng "cut" (hoặc "cắt") của đạo diễn.
 
-- Phần dùng được của một take nằm giữa tiếng "action" (hoặc "diễn") và tiếng "cut" (hoặc "cắt") của đạo diễn.
-  - Bỏ từ đầu clip đến trước câu thoại đầu tiên sau "action".
-  - Bỏ từ tiếng "cut" đến hết clip.
-  - Chừa 6 frame trước câu đầu và 6 frame sau câu cuối để editor còn chỗ chỉnh.
-- Take mở đầu bằng hành động không lời: giữ từ khoảng 0,5 giây sau tiếng "action". Xem khung hình (`render_frame` với `seconds`) để chắc diễn viên đã vào vai.
-- Không bao giờ đưa "ok", "cut", "cắt", "được", "lại", "dừng" vào `transcript.removeFillers`. Lệnh đó xóa mọi chỗ có từ đó, kể cả trong lời thoại. Xác định từng chỗ một, rồi bỏ bằng `transcript.extract` (hoặc `transcript.lift` nếu cần giữ khoảng trống).
+### Cắt bằng `transcript.trimTakes`
+
+Không tự cắt tiếng hô bằng `transcript.extract` hay bằng thời gian của từng chữ. Thời gian chữ trong transcript chỉ là ước lượng: cắt theo nó thì còn dính đuôi tiếng "action", tiếng "ready" hoặc đầu tiếng "cut". Lệnh `transcript.trimTakes` đo âm thanh thật của clip để đặt điểm cắt, và bỏ mọi thứ từ mép clip đến điểm cắt, không chỉ riêng chữ đó.
+
+1. **Chạy thử:** `transcript.trimTakes` với `{"dryRun": true}`. Chưa có gì bị cắt. Đọc kết quả:
+   - `clips[].kept`: các đoạn sẽ giữ của từng clip (`text`, và chỉ số chữ `from`, `to`). `removed`: phần sẽ bỏ.
+   - `unsure`: tiếng "cắt", "dừng", "cut"… nằm giữa cảnh, có thể là lời thoại. Lệnh không cắt ở đó.
+   - `untouched`: clip không nhận ra tiếng hô nào. Đọc chữ của clip đó bằng `transcript.inspect`: Whisper có thể đã viết tiếng hô theo kiểu khác (ví dụ "ắc xừn", "ách sừn", "kắt").
+   - `calls`: các từ lệnh đang coi là tiếng hô (`start` bắt đầu, `ready` chuẩn bị, `end` kết thúc).
+   - `note`: clip có tiếng hô nhưng không có chữ nào ở giữa (take không lời, hoặc take bỏ dở). Lệnh để nguyên clip đó.
+2. **Sửa rồi chạy thử lại** cho tới khi `kept` và `removed` đúng:
+   - Whisper viết tiếng hô kiểu khác: truyền `"start"`, `"ready"` hoặc `"end"` gồm các từ trong `calls` cộng thêm kiểu viết mới. Danh sách truyền vào thay cho danh sách có sẵn.
+   - Một từ có sẵn trùng với lời thoại của video này (ví dụ video nấu ăn nói "cắt hành"): truyền danh sách đã bỏ từ đó.
+   - Chỗ phải đọc và xem hình mới phân biệt được (mục "Phân biệt…" bên dưới, ví dụ "ok" của đạo diễn ở cuối clip không có tiếng "cut", hoặc "ok" của diễn viên): truyền `"keep": [{"from": <chữ đầu>, "to": <chữ cuối>}]`. Clip có đoạn trong `keep` chỉ giữ đúng các đoạn đó. Clip khác không bị đụng tới.
+3. **Chạy thật:** bỏ `dryRun`, thêm `"marker": "Kiểm tra: tiếng hô sát lời thoại"`.
+   - Có khi đạo diễn hô "action" xong diễn viên vào thoại liền, hoặc hô "cut" đè lên chữ cuối: không có khoảng lặng nào để cắt. Lệnh vẫn cắt, ở chỗ âm thanh trũng nhất giữa hai chữ, và đặt marker vàng tên như trên tại điểm cắt đó. Hai giọng đè lên nhau thì không điểm cắt nào tách sạch được, nên người dựng phải nghe lại các chỗ này.
+   - Trong kết quả, take có `startsIn` hoặc `endsIn` khác `"silence"` là các take đó. Ghi chúng vào báo cáo cuối.
+   - Sau khi chạy thật, chỉ số chữ thay đổi: gọi lại `transcript.inspect` trước khi làm tiếp.
+4. **Khoảng chừa:** lệnh chừa 0,2 giây trước câu đầu và sau câu cuối, và không bao giờ lấn vào tiếng hô. Cảnh có diễn xuất không lời ngay trước câu đầu hoặc sau câu cuối (bước vào, nhìn, im lặng) thì truyền `"padSeconds"` lớn hơn, tối đa 2.
+
+Các trường hợp còn lại:
+
+- Take không lời (kết quả có `note`): tự cắt, giữ từ khoảng 0,5 giây sau khi tiếng "action" kết thúc đến khoảng 0,5 giây trước tiếng "cut". Xem khung hình (`render_frame` với `seconds`) để chắc diễn viên đã vào vai.
+- Không bao giờ đưa "ok", "cut", "cắt", "được", "lại", "dừng" vào `transcript.removeFillers`. Lệnh đó xóa mọi chỗ có từ đó, kể cả trong lời thoại.
 
 ### Phân biệt tiếng hô của đạo diễn với lời thoại
 
@@ -50,7 +69,7 @@ Cách cắt:
    - Diễn viên thả lỏng, ra khỏi vai, quay ra ngoài hoặc nhìn về phía đạo diễn: tiếng hô.
 5. **Độ tin cậy.** Đạo diễn thường đứng xa mic, giọng nhỏ, nên `confidence` hay thấp. Đây chỉ là dấu hiệu phụ.
 
-Vẫn không chắc thì KHÔNG cắt. Đặt marker (`markers.add`, `"color": "Yellow"`) tại từ đó, tên "Kiểm tra: tiếng hô hay lời thoại?", rồi ghi vào báo cáo cuối.
+Vẫn không chắc thì KHÔNG cắt: giữ từ đó lại (đưa nó vào đoạn `keep`). Đặt marker (`markers.add`, `"color": "Yellow"`) tại từ đó, tên "Kiểm tra: tiếng hô hay lời thoại?", rồi ghi vào báo cáo cuối.
 
 ## 3. Chọn take
 
@@ -101,4 +120,4 @@ Cách làm:
   - đường dẫn hai file;
   - đã cắt những gì;
   - đã chọn take nào và vì sao;
-  - danh sách marker Yellow cần người kiểm tra.
+  - danh sách marker Yellow cần người kiểm tra, gồm các điểm cắt không có khoảng lặng giữa tiếng hô và lời thoại.

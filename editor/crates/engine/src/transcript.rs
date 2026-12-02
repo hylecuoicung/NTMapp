@@ -124,6 +124,19 @@ fn item_audio(s: &Session, item: ItemId) -> Option<Vec<f32>> {
     Some(filmcraft_speech::downmix(&buf.channels))
 }
 
+/// NTMapp: mono 16 kHz audio of the samples `from..to` of a media item (None: no audio there).
+pub(crate) fn item_audio_window(s: &Session, item: ItemId, from: usize, to: usize) -> Option<Vec<f32>> {
+    if !matches!(s.project.item(item)?.kind, ItemKind::Media(_)) {
+        return None;
+    }
+    let src = s.source(item)?;
+    if !src.info().has_audio() {
+        return None;
+    }
+    let buf = src.audio(i64::try_from(from).ok()?, to.checked_sub(from)?, filmcraft_speech::SAMPLE_RATE).ok()?;
+    Some(filmcraft_speech::downmix(&buf.channels))
+}
+
 fn speech_err(e: SpeechError) -> EngineError {
     EngineError::Other(e.to_string())
 }
@@ -507,6 +520,16 @@ pub fn commands() -> Vec<CommandSpec> {
             r#"{"minSeconds":f?,"keepSeconds":f?}"#,
             has_transcript,
             remove_pauses,
+            true,
+        ),
+        // NTMapp: the director's calls (ready, action, cut) go, cut in the silence around them
+        spec(
+            "transcript.trimTakes",
+            "Trim Takes to the Performance",
+            &[],
+            r#"{"start":[str]?,"ready":[str]?,"end":[str]?,"keep":[{"from":word,"to":word?}]?,"padSeconds":f?,"marker":str?,"dryRun":bool?}"#,
+            has_transcript,
+            crate::transcript_takes::trim_takes,
             true,
         ),
         spec("transcript.removeFillers", "Remove Filler Words", &["Sequence", "Transcript"], r#"{"fillers":[str]?}"#, has_transcript, remove_fillers, true),
