@@ -165,12 +165,18 @@ fn keep<T>(kept: &Kept<T>, source: Option<&PrinterSource>, value: T) {
 }
 
 /// Lists the printers; called with the spooler lock held.
+///
+/// NTMapp: the queues only (`craft_print::printer_queues`). `craft_print::printers` also asks every
+/// Windows driver whether it prints two-sided, a question a driver can hold for seconds (a
+/// networked printer in power save holds it far longer), and the Print dialog opens from this list
+/// on the UI thread: it stood still until every driver had answered. Nothing here reads the
+/// answer; the list is used for its names and the default.
 fn list_system_printers(s: &Session) -> Vec<craft_print::Printer> {
     let list = match stand_in_printers(s.printer_source.as_ref(), cfg!(target_arch = "wasm32")) {
         Some(source) => source(),
         None => {
             SYSTEM_LISTINGS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            craft_print::printers()
+            craft_print::printer_queues()
         }
     };
     keep(&LAST_PRINTERS, s.printer_source.as_ref(), list.clone());
