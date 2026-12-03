@@ -210,14 +210,28 @@ pub fn backends(plan: &Plan, os: Os) -> Option<wgpu::Backends> {
     })
 }
 
-/// Instance backends for `auto` on Windows (no `WGPU_BACKEND`) when `dx12_vendors`, the PCI vendor
-/// ids of the DX12 adapters, includes Intel: DX12, with GL as the last resort (see [`rank`]). An
-/// instance with Vulkan loads the Intel Vulkan driver before the adapter selector runs, and #4's
-/// crash is in that driver. `dx12_vendors` is called only for that plan; `None` keeps [`backends`]'
-/// choice.
+/// Instance backends for `auto` on Windows (no `WGPU_BACKEND`), from `dx12_vendors`, the PCI vendor
+/// ids of the DX12 adapters; `None` keeps [`backends`]' choice. `dx12_vendors` is called only for
+/// that plan.
+///
+/// - NTMapp: with any DX12 adapter (WARP counts) the instance starts no OpenGL. wgpu's OpenGL
+///   backend keeps a hidden window on a thread that reads no messages, and whatever sends a message
+///   to every window of the process then waits on it: switching the keyboard layout by its hotkey
+///   froze the app (upstream #15304, #9219, both open). GL was the last resort on Windows already
+///   ([`rank`]), so no adapter choice changes.
+/// - With an Intel adapter the instance has no Vulkan either: an instance with Vulkan loads the
+///   Intel Vulkan driver before the adapter selector runs, and #4's crash is in that driver.
+/// - Without a DX12 adapter (a Windows or a GPU older than DX12; #5191, #1788) egui's default
+///   stays, OpenGL included.
 pub fn windows_auto_backends(plan: &Plan, os: Os, dx12_vendors: impl FnOnce() -> Vec<u32>) -> Option<wgpu::Backends> {
-    let auto = plan.env.is_none() && plan.backend == GpuBackend::Auto && os == Os::Windows;
-    (auto && dx12_vendors().contains(&INTEL)).then_some(wgpu::Backends::DX12 | wgpu::Backends::GL)
+    if plan.env.is_some() || plan.backend != GpuBackend::Auto || os != Os::Windows {
+        return None;
+    }
+    let vendors = dx12_vendors();
+    if vendors.is_empty() {
+        return None;
+    }
+    Some(if vendors.contains(&INTEL) { wgpu::Backends::DX12 } else { wgpu::Backends::DX12 | wgpu::Backends::VULKAN })
 }
 
 /// The PCI vendor ids of the DX12 adapters, from a DX12-only instance (DXGI, no Vulkan driver)
@@ -384,11 +398,11 @@ pub fn configure(setup: &mut egui_wgpu::WgpuSetup, plan: &Plan, os: Os, wanted: 
             let env = std::env::var("WGPU_DX12_COMPILER").ok();
             create.instance_descriptor.backend_options.dx12.shader_compiler = dx12_compiler(env.as_deref(), exe.as_deref().and_then(Path::parent));
         }
-        let without_vulkan = windows_auto_backends(plan, os, || dx12_vendors(&create.instance_descriptor));
-        if let Some(b) = without_vulkan {
+        let windows_auto = windows_auto_backends(plan, os, || dx12_vendors(&create.instance_descriptor));
+        if let Some(b) = windows_auto {
             create.instance_descriptor.backends = b;
         }
-        let vulkan_left_out = without_vulkan.is_some();
+        let vulkan_left_out = windows_auto.is_some_and(|b| !b.contains(wgpu::Backends::VULKAN));
         let wanted = applicable_adapter(wanted, plan.backend, ADAPTER_CHOICE);
         let select = wanted.is_some() || (plan.env.is_none() && (plan.backend == GpuBackend::Cpu || (plan.backend == GpuBackend::Auto && os == Os::Windows)));
         if select {

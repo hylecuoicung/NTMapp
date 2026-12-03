@@ -274,14 +274,15 @@ fn auto_on_windows_with_an_intel_adapter_leaves_vulkan_out_of_the_instance() {
     const AMD: u32 = 0x1002;
     const WARP: u32 = 0x1414;
     let auto = plan(Auto, None, None, false, Os::Windows);
-    let dx12_gl = Some(wgpu::Backends::DX12 | wgpu::Backends::GL);
-    assert_eq!(windows_auto_backends(&auto, Os::Windows, || vec![INTEL, WARP]), dx12_gl);
+    let dx12 = Some(wgpu::Backends::DX12);
+    assert_eq!(windows_auto_backends(&auto, Os::Windows, || vec![INTEL, WARP]), dx12);
     // Intel iGPU + discrete GPU: the discrete GPU is then used on DX12.
-    assert_eq!(windows_auto_backends(&auto, Os::Windows, || vec![NVIDIA, INTEL, WARP]), dx12_gl);
-    // No Intel adapter: egui's default backends, Vulkan included.
-    assert_eq!(windows_auto_backends(&auto, Os::Windows, || vec![NVIDIA, WARP]), None);
-    assert_eq!(windows_auto_backends(&auto, Os::Windows, || vec![AMD]), None);
-    assert_eq!(windows_auto_backends(&auto, Os::Windows, Vec::new), None);
+    assert_eq!(windows_auto_backends(&auto, Os::Windows, || vec![NVIDIA, INTEL, WARP]), dx12);
+    // No Intel adapter: Vulkan stays.
+    for vendors in [vec![NVIDIA, WARP], vec![AMD], vec![WARP]] {
+        let b = windows_auto_backends(&auto, Os::Windows, || vendors.clone()).unwrap();
+        assert!(b.contains(wgpu::Backends::DX12 | wgpu::Backends::VULKAN), "{vendors:?}: {b:?}");
+    }
     // `WGPU_BACKEND`, `--safe-gpu`, a chosen backend, a crash fallback and other platforms
     // don't list the DX12 adapters at all.
     let not_listed = || -> Vec<u32> { panic!("DX12 adapters listed") };
@@ -301,6 +302,29 @@ fn auto_on_windows_with_an_intel_adapter_leaves_vulkan_out_of_the_instance() {
     assert_eq!(i, 0);
     assert_eq!(dx12_default_applied(&listed, i, Os::Windows, true), Some("Intel"));
     assert_eq!(dx12_default_applied(&listed, i, Os::Windows, false), None);
+}
+
+/// NTMapp (upstream #15304, #9219): wgpu's OpenGL backend keeps a hidden window whose thread reads
+/// no messages, and the app froze when Windows sent one to every window of the process (a keyboard
+/// layout switched by its hotkey). `auto` on Windows starts OpenGL only when DirectX 12 has no
+/// adapter at all; asking for OpenGL still gets it.
+#[test]
+fn auto_on_windows_starts_no_opengl_when_directx_12_has_an_adapter() {
+    const NVIDIA: u32 = 0x10de;
+    const WARP: u32 = 0x1414;
+    let auto = plan(Auto, None, None, false, Os::Windows);
+    for vendors in [vec![NVIDIA, WARP], vec![INTEL, WARP], vec![NVIDIA, INTEL], vec![WARP]] {
+        let b = windows_auto_backends(&auto, Os::Windows, || vendors.clone()).unwrap();
+        assert!(!b.contains(wgpu::Backends::GL), "{vendors:?}: {b:?}");
+        assert!(b.contains(wgpu::Backends::DX12), "{vendors:?}: {b:?}");
+    }
+    // No DX12 adapter: egui's default stays, with OpenGL as the last resort.
+    assert_eq!(windows_auto_backends(&auto, Os::Windows, Vec::new), None);
+    assert_eq!(backends(&auto, Os::Windows), None);
+    // A chosen OpenGL is not `auto`: the DX12 adapters are not even listed.
+    let gl = plan(Gl, None, None, false, Os::Windows);
+    assert_eq!(backends(&gl, Os::Windows), Some(wgpu::Backends::GL));
+    assert_eq!(windows_auto_backends(&gl, Os::Windows, || panic!("DX12 adapters listed")), None);
 }
 
 #[test]
