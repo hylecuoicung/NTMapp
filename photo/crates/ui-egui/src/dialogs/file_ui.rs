@@ -21,8 +21,8 @@ pub use print::open_print;
 pub(crate) use print::print_status;
 #[cfg(test)]
 use print::{
-    awaits_driver_list, drag_print_position, driver_paper_is_wide, page_question, print_params, print_preview_image, printer_options, ready, take_turn,
-    take_turned_page, turn_driver, waiting_note,
+    awaits_driver_list, drag_print_position, driver_paper_is_wide, open_settings, page_question, print_params, print_preview_image, printer_options, ready,
+    settings_note, take_chosen_settings, take_settings, take_turn, take_turned_page, turn_driver, waiting_note,
 };
 use print::{print_body, print_confirm};
 pub use web::open_web;

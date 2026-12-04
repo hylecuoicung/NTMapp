@@ -225,6 +225,9 @@ fn print_waits_for_the_printers_answer_and_a_pdf_does_not() {
     assert!(ready(&f, true));
     f.insert("__turnPending".into(), json!("landscape"));
     assert!(!ready(&f, true), "a turn is still with the driver");
+    f.remove("__turnPending");
+    f.insert("__settingsPending".into(), json!({"printer": "Shared"}));
+    assert!(!ready(&f, true), "the driver's settings dialog is open");
     // A PDF and a preview do not wait for the driver.
     for way_out in [("output", json!("/tmp/out.pdf")), ("dryRun", json!(true))] {
         let mut g = f.clone();
@@ -243,6 +246,69 @@ fn print_waits_for_the_printers_answer_and_a_pdf_does_not() {
     let (mut app, _) = app();
     let error = print_confirm(&mut app, &f).unwrap_err();
     assert!(error.contains("has not answered"), "{error}");
+}
+
+/// Print Settings…: the driver's own dialog is asked for, never opened on the thread that draws
+/// the window, where it stopped the app. While it is out the Print dialog waits for it without
+/// holding a frame, and Print stays unavailable.
+#[test]
+fn print_settings_is_asked_for_and_never_holds_the_window() {
+    let held = HeldSpooler::hold();
+    let mut f = json!({"printer": "photocraft-no-such-printer", "__printers": ["photocraft-no-such-printer"], "__driverPageInitialized": true, "paper": [595.28, 841.89]})
+        .as_object()
+        .unwrap()
+        .clone();
+    assert!(ready(&f, true));
+    open_settings(&mut f);
+    let still_out = take_settings(&mut f);
+    let waited = held.timed_out();
+    let pending = f.get("__settingsPending").cloned();
+    let unready = !ready(&f, true);
+    held.release();
+    assert!(!waited, "Print Settings waited for the driver");
+    assert!(still_out, "the driver's dialog is not closed yet");
+    assert_eq!(pending, Some(json!({"printer": "photocraft-no-such-printer"})), "the printer and settings the dialog was opened for");
+    assert!(unready, "Print waits for the driver's dialog to close");
+    // This printer has no driver to open a dialog: that is said, and nothing else changes.
+    until_answered(|| !take_settings(&mut f));
+    assert!(f.get("__settingsPending").is_none());
+    assert!(f.get("__pageError").and_then(Value::as_str).is_some_and(|e| !e.is_empty()));
+    assert_eq!((f.get("printerSettings"), f.get("__driverPageInitialized")), (None, Some(&json!(true))));
+}
+
+/// What a closed driver dialog gives: settings chosen for the dialog's printer become its
+/// settings and the driver is asked for their page; a cancel changes nothing; settings chosen
+/// for a printer the dialog has left are dropped; a dialog that did not open says why.
+#[test]
+fn settings_chosen_in_the_drivers_dialog_are_taken_for_the_printer_they_were_chosen_for() {
+    let fields =
+        || json!({"printer": "Shared", "printerSettings": "0011", "__driverPageInitialized": true, "__pageError": "earlier"}).as_object().unwrap().clone();
+    let mut f = fields();
+    take_chosen_settings(&mut f, "Shared", Ok(Some("0a0b".into())));
+    assert_eq!(f.get("printerSettings"), Some(&json!("0a0b")));
+    assert!(f.get("__driverPageInitialized").is_none(), "the driver is asked for the page these settings give");
+    assert!(f.get("__pageError").is_none());
+    let mut f = fields();
+    take_chosen_settings(&mut f, "Shared", Ok(None));
+    assert_eq!(f, fields(), "a cancelled dialog changes nothing");
+    let mut f = fields();
+    take_chosen_settings(&mut f, "Another printer", Ok(Some("0a0b".into())));
+    assert_eq!(f, fields(), "settings of another printer's driver are not this printer's");
+    let mut f = fields();
+    take_chosen_settings(&mut f, "Shared", Err("the printer's settings did not open".into()));
+    assert_eq!(f.get("__pageError"), Some(&json!("the printer's settings did not open")));
+    assert_eq!((f.get("printerSettings"), f.get("__driverPageInitialized")), (Some(&json!("0011")), Some(&json!(true))));
+}
+
+/// While a driver's settings dialog is open the Print dialog says so and where to look for it:
+/// it is a window of its own, and the app's window can cover it.
+#[test]
+fn an_open_settings_dialog_is_said_with_where_to_find_it() {
+    assert_eq!(settings_note(false, false), None);
+    let own = settings_note(true, true).unwrap();
+    assert!(own.contains("Print Settings opens") && own.contains("take a while") && own.contains("taskbar"), "{own}");
+    let left_open = settings_note(false, true).unwrap();
+    assert!(left_open.contains("still open") && left_open.contains("taskbar"), "{left_open}");
 }
 
 /// The dialog says nothing while a printer answers as fast as one on this computer does, then

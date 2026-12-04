@@ -189,6 +189,55 @@ pub(super) fn take_turned_page(f: &mut Map<String, Value>, r: &Value) {
     f.remove("__pageError");
 }
 
+/// Print Settings…: asks for the driver's own dialog, for the dialog's printer and with its
+/// driver settings. NTMapp: that dialog opens on the asking thread, as a window of its own, and
+/// `__settingsPending` (the printer and settings it was opened for) has `print_body` take the
+/// settings chosen once it is closed. Run on this thread it stopped the app's window on a
+/// computer where the same driver answered every other call from the asking thread.
+pub(super) fn open_settings(f: &mut Map<String, Value>) {
+    let question = page_question(f, None);
+    f.insert("__settingsPending".into(), question);
+    f.remove("__pageError");
+    // The log says when the driver was asked and when its dialog closed: a driver that takes long
+    // to open it, or never does, shows there. No printer's name goes to the log.
+    log::info!("Print: asking the printer's driver for its settings window, off the window's thread");
+    take_settings(f);
+}
+
+/// Takes what the driver's settings dialog gave, once it is closed. True while it is open (or
+/// still to open): the caller asks again on a later frame.
+pub(super) fn take_settings(f: &mut Map<String, Value>) -> bool {
+    let Some(question) = f.get("__settingsPending").cloned() else { return false };
+    let printer = question.get("printer").and_then(Value::as_str).unwrap_or_default().to_string();
+    let current = question.get("printerSettings").and_then(Value::as_str);
+    let Some((chosen, took)) = photocraft_engine::print_cmds::dialog_settings(&printer, current) else { return true };
+    f.remove("__settingsPending");
+    match &chosen {
+        Ok(Some(_)) => log::info!("Print: the printer's settings window closed with settings chosen, {} ms after it was asked for", took.as_millis()),
+        Ok(None) => log::info!("Print: the printer's settings window was cancelled, {} ms after it was asked for", took.as_millis()),
+        Err(e) => log::warn!("Print: the printer's settings window did not open, {} ms after it was asked for: {e}", took.as_millis()),
+    }
+    take_chosen_settings(f, &printer, chosen);
+    false
+}
+
+/// The driver's settings dialog is closed: settings chosen for `printer` become the dialog's,
+/// and the driver is asked for the page they give; a cancelled dialog changes nothing; a dialog
+/// that did not open says why. Settings chosen for a printer the dialog has left are dropped.
+pub(super) fn take_chosen_settings(f: &mut Map<String, Value>, printer: &str, chosen: Result<Option<String>, String>) {
+    match chosen {
+        Ok(Some(hex)) if s(f, "printer", "") == printer => {
+            f.insert("printerSettings".into(), json!(hex));
+            f.remove("__driverPageInitialized");
+            f.remove("__pageError");
+        }
+        Ok(_) => {}
+        Err(e) => {
+            f.insert("__pageError".into(), json!(e));
+        }
+    }
+}
+
 /// Takes the paper from the printer's driver settings (Windows), as Photoshop does. The driver
 /// is asked on the asking thread. False while it has not answered: the caller asks again on a
 /// later frame, and the paper the dialog had stays until then.
@@ -232,7 +281,7 @@ pub(super) fn ready(f: &Map<String, Value>, windows: bool) -> bool {
     if !to_printer {
         true
     } else if f.contains_key("__printers") {
-        b(f, "__driverPageInitialized", false) && !f.contains_key("__turnPending")
+        b(f, "__driverPageInitialized", false) && !f.contains_key("__turnPending") && !f.contains_key("__settingsPending")
     } else {
         !awaits_driver_list(f, windows)
     }
@@ -257,6 +306,21 @@ pub(super) fn waiting_note(waited: Option<std::time::Duration>) -> Option<String
     } else {
         let template = "The printer has not answered for {seconds} s. If it is shared from another computer, check that the computer is on and reachable. PhotoCraft keeps working meanwhile.";
         Some(crate::i18n::fmt(tl!(template), &[("seconds", &waited.as_secs().to_string())]))
+    }
+}
+
+/// What the dialog says while a driver's settings dialog is open: that it is, and where to look
+/// for it. It is a window of its own, and the app's window can cover it. `pending`: it is this
+/// dialog's; else an earlier Print dialog left it open, and this one waits for it to close.
+pub(super) fn settings_note(pending: bool, open: bool) -> Option<&'static str> {
+    if pending {
+        Some(tl!(
+            "Print Settings opens in the printer's own window; a shared printer can take a while to show it. If you do not see it, look behind this window or on the taskbar. Close it to continue here."
+        ))
+    } else if open {
+        Some(tl!("The printer's settings window is still open. Close it to continue here; look behind this window or on the taskbar."))
+    } else {
+        None
     }
 }
 
@@ -468,7 +532,9 @@ pub(super) fn print_body(app: &mut PhotocraftApp, ui: &mut egui::Ui, f: &mut Map
         None
     };
     if printers.is_some() {
-        let waits = if f.contains_key("__turnPending") {
+        let waits = if f.contains_key("__settingsPending") {
+            take_settings(f)
+        } else if f.contains_key("__turnPending") {
             take_turn(f)
         } else if b(f, "__driverPageInitialized", false) {
             false
@@ -485,15 +551,22 @@ pub(super) fn print_body(app: &mut PhotocraftApp, ui: &mut egui::Ui, f: &mut Map
         // PDF output and previews have no driver page: Scale to Fit Media uses the paper.
         f.remove("__driverPageInitialized");
         f.remove("__turnPending");
+        // The driver's dialog may still be open; what it gives is no longer this dialog's.
+        f.remove("__settingsPending");
         f.remove("printable");
     }
+    // The driver's own settings dialog is open (this dialog's, or one an earlier Print dialog
+    // left open): it holds every other question until the user closes it.
+    let settings_pending = f.contains_key("__settingsPending");
+    let settings_open = settings_pending || photocraft_engine::print_cmds::settings_open();
     // The driver has answered for this printer and these settings: only then do the controls
-    // that call into it on this thread (Print Settings…) or turn its page take a click.
-    let driver_answered = b(f, "__driverPageInitialized", false) && !f.contains_key("__turnPending");
+    // that ask it for more (Print Settings…, Orientation) take a click.
+    let driver_answered = b(f, "__driverPageInitialized", false) && !f.contains_key("__turnPending") && !settings_pending;
     let listing = b(f, "__printerListingPending", false);
     // A call that never comes back is never timed by `log_slow`, so a long wait goes to the log
     // while it lasts, once for the dialog.
     if (listing || (printers.is_some() && !driver_answered))
+        && !settings_open
         && !f.contains_key("__waitLogged")
         && let Some(waited) = photocraft_engine::print_cmds::waiting().filter(|w| *w >= UNANSWERED)
     {
@@ -606,7 +679,8 @@ pub(super) fn print_body(app: &mut PhotocraftApp, ui: &mut egui::Ui, f: &mut Map
                     ui.label(egui::RichText::new(tl!("Printer")).color(t.text_dim));
                     let before = s(f, "printer", "");
                     let opts: Vec<(&str, &str)> = printers.iter().map(|n| (n.as_str(), n.as_str())).collect();
-                    dropdown_str(ui, "print-printer", tl!("Printer"), f, "printer", &opts, 220.0);
+                    // Not while the driver's settings dialog is open for the printer chosen now.
+                    ui.add_enabled_ui(!settings_pending, |ui| dropdown_str(ui, "print-printer", tl!("Printer"), f, "printer", &opts, 220.0));
                     if s(f, "printer", "") != before {
                         // Another printer: its driver is asked for its page on the next frame.
                         f.remove("printerSettings");
@@ -618,25 +692,11 @@ pub(super) fn print_body(app: &mut PhotocraftApp, ui: &mut egui::Ui, f: &mut Map
                 });
                 ui.horizontal(|ui| {
                     number(ui, f, "copies", tl!("Copies"), 1.0..=999.0, "", 1.0);
-                    // The driver's own dialog runs on this thread, so it opens only for a driver
-                    // that has just answered: one that holds its calls would hold the window.
+                    // The driver's own dialog opens on the asking thread (`open_settings`), and
+                    // only for a driver that has just given its page.
                     if ui.add_enabled(driver_answered, egui::Button::new(tl!("Print Settings…"))).clicked() {
-                        let printer = s(f, "printer", "");
-                        let current = f.get("printerSettings").and_then(Value::as_str).and_then(|h| craft_print::rgb::DevMode::from_hex(h).ok());
-                        match photocraft_engine::print_cmds::try_with_spooler(|| craft_print::rgb::settings_dialog(&printer, current.as_ref(), None)) {
-                            Some(Ok(Some(dm))) => {
-                                f.insert("printerSettings".into(), json!(dm.to_hex()));
-                                f.remove("__driverPageInitialized");
-                                ui.ctx().request_repaint();
-                            }
-                            Some(Ok(None)) => {}
-                            Some(Err(e)) => {
-                                f.insert("__pageError".into(), json!(e.to_string()));
-                            }
-                            None => {
-                                f.insert("__pageError".into(), json!(photocraft_engine::print_cmds::SPOOLER_BUSY));
-                            }
-                        }
+                        open_settings(f);
+                        ui.ctx().request_repaint();
                     }
                 });
                 // Photoshop's Layout: Portrait / Landscape turn the driver settings, so the paper
@@ -662,14 +722,18 @@ pub(super) fn print_body(app: &mut PhotocraftApp, ui: &mut egui::Ui, f: &mut Map
                 if let Some(e) = f.get("__pageError").and_then(Value::as_str) {
                     ui.label(egui::RichText::new(e).color(t.warning).size(11.0));
                 }
-                if (!driver_answered || listing)
+                if let Some(note) = settings_note(settings_pending, settings_open) {
+                    ui.label(egui::RichText::new(note).color(t.warning).size(11.0));
+                } else if (!driver_answered || listing)
                     && let Some(note) = waiting_note(photocraft_engine::print_cmds::waiting())
                 {
                     ui.label(egui::RichText::new(note).color(t.text_dim).size(11.0));
                 }
             } else if awaits_driver_list(f, cfg!(windows)) {
                 ui.label(egui::RichText::new(tl!("Looking for printers…")).color(t.text_dim));
-                if let Some(note) =
+                if let Some(note) = settings_note(false, settings_open) {
+                    ui.label(egui::RichText::new(note).color(t.warning).size(11.0));
+                } else if let Some(note) =
                     waiting_note(photocraft_engine::print_cmds::waiting()).filter(|_| photocraft_engine::print_cmds::waiting() >= Some(UNANSWERED))
                 {
                     ui.label(egui::RichText::new(note).color(t.text_dim).size(11.0));
@@ -686,7 +750,9 @@ pub(super) fn print_body(app: &mut PhotocraftApp, ui: &mut egui::Ui, f: &mut Map
                 });
                 number(ui, f, "copies", tl!("Copies"), 1.0..=999.0, "", 1.0);
                 print_paper_controls(ui, f);
-                if listing && let Some(note) = waiting_note(photocraft_engine::print_cmds::waiting()) {
+                if let Some(note) = settings_note(false, settings_open).filter(|_| listing) {
+                    ui.label(egui::RichText::new(note).color(t.warning).size(11.0));
+                } else if listing && let Some(note) = waiting_note(photocraft_engine::print_cmds::waiting()) {
                     ui.label(egui::RichText::new(note).color(t.text_dim).size(11.0));
                 }
             }

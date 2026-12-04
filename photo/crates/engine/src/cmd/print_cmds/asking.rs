@@ -11,11 +11,15 @@
 //! driver that never answers must not gather a thread for every frame the dialog asked on.
 //! While it is out every other question waits; [`waiting`] says for how long, so the dialog can
 //! tell the user which wait this is.
+//!
+//! The driver's own settings dialog (Print Settings…) is a question too, out for as long as that
+//! dialog is open. On the UI thread it stopped the window on a computer where the same driver
+//! answered every other call from the asking thread, so it runs here, as a window of its own.
 
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
-use serde_json::{Value, json};
+use serde_json::Value;
 // The browser's clock on wasm, where the standard one is missing.
 use web_time::Instant;
 
@@ -29,6 +33,9 @@ pub enum Question {
     /// `file.print.page` with these parameters: a printer's paper and printable area for its
     /// driver settings, turned when the parameters ask for an orientation.
     Page(Value),
+    /// The driver's own settings dialog for `printer`, opened with the driver settings `current`
+    /// (hex; the printer's own without). Out until the user closes that dialog.
+    Settings { printer: String, current: Option<String> },
 }
 
 /// The printers' answer to a [`Question`].
@@ -37,6 +44,9 @@ pub enum Answer {
     Lists(Lists),
     /// `file.print.page`'s answer, or why the driver gave none.
     Page(std::result::Result<Value, String>),
+    /// The driver settings chosen in the driver's dialog (hex), `None` when it was cancelled, or
+    /// why it did not open.
+    Settings(std::result::Result<Option<String>, String>),
 }
 
 /// Both printer lists the Print dialog shows.
@@ -74,6 +84,7 @@ static DESK: Mutex<Desk> = Mutex::new(Desk::new());
 
 /// Untaken answers kept; an older one is dropped. A dialog closed before its answer came leaves
 /// one behind, and nothing else does.
+#[cfg(not(target_arch = "wasm32"))]
 const KEPT_ANSWERS: usize = 8;
 
 fn lock(desk: &Mutex<Desk>) -> std::sync::MutexGuard<'_, Desk> {
@@ -123,10 +134,12 @@ pub(super) fn ask_at(desk: &'static Mutex<Desk>, question: Question, work: impl 
 }
 
 /// The answer that says `question` could not be put to the printers.
+#[cfg(not(target_arch = "wasm32"))]
 fn failed(question: &Question, why: &str) -> Answer {
     match question {
-        Question::Lists => Answer::Lists(Lists { system: json!([]), rgb: Err(craft_print::rgb::PrintError::System(why.to_string())) }),
+        Question::Lists => Answer::Lists(Lists { system: serde_json::json!([]), rgb: Err(craft_print::rgb::PrintError::System(why.to_string())) }),
         Question::Page(_) => Answer::Page(Err(why.to_string())),
+        Question::Settings { .. } => Answer::Settings(Err(why.to_string())),
     }
 }
 
@@ -140,6 +153,11 @@ pub(super) fn forget_at(desk: &Mutex<Desk>) {
     lock(desk).answered.clear();
 }
 
+/// Whether the question out at `desk` is a driver's settings dialog, open on the asking thread.
+pub(super) fn settings_open_at(desk: &Mutex<Desk>) -> bool {
+    matches!(lock(desk).asking, Some((Question::Settings { .. }, _)))
+}
+
 /// How long the printers have had the question they are answering now; `None` when none is out.
 /// A wait of many seconds is a printer, or the computer that shares it, that does not answer.
 pub fn waiting() -> Option<Duration> {
@@ -151,12 +169,19 @@ pub fn forget_answers() {
     forget_at(&DESK);
 }
 
+/// Whether a driver's settings dialog is open now. It holds every other question until the user
+/// closes it, which is no printer failing to answer.
+pub fn settings_open() -> bool {
+    settings_open_at(&DESK)
+}
+
 /// Asks the system on the calling thread, which must be the asking thread: it waits for the
 /// spooler lock, then for the spooler and the driver.
 fn answer(question: &Question) -> Answer {
     match question {
         Question::Lists => Answer::Lists(super::system_lists()),
         Question::Page(params) => Answer::Page(super::printer_page_answer(params).map_err(|e| e.to_string())),
+        Question::Settings { printer, current } => Answer::Settings(super::driver_settings_dialog(printer, current.as_deref()).map_err(|e| e.to_string())),
     }
 }
 
@@ -192,7 +217,23 @@ pub fn dialog_page(params: &Value) -> Option<(std::result::Result<Value, String>
     match answered.answer {
         Answer::Page(page) => Some((page, answered.took)),
         // Never the answer to a page question.
-        Answer::Lists(_) => Some((Err("the printer gave no page".into()), answered.took)),
+        Answer::Lists(_) | Answer::Settings(_) => Some((Err("the printer gave no page".into()), answered.took)),
+    }
+}
+
+/// Print Settings…: the driver's own dialog for `printer`, opened with the driver settings
+/// `current` (hex). `None` while it is open, and before it opened: ask again on a later frame.
+/// Then the settings chosen (hex), `None` for a cancelled dialog, or why it did not open, with
+/// how long the dialog was out (the wait for the driver to open it included). The dialog runs on
+/// the asking thread as a window of its own, never on the caller's: there it stopped the app's
+/// window.
+pub fn dialog_settings(printer: &str, current: Option<&str>) -> Option<(std::result::Result<Option<String>, String>, Duration)> {
+    let question = Question::Settings { printer: printer.to_string(), current: current.map(str::to_string) };
+    let answered = ask_at(&DESK, question, answer)?;
+    match answered.answer {
+        Answer::Settings(chosen) => Some((chosen, answered.took)),
+        // Never the answer to a settings question.
+        Answer::Lists(_) | Answer::Page(_) => Some((Err("the printer's settings did not open".into()), answered.took)),
     }
 }
 

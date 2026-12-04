@@ -23,7 +23,7 @@ use std::io::Write as _;
 mod asking;
 mod windows_marks;
 
-pub use asking::{Answer, Answered, Lists, dialog_lists, dialog_page, forget_answers, kept_lists, waiting};
+pub use asking::{Answer, Answered, Lists, dialog_lists, dialog_page, dialog_settings, forget_answers, kept_lists, settings_open, waiting};
 
 use photocraft_color::ColorMode;
 use photocraft_doc::{Document, LayerContent, SmartSource};
@@ -1397,6 +1397,17 @@ fn printer_page(_: &mut Session, p: &Value) -> Result<Value> {
     printer_page_answer(p)
 }
 
+/// The driver's own settings dialog for `printer` (the default printer for an empty name),
+/// opened with the driver settings `current` (hex); settings that are no driver settings open it
+/// with the printer's own. The settings chosen as hex, or `None` when the dialog was cancelled.
+/// For the asking thread: it holds the spooler lock for as long as the dialog is open.
+fn driver_settings_dialog(printer: &str, current: Option<&str>) -> Result<Option<String>> {
+    let printer = printer_name(&json!({"printer": printer}))?;
+    let current = current.and_then(|hex| craft_print::rgb::DevMode::from_hex(hex).ok());
+    let chosen = with_spooler(|| craft_print::rgb::settings_dialog(&printer, current.as_ref(), None)).map_err(other)?;
+    Ok(chosen.map(|settings| settings.to_hex()))
+}
+
 /// `file.print.page`'s answer. It reads no session, so the asking thread gives it too.
 fn printer_page_answer(p: &Value) -> Result<Value> {
     // Checked before the printer, so a bad value is the error whether or not a printer answers.
@@ -1456,9 +1467,16 @@ fn print_one_copy(s: &mut Session, p: &Value) -> Result<Value> {
     let mut q = last_print(s).unwrap_or_else(|| json!({}));
     // A printer remembered from an earlier session may be gone: then the default takes the job,
     // as the Print dialog falls back (#7410). A list that can't be read decides nothing.
-    // NTMapp: nor does a spooler lock another thread holds. This runs on the UI thread, and the
-    // holder can be a driver that is not answering: waiting for it stopped the window.
-    if let Some(Ok(listed)) = try_with_spooler(|| system_printers(s, &q)) {
+    // NTMapp: this runs on the UI thread, where a call into the spooler stopped the window on a
+    // computer with a shared printer. So the system's printers are the ones the last listing in
+    // this process found (the Print dialog's, made on the asking thread), and before any listing
+    // nothing is decided. A session's stand-in is no spooler and is listed, unless another thread
+    // holds the spooler lock.
+    let listed = match &s.printer_source {
+        Some(_) => try_with_spooler(|| system_printers(s, &q)).and_then(|listed| listed.ok()),
+        None => last(&LAST_PRINTERS, None).map(printers_answer),
+    };
+    if let Some(listed) = listed {
         let names: Vec<&str> = listed["printers"].as_array().into_iter().flatten().filter_map(|p| p["name"].as_str()).collect();
         drop_vanished_printer(&mut q, &names);
     }

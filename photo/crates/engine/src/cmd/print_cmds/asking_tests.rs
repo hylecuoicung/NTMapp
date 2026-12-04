@@ -1,5 +1,7 @@
 use std::sync::mpsc;
 
+use serde_json::json;
+
 use super::*;
 
 /// A printer that holds its answer until the test lets it go, as a driver waiting on a server
@@ -198,4 +200,56 @@ fn print_one_copy_does_not_wait_for_a_held_spooler() {
     // With the spooler free the vanished printer is dropped, as before.
     crate::print_cmds::with_spooler(|| s.execute("file.printOneCopy", json!({"dryRun": true}))).unwrap();
     assert!(crate::print_cmds::last_print(&s).unwrap().get("printer").is_none());
+}
+
+/// Print Settings…: the driver's own dialog is a question that stays out for as long as the
+/// dialog is open. Asking for it never waits, the desk says a settings dialog is open (so the
+/// wait is not taken for a printer that fails to answer), and closing it gives the settings.
+#[test]
+fn the_settings_dialog_is_out_until_it_is_closed_and_asking_for_it_never_waits() {
+    static DESK: Mutex<Desk> = Mutex::new(Desk::new());
+    let question = Question::Settings { printer: "Shared".into(), current: Some("00ff".into()) };
+    let (opened_tx, opened) = mpsc::channel();
+    let (close, closed) = mpsc::channel::<()>();
+    let began = Instant::now();
+    let first = ask_at(&DESK, question.clone(), move |_| {
+        let _ = opened_tx.send(());
+        // The user, choosing a paper in the driver's dialog.
+        let _ = closed.recv_timeout(Duration::from_secs(20));
+        Answer::Settings(Ok(Some("0a0b".into())))
+    });
+    assert!(first.is_none());
+    opened.recv_timeout(Duration::from_secs(20)).expect("the dialog opened");
+    for _ in 0..200 {
+        assert!(ask_at(&DESK, question.clone(), |_| panic!("a second settings dialog was opened")).is_none());
+        // A page question waits for the dialog to close, and opens nothing.
+        assert!(ask_at(&DESK, Question::Page(json!({"printer": "Shared"})), |_| panic!("asked while the dialog was open")).is_none());
+    }
+    assert!(began.elapsed() < Duration::from_secs(10), "asking waited for the dialog: {:?}", began.elapsed());
+    assert!(settings_open_at(&DESK));
+    close.send(()).unwrap();
+    let answered = take(&DESK, &question);
+    assert!(matches!(answered.answer, Answer::Settings(Ok(Some(ref hex))) if hex == "0a0b"));
+    assert!(!settings_open_at(&DESK));
+    // A page question that is out is no settings dialog.
+    let (held, _) = held_page(&DESK, json!({"printer": "Shared"}));
+    held.entered.recv_timeout(Duration::from_secs(20)).expect("the question reached the printer");
+    assert!(!settings_open_at(&DESK));
+    held.release.send(()).unwrap();
+}
+
+/// A settings dialog that cannot open (no such printer; no driver route off Windows) is an
+/// error answer from the asking thread, and leaves no dialog open.
+#[test]
+fn a_settings_dialog_that_cannot_open_says_why() {
+    let mut chosen = None;
+    for _ in 0..6000 {
+        chosen = dialog_settings("photocraft-no-such-printer", None);
+        if chosen.is_some() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let why = chosen.expect("answered").0.expect_err("no such printer");
+    assert!(!why.is_empty());
 }

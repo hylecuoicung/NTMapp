@@ -109,18 +109,29 @@ fork:
 - While the list is out the dialog shows the printers of the last listing in this process; on
   Windows, before the first listing, "Looking for printers…".
 - Print, Print Settings… and the Orientation buttons are greyed until the chosen printer's driver
-  has given its page: the layout is made for that paper, and Print Settings… runs the driver's
-  own dialog on the window's thread. Save as PDF and a preview wait for nothing.
+  has given its page: the layout is made for that paper. Save as PDF and a preview wait for
+  nothing.
+- Print Settings… asks for the driver's own dialog on the same asking thread
+  (`print_cmds::dialog_settings`), where it opens as a window of its own. Opened on the window's
+  thread it stopped the app on a computer that prints through a printer shared from a Linux
+  server, where other apps only waited a while for the same dialog. While it is open the Print
+  dialog says so and where to look (behind the window, on the taskbar), the printer cannot be
+  changed, and Print waits. The settings chosen come back when it closes and the driver is asked
+  for their page. The window has no owner on purpose: an owner on another thread ties the two
+  threads' input together, and a driver that stalls would then stop the app's input again.
+  `photocraft.log` says when the driver was asked and when its dialog closed, with the time
+  between, and never a printer's name.
 - After 8 s without an answer the dialog says so and for how long, and `photocraft.log` gets one
   line; a printer call that took 500 ms or more is logged with its time.
-- Print One Copy checks the remembered printer against the list only when the spooler lock is
-  free.
+- Print One Copy checks the remembered printer against the last listing in this process and asks
+  the spooler nothing on the window's thread.
 - A print that is still out holds the window's close back once, saying so in the status bar. A
   second close goes through: a print to a printer that does not answer never finishes and cannot
   be cancelled once sent.
 
-The driver's own dialog (Print Settings…) still runs on the window's thread, as a modal dialog
-does.
+What stays: a driver that never comes back holds the spooler lock, so nothing prints to any
+printer until the app is started again; Save as PDF still works. None of this was tried on
+Windows by us: the fork is built on GitHub and tested by its users.
 
 ## Results
 
