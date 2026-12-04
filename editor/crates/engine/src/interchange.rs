@@ -20,6 +20,30 @@ pub fn detect(path: &str, bytes: &[u8]) -> Option<Format> {
     filmcraft_interchange::detect(bytes, ext.as_deref())
 }
 
+/// NTMapp: whether `path` is named as an interchange document ([`EXTENSIONS`]), whatever it holds.
+pub fn has_extension(path: &str) -> bool {
+    std::path::Path::new(path).extension().and_then(|e| e.to_str()).is_some_and(|e| EXTENSIONS.contains(&e.to_ascii_lowercase().as_str()))
+}
+
+/// NTMapp: reads the document as [`import`] would and changes nothing: an error says why it
+/// cannot be imported. Open Project asks before it replaces the open project.
+pub fn check(path: &str, bytes: &[u8], format: Format) -> Result<()> {
+    let p = std::path::Path::new(path);
+    let document = std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf());
+    let opts = ImportOptions {
+        base_dir: document.parent().map(|d| d.to_string_lossy().to_string()),
+        name: p.file_stem().map(|n| n.to_string_lossy().to_string()),
+        ..Default::default()
+    };
+    let (fragment, _) = filmcraft_interchange::import_with(bytes, format, &opts).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
+    for item in fragment.project.items.values() {
+        if let ItemKind::Sequence(sequence) = &item.kind {
+            sequence.settings.validate().map_err(|e| EngineError::Other(format!("{path}: invalid imported sequence settings: {e}")))?;
+        }
+    }
+    Ok(())
+}
+
 fn report_json(r: &filmcraft_interchange::Report) -> Vec<String> {
     r.entries.iter().map(|e| if e.count > 1 { format!("{} (×{})", e.message, e.count) } else { e.message.clone() }).collect()
 }

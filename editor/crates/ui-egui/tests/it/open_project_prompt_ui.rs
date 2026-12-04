@@ -164,6 +164,81 @@ fn home_recent_with_unsaved_changes_asks_first() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// NTMapp: a click on a recent project shows at once that it took. The row says it is opening on
+/// the frame of the click, before the project is opened (opening holds the window until the
+/// project is loaded), and the project is open on the frame after. On a Home that stood still
+/// until then, people clicked again and again. What takes a click on Home shows the pointing hand.
+#[test]
+fn home_recent_shows_it_is_opening_before_the_project_loads() {
+    let mut d = Driver::open(crate::support::demo_session(), crate::support::with_snapshots(crate::support::builder()));
+    let (dir, current, other) = projects(&mut d, "homeOpening");
+    d.click("header.home");
+    let i = d.recent(&other);
+    let row = format!("import.recent.{i}");
+    let centre = |d: &mut Driver, id: &str| {
+        let [x, y, w, h] = d.element(id).unwrap_or_else(|| panic!("no element {id}"));
+        egui::pos2(x + w / 2.0, y + h / 2.0)
+    };
+    for id in [row.as_str(), "newProject.create", "newProject.browse", "import.file.open"] {
+        let at = centre(&mut d, id);
+        d.harness.input_mut().events.push(egui::Event::PointerMoved(at));
+        d.frames(2);
+        assert_eq!(d.harness.output().platform_output.cursor_icon, egui::CursorIcon::PointingHand, "{id} shows that it takes a click");
+    }
+    let at = centre(&mut d, &row);
+    let button = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+    d.harness.input_mut().events.push(egui::Event::PointerMoved(at));
+    d.frames(1);
+    d.harness.input_mut().events.push(button(true));
+    d.frames(1);
+    d.harness.input_mut().events.push(button(false));
+    d.frames(1);
+    // the frame of the click: the row is opening and says so, and nothing has been loaded yet
+    assert_eq!(d.app().ui.home_opening.as_ref().map(|o| o.path.clone()), Some(other.clone()));
+    assert_eq!((d.path(), d.app().ui.mode), (Some(current), Mode::Import));
+    // (read from the frame just drawn: asking over the control channel would run the next frame)
+    let label = d.app().auto.find(&row).expect("the row").label.clone();
+    assert!(label.contains("Opening") && label.contains("other.fcproj"), "{label}");
+    assert!(d.app().ui.status.contains("other.fcproj"), "{}", d.app().ui.status);
+    // `FILMCRAFT_UI_SNAPSHOT_DIR`: the picture that stays on screen while the project loads
+    if let Some(shots) = crate::support::snapshot_dir() {
+        match d.harness.render() {
+            Ok(picture) => {
+                std::fs::create_dir_all(&shots).unwrap();
+                picture.save(shots.join("home-recent-opening.png")).unwrap();
+            }
+            Err(e) => eprintln!("snapshot skipped: {e}"),
+        }
+    }
+    // the frame after: the project is open and the editor shows
+    d.frames(1);
+    assert_eq!((d.path(), d.app().ui.mode), (Some(other), Mode::Edit));
+    assert!(d.app().ui.home_opening.is_none());
+    assert!(!d.app().ui.status.contains("Opening"), "{}", d.app().ui.status);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A recent project that cannot be opened (its file is gone): Home stays, says why, and takes
+/// clicks again.
+#[test]
+fn home_recent_that_does_not_open_says_why_and_stays_on_home() {
+    let mut d = Driver::demo();
+    let (dir, current, other) = projects(&mut d, "homeGone");
+    std::fs::remove_file(&other).unwrap();
+    d.click("header.home");
+    let i = d.recent(&other);
+    d.click(&format!("import.recent.{i}"));
+    assert_eq!((d.path(), d.app().ui.mode), (Some(current.clone()), Mode::Import));
+    assert!(d.app().ui.home_opening.is_none());
+    let status = d.app().ui.status.clone();
+    assert!(status.contains("other.fcproj") && !status.contains("Opening"), "{status}");
+    // another recent project still opens
+    let i = d.recent(&current);
+    d.click(&format!("import.recent.{i}"));
+    assert_eq!((d.path(), d.app().ui.mode), (Some(current), Mode::Edit));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn home_recent_save_on_a_never_saved_project_switches_to_edit_once_it_opens() {
     let mut d = Driver::demo();

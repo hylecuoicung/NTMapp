@@ -707,6 +707,9 @@ fn app_creator(
         }));
         app.hooks.pick_open_project = Some(Box::new(|| {
             rfd::FileDialog::new()
+                // NTMapp: Open Project also opens a timeline document (the XML File ▸ Export
+                // writes for Premiere Pro, an EDL, …) as a new project: the dialog lists both.
+                .add_filter(filmcraft_ui_egui::i18n::t("Projects and timelines"), &file_filters::extensions(&openable_extensions()))
                 .add_filter(filmcraft_ui_egui::i18n::t("FilmCraft Project"), &file_filters::extensions(&["fcproj"]))
                 // #1644: where the system MIME database doesn't know `.fcproj`, the project
                 // filter hides every saved project; "All files" keeps them reachable.
@@ -873,9 +876,11 @@ fn run_dialog_off_thread(dialog: filmcraft_ui_egui::native_dialogs::FileDialog) 
     let t = |s: &str| filmcraft_ui_egui::i18n::t(s).to_string();
     let media = t("Media");
     let project = t("FilmCraft Project");
+    let openable = t("Projects and timelines");
     let all_files = t("All files");
     let all_files_exts = file_filters::all_files();
     let project_exts = project_patterns();
+    let openable_exts = file_filters::extensions(&openable_extensions());
     let dialog = prepare_dialog(dialog);
     let (tx, rx) = std::sync::mpsc::channel();
     let spawned = std::thread::Builder::new().name("file-dialog".into()).spawn(move || {
@@ -888,6 +893,7 @@ fn run_dialog_off_thread(dialog: filmcraft_ui_egui::native_dialogs::FileDialog) 
                 FileDialog::OpenFile { filter, exts } => rfd::FileDialog::new().add_filter(&filter, &exts).pick_file().map(path).into_iter().collect(),
                 FileDialog::Relink { exts, .. } => rfd::FileDialog::new().add_filter(&media, &exts).pick_file().map(path).into_iter().collect(),
                 FileDialog::OpenProject => rfd::FileDialog::new()
+                    .add_filter(&openable, &openable_exts)
                     .add_filter(&project, &project_exts)
                     // #1644: same "All files" fallback as the synchronous picker, so a
                     // project hidden by an unregistered `.fcproj` MIME type stays openable.
@@ -940,6 +946,12 @@ fn prepare_dialog(dialog: filmcraft_ui_egui::native_dialogs::FileDialog) -> film
         FileDialog::Relink { exts, hint } => FileDialog::Relink { exts: patterns(exts), hint },
         other => other,
     }
+}
+
+/// NTMapp: what Open Project opens: a project file, or a timeline document (the XML File ▸ Export
+/// writes for Premiere Pro, an EDL, FCPXML, OTIO, AAF, OMF), which opens as a new project.
+fn openable_extensions() -> Vec<&'static str> {
+    std::iter::once("fcproj").chain(filmcraft_engine::interchange::EXTENSIONS).collect()
 }
 
 /// The project dialogs' filter patterns (`EDIT.FCPROJ` included).

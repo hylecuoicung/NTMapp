@@ -456,6 +456,9 @@ pub struct UiState {
     /// The New Project form on Home.
     #[serde(default)]
     pub new_project: crate::panels::import_mode::NewProjectDraft,
+    /// NTMapp: the recent project Home is opening, from the click until it is loaded.
+    #[serde(skip)]
+    pub home_opening: Option<crate::panels::import_mode::Opening>,
     pub workspace: String,
     /// The panel arrangement in use: craft-ui's frame tree and floating windows.
     pub dock: crate::dock::Layout,
@@ -1027,6 +1030,7 @@ impl Default for UiState {
             tool: Tool::Selection,
             mode: Mode::Edit,
             new_project: Default::default(),
+            home_opening: None,
             workspace: "Editing".into(),
             closed_floating: vec![],
             dock: crate::dock::workspace("Editing"),

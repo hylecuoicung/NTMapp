@@ -194,3 +194,46 @@ fn open_demo_project_clears_saved_path_so_save_does_not_overwrite() {
     );
     let _ = std::fs::remove_dir_all(&d);
 }
+
+/// NTMapp: Open Project opens the XML this app writes for Premiere Pro. It used to call the file
+/// a damaged project. The timeline comes back as a new project named after the file, not saved
+/// yet and with nothing to undo; a file that cannot be read leaves the open project as it was.
+#[test]
+fn open_project_opens_the_timeline_xml_the_app_writes() {
+    let d = temp_dir("open-timeline");
+    let xml = d.join("rough cut.xml").to_string_lossy().to_string();
+    let mut s = demo();
+    let written = s.active_sequence().unwrap().clone();
+    s.execute("file.exportPremiere", json!({"path": xml})).unwrap();
+
+    let mut t = demo();
+    t.execute("sequence.addEdit", json!({"seconds": 1.0})).unwrap();
+    let r = t.execute("file.open", json!({"path": xml})).unwrap();
+    assert_eq!(r["path"], json!(xml));
+    assert_eq!(t.project.name, "rough cut");
+    assert_eq!(t.path, None, "the XML is not the project's file: Save asks where");
+    assert!(!t.is_dirty(), "nothing to save until it is edited");
+    assert!(!t.is_enabled("edit.undo"), "the opened timeline is where the project starts");
+    let opened = t.active_sequence().expect("the timeline is the active sequence");
+    let name = |q: &Session| q.state.active_sequence.and_then(|id| q.project.item(id)).map(|item| item.name.clone());
+    assert_eq!(name(&t), name(&s), "the sequence keeps its name");
+    let clips = |q: &filmcraft_project::Sequence| q.video_tracks.iter().map(|track| track.items.len()).collect::<Vec<_>>();
+    assert_eq!(clips(opened), clips(&written), "every video clip is back on its track");
+    assert!(t.drain_events().iter().any(|e| matches!(e, Event::Toast { message, .. } if message.contains("rough cut.xml"))));
+
+    // A file named as a timeline that holds none, and one that is not there: said, and the open
+    // project stays, with its unsaved change.
+    let mut u = demo();
+    u.execute("sequence.addEdit", json!({"seconds": 1.0})).unwrap();
+    let before = u.project.clone();
+    let not_one = d.join("notes.xml").to_string_lossy().to_string();
+    std::fs::write(&not_one, "<notes>nothing to open</notes>").unwrap();
+    for path in [not_one, d.join("gone.xml").to_string_lossy().to_string()] {
+        let e = u.execute("file.open", json!({"path": path})).unwrap_err().to_string();
+        assert!(e.contains(&path), "{e}");
+        assert!(!e.contains("damaged"), "{e}");
+        assert_eq!(*u.project, *before);
+        assert!(u.is_dirty());
+    }
+    let _ = std::fs::remove_dir_all(&d);
+}

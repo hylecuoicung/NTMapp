@@ -5505,6 +5505,10 @@ pub(crate) fn install_project(s: &mut Session, mut proj: filmcraft_project::Proj
 }
 
 fn open_project(s: &mut Session, path: &str) -> Result<Value> {
+    // NTMapp: a timeline document is no project file; it opens as a new project.
+    if crate::interchange::has_extension(path) {
+        return open_timeline(s, path);
+    }
     let bytes = s.services.read_file_bounded(path, filmcraft_format::MAX_PROJECT_BYTES).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
     let loaded = filmcraft_format::decode(&bytes).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
     let (from, migrated) = (loaded.schema_version, loaded.migrated());
@@ -5524,6 +5528,36 @@ fn open_project(s: &mut Session, path: &str) -> Result<Value> {
     }
     let missing = crate::relink::on_open(s);
     Ok(json!({"path": path, "schemaVersion": from, "migrated": migrated, "missingMedia": missing}))
+}
+
+/// NTMapp: Open Project on a timeline document: the XML that File ▸ Export ▸ Premiere Pro (XML)…
+/// and Final Cut Pro XML… write, an EDL, FCPXML, OTIO, AAF or OMF. It opens as a new project named
+/// after the document and not saved yet, holding the document's sequences and media as File ▸
+/// Import brings them into an open project. Open Project used to call such a file a damaged
+/// project, so the app could not open what it had written itself.
+///
+/// The document is read before the open project is replaced: one that cannot be read leaves the
+/// project as it was.
+fn open_timeline(s: &mut Session, path: &str) -> Result<Value> {
+    let bytes = s.services.read_file(path).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
+    let format = crate::interchange::detect(path, &bytes)
+        .ok_or_else(|| EngineError::Other(format!("{path}: not a project, and not a timeline this app reads (XML, EDL, FCPXML, OTIO, AAF, OMF)")))?;
+    crate::interchange::check(path, &bytes, format)?;
+    let name = std::path::Path::new(path).file_stem().map(|n| n.to_string_lossy().into_owned()).filter(|n| !n.trim().is_empty());
+    s.execute("file.newProject", json!({"name": name.unwrap_or_else(|| "Untitled".to_string())}))?;
+    let imported = crate::interchange::import(s, path, &bytes, format, None)?;
+    // The document as it opened is where this project starts: no undo back to an empty project,
+    // and nothing unsaved to ask about until it is edited.
+    s.history = Default::default();
+    s.history.limit = 200;
+    s.saved_revision = s.revision;
+    if let Some(seq) = s.state.active_sequence {
+        s.events.push(crate::Event::OpenSequence(seq));
+    }
+    let missing = crate::relink::on_open(s);
+    let file = std::path::Path::new(path).file_name().map_or_else(|| path.to_string(), |n| n.to_string_lossy().into_owned());
+    s.toast(format!("Opened {file} as a new project; it is not saved as a project until you choose File > Save"));
+    Ok(json!({"path": path, "timeline": imported, "missingMedia": missing}))
 }
 
 /// Load a recovery candidate (newest when `id` is None) as the current, unsaved project.

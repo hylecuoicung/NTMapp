@@ -45,6 +45,22 @@ pub fn project_path(location: &str, name: &str) -> std::path::PathBuf {
     std::path::Path::new(location).join(format!("{name}.fcproj"))
 }
 
+/// NTMapp: a recent project Home was asked to open, with the frame and the time (egui's clock,
+/// seconds) it was asked at (kept with the UI state, never saved). Opening a project holds the
+/// window's thread until it is loaded, so the project opens on a frame after the click: the frame
+/// of the click draws its row as opening first. Without that a click seemed to do nothing while a
+/// large project loaded, and people clicked again and again.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Opening {
+    pub path: String,
+    pub frame: u64,
+    pub time: f64,
+}
+
+/// How long after the click Home still opens what was asked for. Home draws again within a frame;
+/// a request it comes back to later than this (another screen took over meanwhile) is dropped.
+const OPENING_EXPIRES: f64 = 2.0;
+
 const FORM_W: f32 = 440.0;
 const FIELD_H: f32 = 32.0;
 
@@ -52,6 +68,12 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     let t = app.tokens;
     ui.painter().rect_filled(rect, t.radius, t.panel_bg);
     let ctx = ui.ctx().clone();
+    open_asked(app, &ctx);
+    if app.ui.mode != crate::state::Mode::Import {
+        // the project asked for is open: the editor draws from the next frame on
+        ctx.request_repaint();
+        return;
+    }
     let left = rect.min.x + 32.0;
     let form_w = FORM_W.min(rect.width() - 64.0).max(200.0);
     ui.painter().text(pos2(left, rect.min.y + 44.0), Align2::LEFT_CENTER, tl!("New project"), Tokens::semibold(26.0), t.text);
@@ -142,7 +164,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
         let label = if *id == "help.discord" { tl!("Join us on Discord") } else { crate::i18n::t(label) };
         let g = ui.painter().layout_no_wrap(label.to_string(), Tokens::ui(13.0), t.text);
         let r = Rect::from_min_size(pos2(x, y + 18.0), vec2(g.size().x + 44.0, 34.0));
-        let resp = ui.interact(r, egui::Id::unique(("imp-link", *id)), Sense::click()).on_hover_text(*url);
+        let resp = ui.interact(r, egui::Id::unique(("imp-link", *id)), Sense::click()).on_hover_text(*url).on_hover_cursor(egui::CursorIcon::PointingHand);
         app.auto.add(&format!("import.link.{}", id.trim_start_matches("help.")), r, label);
         let (bg, fg) = if primary {
             (if resp.hovered() { t.accent_hover } else { t.accent }, Color32::WHITE)
@@ -153,7 +175,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
         let icon = if *id == "help.discord" { crate::icons::Icon::Chat } else { crate::icons::Icon::Globe };
         crate::icons::paint(ui.painter(), Rect::from_center_size(pos2(r.min.x + 20.0, r.center().y), vec2(16.0, 16.0)), icon, fg);
         ui.painter().galley(pos2(r.min.x + 34.0, r.center().y - g.size().y / 2.0), g, fg);
-        if resp.clicked() {
+        if resp.clicked() && app.ui.home_opening.is_none() {
             crate::links::open(app, &ctx, url);
         }
         x = r.max.x + 12.0;
@@ -168,7 +190,8 @@ fn field(ui: &egui::Ui, r: Rect, t: &Tokens) {
 /// A push button at `r`; `primary` is the accented one. Registers `id` for automation.
 fn button(app: &mut FilmcraftApp, ui: &mut egui::Ui, r: Rect, id: &str, label: &str, primary: bool) -> bool {
     let t = app.tokens;
-    let resp = ui.interact(r, egui::Id::unique(("imp-button", id)), Sense::click());
+    // The pointer says the button takes a click, as every clickable thing on Home does.
+    let resp = ui.interact(r, egui::Id::unique(("imp-button", id)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
     app.auto.add(id, r, label);
     let (bg, fg) = if primary {
         (if resp.hovered() { t.accent_hover } else { t.accent }, Color32::WHITE)
@@ -177,7 +200,8 @@ fn button(app: &mut FilmcraftApp, ui: &mut egui::Ui, r: Rect, id: &str, label: &
     };
     ui.painter().rect_filled(r, 6.0, bg);
     ui.painter().text(r.center(), Align2::CENTER_CENTER, label, Tokens::semibold(13.5), fg);
-    resp.clicked()
+    // not while a recent project is opening: that click is already being answered
+    resp.clicked() && app.ui.home_opening.is_none()
 }
 
 /// Create: a new project named as typed, written to the chosen folder right away, then Edit.
@@ -218,45 +242,95 @@ const RECENT_ROW_H: f32 = 28.0;
 
 /// Home's Recent list at (`x`, `y`), `width` wide: the recent projects (newest first, file name with
 /// its folder beside it), a click opens one. Returns where the list ends (`y` when it is empty).
+///
+/// NTMapp: a row shows the pointing hand, and the row that was clicked says it is opening from
+/// the frame of the click until its project is loaded (see [`Opening`]).
 fn recent(app: &mut FilmcraftApp, ui: &mut egui::Ui, x: f32, y: f32, width: f32) -> f32 {
     let paths: Vec<String> = app.session.prefs.general.recent_projects.iter().take(RECENT_ROWS).cloned().collect();
     if paths.is_empty() {
         return y;
     }
     let t = app.tokens;
+    let ctx = ui.ctx().clone();
     ui.painter().text(pos2(x, y), Align2::LEFT_CENTER, tl!("Recent"), Tokens::semibold(15.0), t.text);
-    let mut open = None;
     for (i, path) in paths.iter().enumerate() {
         let row = Rect::from_min_size(pos2(x - 8.0, y + 16.0 + i as f32 * RECENT_ROW_H), vec2(560.0_f32.min(width).max(0.0), RECENT_ROW_H));
         let name = crate::menus::recent_name(path);
+        let busy = app.ui.home_opening.is_some();
         let resp = ui.interact(row, egui::Id::unique(("imp-recent", i)), Sense::click()).on_hover_text(path.as_str());
-        app.auto.add(&format!("import.recent.{i}"), row, &name);
-        if resp.hovered() {
+        let resp = if busy { resp.on_hover_cursor(egui::CursorIcon::Wait) } else { resp.on_hover_cursor(egui::CursorIcon::PointingHand) };
+        if resp.clicked() && !busy {
+            ask_to_open(app, &ctx, path);
+        }
+        // from the frame of the click on: this row is the one opening, and is named so
+        let opening = app.ui.home_opening.as_ref().is_some_and(|o| o.path == *path);
+        app.auto.add(&format!("import.recent.{i}"), row, &if opening { opening_status(path) } else { name.clone() });
+        if opening || (resp.hovered() && !busy) {
             ui.painter().rect_filled(row, 4.0, t.hover);
         }
         let p = ui.painter().with_clip_rect(row);
-        crate::icons::paint(&p, Rect::from_center_size(pos2(row.min.x + 16.0, row.center().y), vec2(14.0, 14.0)), crate::icons::Icon::Sequence, t.text_dim);
+        let icon_at = Rect::from_center_size(pos2(row.min.x + 16.0, row.center().y), vec2(14.0, 14.0));
+        if opening {
+            egui::Spinner::new().color(t.accent).paint_at(ui, icon_at);
+        } else {
+            crate::icons::paint(&p, icon_at, crate::icons::Icon::Sequence, t.text_dim);
+        }
         let name_r = p.text(pos2(row.min.x + 32.0, row.center().y), Align2::LEFT_CENTER, &name, Tokens::ui(13.0), t.text);
-        if let Some(folder) = std::path::Path::new(path).parent() {
+        if opening {
+            // in the text colour: the accent on this background is too faint for small text
+            p.text(pos2(name_r.max.x + 12.0, row.center().y), Align2::LEFT_CENTER, tl!("Opening…"), Tokens::semibold(11.5), t.text);
+        } else if let Some(folder) = std::path::Path::new(path).parent() {
             p.text(pos2(name_r.max.x + 12.0, row.center().y), Align2::LEFT_CENTER, folder.to_string_lossy(), Tokens::ui(11.5), t.text_dim);
         }
-        if resp.clicked() {
-            open = Some(path.clone());
-        }
     }
-    if let Some(path) = open {
-        let ctx = ui.ctx().clone();
-        // unsaved changes: Save / Don't Save / Cancel first, asked over the project they were made in;
-        // Home switches to Edit once the chosen project opens, and stays after Cancel
-        if crate::panels::clip_dialogs::ask_before_open(app, &path).is_some() {
-            if let Some(info) = app.ui.clip_dialog.as_mut().and_then(|d| d.info.as_object_mut()) {
-                info.insert("editAfterOpen".into(), json!(true));
-            }
-        } else if crate::menus::invoke(app, &ctx, "file.open", json!({"path": path})).is_ok() {
-            app.ui.mode = crate::state::Mode::Edit;
-        }
+    if app.ui.home_opening.is_some() {
+        // the busy pointer stays up while the project loads, and the next frame opens it
+        ctx.set_cursor_icon(egui::CursorIcon::Wait);
+        ctx.request_repaint();
     }
     y + 16.0 + paths.len() as f32 * RECENT_ROW_H
+}
+
+/// A click on the recent project `path`. With unsaved changes Save / Don't Save / Cancel is asked
+/// first, over the project they were made in; Home switches to Edit once the chosen project
+/// opens, and stays after Cancel. Otherwise the project is noted as [`Opening`], which shows at
+/// once, and [`open_asked`] opens it on the next frame.
+fn ask_to_open(app: &mut FilmcraftApp, ctx: &egui::Context, path: &str) {
+    if crate::panels::clip_dialogs::ask_before_open(app, path).is_some() {
+        if let Some(info) = app.ui.clip_dialog.as_mut().and_then(|d| d.info.as_object_mut()) {
+            info.insert("editAfterOpen".into(), json!(true));
+        }
+        return;
+    }
+    app.ui.status = opening_status(path);
+    app.ui.home_opening = Some(Opening { path: path.to_string(), frame: ctx.cumulative_frame_nr(), time: ctx.input(|i| i.time) });
+    ctx.request_repaint();
+}
+
+/// What the status line says while the recent project `path` opens.
+fn opening_status(path: &str) -> String {
+    tlf!("Opening {name}…", name = crate::menus::recent_name(path))
+}
+
+/// Opens the recent project a click asked for, on the first frame Home draws after that click,
+/// whose picture shows the row as opening while this holds the window's thread. On the frame of
+/// the click it waits. A request Home comes back to too late ([`OPENING_EXPIRES`]) is dropped, so
+/// nothing opens long after the click.
+fn open_asked(app: &mut FilmcraftApp, ctx: &egui::Context) {
+    let Some(asked) = app.ui.home_opening.clone() else { return };
+    if ctx.cumulative_frame_nr() == asked.frame {
+        return;
+    }
+    app.ui.home_opening = None;
+    let said = opening_status(&asked.path);
+    let in_time = ctx.input(|i| i.time) - asked.time <= OPENING_EXPIRES;
+    if in_time && crate::menus::invoke(app, ctx, "file.open", json!({"path": asked.path})).is_ok() {
+        app.ui.mode = crate::state::Mode::Edit;
+    }
+    // an error took the status line; otherwise "Opening…" is over
+    if app.ui.status == said {
+        app.ui.status.clear();
+    }
 }
 
 #[cfg(test)]
