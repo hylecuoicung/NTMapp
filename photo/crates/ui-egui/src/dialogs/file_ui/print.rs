@@ -27,6 +27,12 @@ pub(super) fn printer_options(list: Option<&Value>, current: &str) -> Vec<(Strin
 /// Refreshes the printer list on each opening; when native driver enumeration succeeds,
 /// an unavailable saved printer is replaced and its stale driver settings are discarded.
 /// Returns the dialog ID without submitting a print job.
+///
+/// NTMapp: nothing here, or anywhere the dialog is drawn, waits for the spooler or a printer's
+/// driver. They are asked on a thread of their own (`print_cmds::dialog_lists`,
+/// `print_cmds::dialog_page`) and the dialog takes each answer on the frame after it came. A
+/// printer shared from another computer can hold those calls for minutes, and made here they
+/// stopped the window for as long: it could not even be closed.
 pub fn open_print(app: &mut PhotocraftApp) -> u64 {
     let mut f = Map::new();
     f.insert("__print".into(), json!(true));
@@ -60,23 +66,42 @@ pub fn open_print(app: &mut PhotocraftApp) -> u64 {
     ] {
         f.entry(k.to_string()).or_insert(v);
     }
+    // This opening lists afresh: an answer an earlier dialog never took is not this one's.
+    photocraft_engine::print_cmds::forget_answers();
     refresh_printers(app, &mut f);
     app.ui.open_dialog(DialogKind::Command, f)
 }
 
+/// Takes the printer lists when they are there. Until then the dialog shows what the last
+/// listing in this process found, and `__printerListingPending` has `print_body` ask again.
 fn refresh_printers(app: &mut PhotocraftApp, f: &mut Map<String, Value>) {
-    if photocraft_engine::print_cmds::try_with_spooler(|| take_printer_lists(app, f)).is_some() {
-        f.remove("__printerListingPending");
-    } else {
-        take_printer_lists(app, f);
-        f.insert("__printerListingPending".into(), json!(true));
+    use photocraft_engine::print_cmds::Answer;
+    match photocraft_engine::print_cmds::dialog_lists(&mut app.session) {
+        Some(answered) => {
+            if let Answer::Lists(lists) = answered.answer {
+                log_slow("listing the printers", answered.took);
+                take_printer_lists(f, lists);
+            }
+            f.remove("__printerListingPending");
+        }
+        None => {
+            take_printer_lists(f, photocraft_engine::print_cmds::kept_lists(&app.session));
+            f.insert("__printerListingPending".into(), json!(true));
+        }
     }
 }
 
-fn take_printer_lists(app: &mut PhotocraftApp, f: &mut Map<String, Value>) {
-    let printers = photocraft_engine::print_cmds::printers_without_waiting(&mut app.session);
-    f.insert("__systemPrinters".into(), printers["printers"].clone());
-    if let Ok(list) = photocraft_engine::print_cmds::rgb_printers_without_waiting(&app.session) {
+/// A printer call that took long goes to the log (`photocraft.log`), with how long: a report of
+/// a slow Print dialog can then say which call it was.
+fn log_slow(what: &str, took: std::time::Duration) {
+    if took >= std::time::Duration::from_millis(500) {
+        log::info!("Print: {what} took {} ms", took.as_millis());
+    }
+}
+
+fn take_printer_lists(f: &mut Map<String, Value>, lists: photocraft_engine::print_cmds::Lists) {
+    f.insert("__systemPrinters".into(), lists.system);
+    if let Ok(list) = lists.rgb {
         f.insert("__printers".into(), json!(list.iter().map(|p| p.name.clone()).collect::<Vec<_>>()));
         let known = |n: &str| list.iter().any(|p| p.name == n);
         if !list.is_empty() && !known(&s(f, "printer", "")) {
@@ -94,23 +119,54 @@ pub(super) fn driver_paper_is_wide(f: &Map<String, Value>) -> bool {
     matches!((side(0), side(1)), (Some(w), Some(h)) if w > h)
 }
 
+/// What the driver is asked for the dialog's printer and driver settings (`file.print.page`'s
+/// parameters), turned to `landscape` when given. Remembered settings that are no driver
+/// settings are left out, so the printer's own apply, as when none are remembered.
+pub(super) fn page_question(f: &Map<String, Value>, landscape: Option<bool>) -> Value {
+    let mut q = Map::new();
+    q.insert("printer".into(), json!(s(f, "printer", "")));
+    if let Some(hex) = f.get("printerSettings").and_then(Value::as_str).filter(|h| craft_print::rgb::DevMode::from_hex(h).is_ok()) {
+        q.insert("printerSettings".into(), json!(hex));
+    }
+    if let Some(landscape) = landscape {
+        q.insert("orientation".into(), json!(if landscape { "landscape" } else { "portrait" }));
+    }
+    Value::Object(q)
+}
+
 /// The Orientation buttons: the driver settings (or the printer's own) turned portrait or
-/// landscape through `file.print.page`. An error stays on the dialog, with the settings left as
-/// they were.
-pub(super) fn turn_driver(app: &mut PhotocraftApp, f: &mut Map<String, Value>, landscape: bool) {
-    let mut q = json!({"printer": s(f, "printer", ""), "orientation": if landscape { "landscape" } else { "portrait" }});
-    if let (Some(h), Some(o)) = (f.get("printerSettings").cloned(), q.as_object_mut()) {
-        o.insert("printerSettings".into(), h);
-    }
-    match photocraft_engine::print_cmds::try_with_spooler(|| app.session.execute("file.print.page", q)) {
-        Some(Ok(r)) => take_turned_page(f, &r),
-        Some(Err(e)) => {
-            f.insert("__pageError".into(), json!(e.to_string()));
+/// landscape through `file.print.page`'s answer. The driver is asked on the asking thread, and
+/// `__turnPending` has `print_body` take the answer once it is there. An error stays on the
+/// dialog, with the settings left as they were.
+pub(super) fn turn_driver(f: &mut Map<String, Value>, landscape: bool) {
+    f.insert("__turnPending".into(), json!(if landscape { "landscape" } else { "portrait" }));
+    f.remove("__pageError");
+    take_turn(f);
+}
+
+/// Takes the driver's answer to the pending turn. True while it has not answered: the caller
+/// asks again on a later frame.
+pub(super) fn take_turn(f: &mut Map<String, Value>) -> bool {
+    let landscape = match f.get("__turnPending").and_then(Value::as_str) {
+        Some("landscape") => true,
+        Some("portrait") => false,
+        _ => {
+            f.remove("__turnPending");
+            return false;
         }
-        None => {
-            f.insert("__pageError".into(), json!(photocraft_engine::print_cmds::SPOOLER_BUSY));
+    };
+    match photocraft_engine::print_cmds::dialog_page(&page_question(f, Some(landscape))) {
+        Some((Ok(r), took)) => {
+            log_slow("turning the printer's page", took);
+            take_turned_page(f, &r);
         }
+        Some((Err(e), _)) => {
+            f.insert("__pageError".into(), json!(e));
+        }
+        None => return true,
     }
+    f.remove("__turnPending");
+    false
 }
 
 /// The turned settings and the paper they give, both from the one `file.print.page` answer, as
@@ -133,29 +189,83 @@ pub(super) fn take_turned_page(f: &mut Map<String, Value>, r: &Value) {
     f.remove("__pageError");
 }
 
-/// Takes the paper from the printer's driver settings (Windows), as Photoshop does.
+/// Takes the paper from the printer's driver settings (Windows), as Photoshop does. The driver
+/// is asked on the asking thread. False while it has not answered: the caller asks again on a
+/// later frame, and the paper the dialog had stays until then.
 pub(super) fn driver_page(f: &mut Map<String, Value>) -> bool {
-    let printer = s(f, "printer", "");
-    let settings = f.get("printerSettings").and_then(Value::as_str).and_then(|h| craft_print::rgb::DevMode::from_hex(h).ok());
-    match photocraft_engine::print_cmds::try_with_spooler(|| craft_print::rgb::page(&printer, settings.as_ref())) {
-        Some(Ok(pg)) => {
-            f.insert("paper".into(), json!([pg.paper.0, pg.paper.1]));
-            f.insert("printable".into(), json!([pg.printable.0, pg.printable.1, pg.printable.2, pg.printable.3]));
-            f.insert("orientation".into(), json!("portrait"));
-            f.remove("__pageError");
+    let numbers = |v: Option<&Value>, n: usize| v.and_then(Value::as_array).filter(|a| a.len() == n && a.iter().all(Value::is_number)).cloned();
+    match photocraft_engine::print_cmds::dialog_page(&page_question(f, None)) {
+        Some((Ok(pg), took)) => {
+            log_slow("reading the printer's page", took);
+            match (numbers(pg.get("paper"), 2), numbers(pg.get("printable"), 4)) {
+                (Some(paper), Some(printable)) => {
+                    f.insert("paper".into(), Value::Array(paper));
+                    f.insert("printable".into(), Value::Array(printable));
+                    f.insert("orientation".into(), json!("portrait"));
+                    f.remove("__pageError");
+                }
+                _ => {
+                    f.remove("printable");
+                    f.insert("__pageError".into(), json!("the printer did not report its page"));
+                }
+            }
         }
-        Some(Err(e)) => {
+        Some((Err(e), _)) => {
             f.remove("printable");
-            f.insert("__pageError".into(), json!(e.to_string()));
+            f.insert("__pageError".into(), json!(e));
         }
         None => {
-            f.insert("__pageError".into(), json!(photocraft_engine::print_cmds::SPOOLER_BUSY));
+            f.remove("__pageError");
             f.remove("__driverPageInitialized");
             return false;
         }
     }
     true
 }
+
+/// Whether Print can go ahead with the dialog as it is. A print to a printer through its driver
+/// (Windows) waits for the driver's page: the layout is made for that paper, and a print sent
+/// before it came would be laid out for another one. On Windows the dialog also waits for the
+/// printer list, which says whether there is a driver to ask. A PDF and a preview wait for nothing.
+pub(super) fn ready(f: &Map<String, Value>, windows: bool) -> bool {
+    let to_printer = !b(f, "dryRun", false) && s(f, "output", "").is_empty();
+    if !to_printer {
+        true
+    } else if f.contains_key("__printers") {
+        b(f, "__driverPageInitialized", false) && !f.contains_key("__turnPending")
+    } else {
+        !awaits_driver_list(f, windows)
+    }
+}
+
+/// Whether the dialog is still to learn its printers on Windows, where they decide its controls:
+/// the driver's (Printer, Print Settings…, Orientation) once listed. Until then it shows neither
+/// those nor the paper controls of the other route, which would be gone a moment later.
+pub(super) fn awaits_driver_list(f: &Map<String, Value>, windows: bool) -> bool {
+    windows && b(f, "__printerListingPending", false) && !f.contains_key("__printers") && !b(f, "dryRun", false) && s(f, "output", "").is_empty()
+}
+
+/// What the dialog says while the printers have a question of its: nothing for the first
+/// moments (a printer on this computer answers in less), then that it waits, and after
+/// [`UNANSWERED`] for how long and what usually holds a printer that long.
+pub(super) fn waiting_note(waited: Option<std::time::Duration>) -> Option<String> {
+    let waited = waited?;
+    if waited < std::time::Duration::from_millis(400) {
+        None
+    } else if waited < UNANSWERED {
+        Some(tl!("Waiting for the printer…").to_string())
+    } else {
+        let template = "The printer has not answered for {seconds} s. If it is shared from another computer, check that the computer is on and reachable. PhotoCraft keeps working meanwhile.";
+        Some(crate::i18n::fmt(tl!(template), &[("seconds", &waited.as_secs().to_string())]))
+    }
+}
+
+/// A wait this long is no slow driver: the printer, or the computer sharing it, is not answering.
+const UNANSWERED: std::time::Duration = std::time::Duration::from_secs(8);
+
+/// How soon the dialog draws again to take an answer it waits for. A printer on this computer
+/// answers within a frame or two of this, so Print is not greyed for long after the dialog opens.
+const ASK_AGAIN: std::time::Duration = std::time::Duration::from_millis(40);
 
 /// Points per unit for the Position and Size fields.
 fn unit_pt(units: &str) -> f64 {
@@ -344,7 +454,7 @@ pub(super) fn print_body(app: &mut PhotocraftApp, ui: &mut egui::Ui, f: &mut Map
     if b(f, "__printerListingPending", false) {
         refresh_printers(app, f);
         if b(f, "__printerListingPending", false) {
-            ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
+            ui.ctx().request_repaint_after(ASK_AGAIN);
         }
     }
     let t = Tokens::get(ui.ctx());
@@ -358,17 +468,38 @@ pub(super) fn print_body(app: &mut PhotocraftApp, ui: &mut egui::Ui, f: &mut Map
         None
     };
     if printers.is_some() {
-        if !b(f, "__driverPageInitialized", false) {
-            if driver_page(f) {
-                f.insert("__driverPageInitialized".into(), json!(true));
-            } else {
-                ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
-            }
+        let waits = if f.contains_key("__turnPending") {
+            take_turn(f)
+        } else if b(f, "__driverPageInitialized", false) {
+            false
+        } else if driver_page(f) {
+            f.insert("__driverPageInitialized".into(), json!(true));
+            false
+        } else {
+            true
+        };
+        if waits {
+            ui.ctx().request_repaint_after(ASK_AGAIN);
         }
     } else {
         // PDF output and previews have no driver page: Scale to Fit Media uses the paper.
         f.remove("__driverPageInitialized");
+        f.remove("__turnPending");
         f.remove("printable");
+    }
+    // The driver has answered for this printer and these settings: only then do the controls
+    // that call into it on this thread (Print Settings…) or turn its page take a click.
+    let driver_answered = b(f, "__driverPageInitialized", false) && !f.contains_key("__turnPending");
+    let listing = b(f, "__printerListingPending", false);
+    // A call that never comes back is never timed by `log_slow`, so a long wait goes to the log
+    // while it lasts, once for the dialog.
+    if (listing || (printers.is_some() && !driver_answered))
+        && !f.contains_key("__waitLogged")
+        && let Some(waited) = photocraft_engine::print_cmds::waiting().filter(|w| *w >= UNANSWERED)
+    {
+        let what = if listing { "the printer list" } else { "the chosen printer's page" };
+        log::warn!("Print: no answer for {} s to the question for {what}; the window keeps running", waited.as_secs());
+        f.insert("__waitLogged".into(), json!(true));
     }
     let p = params(f);
     let mut browse = false;
@@ -477,19 +608,26 @@ pub(super) fn print_body(app: &mut PhotocraftApp, ui: &mut egui::Ui, f: &mut Map
                     let opts: Vec<(&str, &str)> = printers.iter().map(|n| (n.as_str(), n.as_str())).collect();
                     dropdown_str(ui, "print-printer", tl!("Printer"), f, "printer", &opts, 220.0);
                     if s(f, "printer", "") != before {
+                        // Another printer: its driver is asked for its page on the next frame.
                         f.remove("printerSettings");
-                        driver_page(f);
+                        f.remove("__driverPageInitialized");
+                        f.remove("__turnPending");
+                        f.remove("__pageError");
+                        ui.ctx().request_repaint();
                     }
                 });
                 ui.horizontal(|ui| {
                     number(ui, f, "copies", tl!("Copies"), 1.0..=999.0, "", 1.0);
-                    if ui.button(tl!("Print Settings…")).clicked() {
+                    // The driver's own dialog runs on this thread, so it opens only for a driver
+                    // that has just answered: one that holds its calls would hold the window.
+                    if ui.add_enabled(driver_answered, egui::Button::new(tl!("Print Settings…"))).clicked() {
                         let printer = s(f, "printer", "");
                         let current = f.get("printerSettings").and_then(Value::as_str).and_then(|h| craft_print::rgb::DevMode::from_hex(h).ok());
                         match photocraft_engine::print_cmds::try_with_spooler(|| craft_print::rgb::settings_dialog(&printer, current.as_ref(), None)) {
                             Some(Ok(Some(dm))) => {
                                 f.insert("printerSettings".into(), json!(dm.to_hex()));
-                                driver_page(f);
+                                f.remove("__driverPageInitialized");
+                                ui.ctx().request_repaint();
                             }
                             Some(Ok(None)) => {}
                             Some(Err(e)) => {
@@ -506,11 +644,14 @@ pub(super) fn print_body(app: &mut PhotocraftApp, ui: &mut egui::Ui, f: &mut Map
                 ui.horizontal(|ui| {
                     ui.label(egui::RichText::new(tl!("Orientation")).color(t.text_dim));
                     let wide = driver_paper_is_wide(f);
-                    for (landscape, label) in [(false, "Portrait"), (true, "Landscape")] {
-                        if crate::widgets::pill_tab(ui, label, wide == landscape).clicked() && wide != landscape {
-                            turn_driver(app, f, landscape);
+                    ui.add_enabled_ui(driver_answered, |ui| {
+                        for (landscape, label) in [(false, "Portrait"), (true, "Landscape")] {
+                            if crate::widgets::pill_tab(ui, label, wide == landscape).clicked() && wide != landscape {
+                                turn_driver(f, landscape);
+                                ui.ctx().request_repaint();
+                            }
                         }
-                    }
+                    });
                 });
                 let paper = p.get("paper").and_then(Value::as_array).map(|a| (a.first().and_then(Value::as_f64), a.get(1).and_then(Value::as_f64)));
                 let text = match paper {
@@ -520,6 +661,18 @@ pub(super) fn print_body(app: &mut PhotocraftApp, ui: &mut egui::Ui, f: &mut Map
                 ui.label(egui::RichText::new(text).color(t.text_dim).size(11.0));
                 if let Some(e) = f.get("__pageError").and_then(Value::as_str) {
                     ui.label(egui::RichText::new(e).color(t.warning).size(11.0));
+                }
+                if (!driver_answered || listing)
+                    && let Some(note) = waiting_note(photocraft_engine::print_cmds::waiting())
+                {
+                    ui.label(egui::RichText::new(note).color(t.text_dim).size(11.0));
+                }
+            } else if awaits_driver_list(f, cfg!(windows)) {
+                ui.label(egui::RichText::new(tl!("Looking for printers…")).color(t.text_dim));
+                if let Some(note) =
+                    waiting_note(photocraft_engine::print_cmds::waiting()).filter(|_| photocraft_engine::print_cmds::waiting() >= Some(UNANSWERED))
+                {
+                    ui.label(egui::RichText::new(note).color(t.text_dim).size(11.0));
                 }
             } else {
                 ui.horizontal(|ui| {
@@ -533,6 +686,9 @@ pub(super) fn print_body(app: &mut PhotocraftApp, ui: &mut egui::Ui, f: &mut Map
                 });
                 number(ui, f, "copies", tl!("Copies"), 1.0..=999.0, "", 1.0);
                 print_paper_controls(ui, f);
+                if listing && let Some(note) = waiting_note(photocraft_engine::print_cmds::waiting()) {
+                    ui.label(egui::RichText::new(note).color(t.text_dim).size(11.0));
+                }
             }
             head(ui, tl!("Color Management"));
             dropdown_str(
@@ -697,6 +853,10 @@ pub(super) fn print_params(f: &Map<String, Value>) -> Value {
 /// Submits the dialog parameters to `file.print`, propagating command errors unchanged.
 /// Updates the status for completed results only; pending jobs report completion later.
 pub(super) fn print_confirm(app: &mut PhotocraftApp, f: &Map<String, Value>) -> Result<Value, String> {
+    // The Print button is greyed until then; a confirm from the control channel gets the reason.
+    if !ready(f, cfg!(windows)) {
+        return Err("the printer has not answered yet; try again in a moment, or save as PDF".into());
+    }
     let r = app.run("file.print", print_params(f))?;
     if r["pending"] != json!(true) {
         print_status(app, &r);

@@ -999,6 +999,50 @@ fn printing_keeps_drawing_and_reports_only_the_final_spooler_result() {
     assert_eq!(photocraft_engine::print_cmds::system_printer_listings(), 0, "a test asked the system spooler for its printers");
 }
 
+/// A print to a printer that does not answer never finishes and cannot be cancelled. It holds
+/// the window's close back once, saying so; the second close goes through, or the window could
+/// never be closed.
+#[test]
+fn a_print_that_does_not_finish_holds_the_close_back_once_only() {
+    let mut h = app_harness();
+    let gate = Arc::new(AtomicBool::new(false));
+    let worker_gate = gate.clone();
+    let Started::Job(_) = h
+        .state_mut()
+        .session
+        .start_job(
+            "file.print",
+            json!({}),
+            "Print",
+            false,
+            move |_| {
+                // The driver, waiting on a print server that is not there.
+                while !worker_gate.load(Ordering::Relaxed) {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                Ok(json!({"sent": true, "spooler": "request id is Office-42", "pdf": null}))
+            },
+            |_, result| Ok(result),
+        )
+        .unwrap()
+    else {
+        panic!("must run on a worker")
+    };
+    h.run_steps(2);
+    let st = h.state_mut().session.active_mut().unwrap();
+    st.saved_revision = st.revision;
+    assert!(press_window_close(h.state_mut()), "the first close waits for the print");
+    assert!(h.state().jobs.close_after_saves);
+    assert!(h.state().ui.status.contains("Close again"), "{}", h.state().ui.status);
+    assert!(h.state().printing(), "the print is still out");
+    assert!(!press_window_close(h.state_mut()), "the second close goes through while the print is still out");
+    gate.store(true, Ordering::Relaxed);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while h.state().session.has_jobs() && Instant::now() < deadline {
+        h.step();
+    }
+}
+
 fn layer_count(app: &PhotocraftApp) -> usize {
     app.session.active().unwrap().doc.layers.len()
 }

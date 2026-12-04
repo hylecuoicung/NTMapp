@@ -20,7 +20,10 @@
 
 use std::io::Write as _;
 
+mod asking;
 mod windows_marks;
+
+pub use asking::{Answer, Answered, Lists, dialog_lists, dialog_page, forget_answers, kept_lists, waiting};
 
 use photocraft_color::ColorMode;
 use photocraft_doc::{Document, LayerContent, SmartSource};
@@ -144,7 +147,7 @@ pub type RgbPrinters = std::result::Result<Vec<craft_print::rgb::Printer>, craft
 /// A list kept with the session's `printer_source` it came from (`None` for the system's printers).
 type Kept<T> = std::sync::Mutex<Option<(Option<PrinterSource>, T)>>;
 
-/// The last answers `system_printer_list` and `rgb_printers` got in this process.
+/// The last answers `list_system_printers_of` and `list_rgb_printers_of` got in this process.
 static LAST_PRINTERS: Kept<Vec<craft_print::Printer>> = std::sync::Mutex::new(None);
 static LAST_RGB_PRINTERS: Kept<RgbPrinters> = std::sync::Mutex::new(None);
 
@@ -172,14 +175,20 @@ fn keep<T>(kept: &Kept<T>, source: Option<&PrinterSource>, value: T) {
 /// on the UI thread: it stood still until every driver had answered. Nothing here reads the
 /// answer; the list is used for its names and the default.
 fn list_system_printers(s: &Session) -> Vec<craft_print::Printer> {
-    let list = match stand_in_printers(s.printer_source.as_ref(), cfg!(target_arch = "wasm32")) {
+    list_system_printers_of(s.printer_source.as_ref())
+}
+
+/// [`list_system_printers`] for a stand-in, or with `None` the system's printers: what the asking
+/// thread lists, which has no session.
+fn list_system_printers_of(source: Option<&PrinterSource>) -> Vec<craft_print::Printer> {
+    let list = match stand_in_printers(source, cfg!(target_arch = "wasm32")) {
         Some(source) => source(),
         None => {
             SYSTEM_LISTINGS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             craft_print::printer_queues()
         }
     };
-    keep(&LAST_PRINTERS, s.printer_source.as_ref(), list.clone());
+    keep(&LAST_PRINTERS, source, list.clone());
     list
 }
 
@@ -191,15 +200,31 @@ fn stand_in_printers(source: Option<&PrinterSource>, browser: bool) -> Option<&P
 
 /// Lists the GDI route's printers; called with the spooler lock held.
 fn list_rgb_printers(s: &Session) -> RgbPrinters {
-    let list = match &s.printer_source {
+    list_rgb_printers_of(s.printer_source.as_ref())
+}
+
+/// [`list_rgb_printers`] for a stand-in, or with `None` the system's printers.
+fn list_rgb_printers_of(source: Option<&PrinterSource>) -> RgbPrinters {
+    let list = match source {
         Some(source) => stand_in_rgb_printers(source, cfg!(windows)),
         None => {
             SYSTEM_LISTINGS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             craft_print::rgb::printers()
         }
     };
-    keep(&LAST_RGB_PRINTERS, s.printer_source.as_ref(), list.clone());
+    keep(&LAST_RGB_PRINTERS, source, list.clone());
     list
+}
+
+/// Both lists from the system, never a stand-in: `file.printers`' `printers` and the driver
+/// route's. For the asking thread: it waits for the spooler lock, and for the spooler.
+fn system_lists() -> Lists {
+    let system = if system_spooler().is_some() {
+        printers_answer(with_spooler(|| list_system_printers_of(None)))
+    } else {
+        system_printers_of(None, &json!({})).unwrap_or_default()
+    };
+    Lists { system: system["printers"].clone(), rgb: with_spooler(|| list_rgb_printers_of(None)) }
 }
 
 /// The GDI route's answer from a stand-in: its printers on Windows, and `Unsupported` elsewhere,
@@ -209,11 +234,6 @@ fn stand_in_rgb_printers(source: &PrinterSource, windows: bool) -> RgbPrinters {
         return Err(craft_print::rgb::PrintError::Unsupported);
     }
     Ok(source().into_iter().map(|p| craft_print::rgb::Printer { name: p.name, default: p.default }).collect())
-}
-
-/// The printers `craft-print` spools to, or the session's stand-in for them.
-fn system_printer_list(s: &Session) -> Vec<craft_print::Printer> {
-    with_spooler(|| list_system_printers(s))
 }
 
 /// The printers the GDI route prints to (`craft_print::rgb`), or on Windows the session's stand-in
@@ -451,9 +471,14 @@ fn cups_spool(job: &PrintJob) -> std::result::Result<String, SpoolError> {
 /// `craft-print` (`lpstat`, the Windows spooler) where that is the route; over IPP for a named
 /// server and where there is no `lp` (a sandbox).
 fn system_printers(s: &mut Session, p: &Value) -> Result<Value> {
+    system_printers_of(s.printer_source.as_ref(), p)
+}
+
+/// [`system_printers`] for a stand-in, or with `None` the system's printers.
+fn system_printers_of(source: Option<&PrinterSource>, p: &Value) -> Result<Value> {
     let named = p.get("printServer").and_then(Value::as_str).filter(|v| !v.is_empty());
-    if named.is_none() && (stand_in_printers(s.printer_source.as_ref(), cfg!(target_arch = "wasm32")).is_some() || system_spooler().is_some()) {
-        return Ok(printers_answer(system_printer_list(s)));
+    if named.is_none() && (stand_in_printers(source, cfg!(target_arch = "wasm32")).is_some() || system_spooler().is_some()) {
+        return Ok(printers_answer(with_spooler(|| list_system_printers_of(source))));
     }
     #[cfg(all(not(target_arch = "wasm32"), not(target_os = "windows")))]
     {
@@ -1369,6 +1394,11 @@ fn printers(s: &mut Session, _: &Value) -> Result<Value> {
 }
 
 fn printer_page(_: &mut Session, p: &Value) -> Result<Value> {
+    printer_page_answer(p)
+}
+
+/// `file.print.page`'s answer. It reads no session, so the asking thread gives it too.
+fn printer_page_answer(p: &Value) -> Result<Value> {
     // Checked before the printer, so a bad value is the error whether or not a printer answers.
     let landscape = match p.get("orientation").filter(|v| !v.is_null()) {
         None => None,
@@ -1426,7 +1456,9 @@ fn print_one_copy(s: &mut Session, p: &Value) -> Result<Value> {
     let mut q = last_print(s).unwrap_or_else(|| json!({}));
     // A printer remembered from an earlier session may be gone: then the default takes the job,
     // as the Print dialog falls back (#7410). A list that can't be read decides nothing.
-    if let Ok(listed) = system_printers(s, &q) {
+    // NTMapp: nor does a spooler lock another thread holds. This runs on the UI thread, and the
+    // holder can be a driver that is not answering: waiting for it stopped the window.
+    if let Some(Ok(listed)) = try_with_spooler(|| system_printers(s, &q)) {
         let names: Vec<&str> = listed["printers"].as_array().into_iter().flatten().filter_map(|p| p["name"].as_str()).collect();
         drop_vanished_printer(&mut q, &names);
     }

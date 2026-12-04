@@ -20,7 +20,10 @@ mod web;
 pub use print::open_print;
 pub(crate) use print::print_status;
 #[cfg(test)]
-use print::{drag_print_position, driver_paper_is_wide, print_params, print_preview_image, printer_options, take_turned_page, turn_driver};
+use print::{
+    awaits_driver_list, drag_print_position, driver_paper_is_wide, page_question, print_params, print_preview_image, printer_options, ready, take_turn,
+    take_turned_page, turn_driver, waiting_note,
+};
 use print::{print_body, print_confirm};
 pub use web::open_web;
 #[cfg(test)]
@@ -190,6 +193,11 @@ pub fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui, f: &mut Map<String, Valu
     } else {
         print_body(app, ui, f, id);
     }
+}
+
+/// Whether OK can be pressed: Print waits for the printer's answer (`print::ready`).
+pub fn can_confirm(f: &Map<String, Value>) -> bool {
+    !f.contains_key("__print") || print::ready(f, cfg!(windows))
 }
 
 pub fn confirm(app: &mut PhotocraftApp, f: &Map<String, Value>) -> Result<Value, String> {

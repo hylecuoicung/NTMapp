@@ -1,36 +1,81 @@
 use super::*;
 
-#[test]
-fn busy_driver_page_requests_a_retry_without_input() {
-    let (mut app, ctx) = app();
-    let mut fields = json!({"printer": "Test printer", "__printers": ["Test printer"], "paper": "letter"}).as_object().unwrap().clone();
-    let (held_tx, held) = std::sync::mpsc::channel();
-    let (release, released_rx) = std::sync::mpsc::channel::<()>();
-    let holder = std::thread::spawn(move || {
-        photocraft_engine::print_cmds::with_spooler(|| {
-            held_tx.send(()).unwrap();
-            let _ = released_rx.recv_timeout(std::time::Duration::from_secs(5));
+/// Holds the spooler lock on another thread until released, as a driver call that is out holds
+/// it: no question to a printer is answered meanwhile.
+struct HeldSpooler {
+    release: std::sync::mpsc::Sender<()>,
+    released: Arc<std::sync::atomic::AtomicBool>,
+    holder: std::thread::JoinHandle<()>,
+}
+
+impl HeldSpooler {
+    fn hold() -> Self {
+        let (held_tx, held) = std::sync::mpsc::channel();
+        let (release, released_rx) = std::sync::mpsc::channel::<()>();
+        let released = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let done = Arc::clone(&released);
+        let holder = std::thread::spawn(move || {
+            photocraft_engine::print_cmds::with_spooler(|| {
+                held_tx.send(()).unwrap();
+                let _ = released_rx.recv_timeout(std::time::Duration::from_secs(20));
+                done.store(true, std::sync::atomic::Ordering::SeqCst);
+            });
         });
-    });
-    held.recv().unwrap();
+        held.recv().unwrap();
+        HeldSpooler { release, released, holder }
+    }
+
+    /// Whether the holder gave the lock up by itself: a caller that waited for it saw this.
+    fn timed_out(&self) -> bool {
+        self.released.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    fn release(self) {
+        let _ = self.release.send(());
+        self.holder.join().unwrap();
+    }
+}
+
+/// Calls `step` until it says the answer is there; the printers are asked on another thread.
+fn until_answered(mut step: impl FnMut() -> bool) {
+    for _ in 0..4000 {
+        if step() {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    panic!("the printer never answered");
+}
+
+/// The freeze a shared printer caused: its driver holds the call for its page. No frame of the
+/// dialog waits for it: each asks again shortly, without input, and the page is taken on the
+/// frame after the driver answered.
+#[test]
+fn an_unanswered_driver_page_holds_no_frame_and_is_taken_when_it_comes() {
+    let (mut app, ctx) = app();
+    let mut fields =
+        json!({"printer": "Printer that holds its page", "__printers": ["Printer that holds its page"], "paper": "letter"}).as_object().unwrap().clone();
+    let held = HeldSpooler::hold();
     let mut delay = std::time::Duration::MAX;
     for _ in 0..6 {
         let mut output = ctx.run_ui(Default::default(), |ui| print_body(&mut app, ui, &mut fields, 1));
         delay = output.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
         output.textures_delta.clear();
     }
-    let busy = fields.get("__pageError").cloned();
+    let waited = held.timed_out();
     let initialized = fields.get("__driverPageInitialized").cloned();
-    let _ = release.send(());
-    holder.join().unwrap();
-    assert_eq!(busy, Some(json!(photocraft_engine::print_cmds::SPOOLER_BUSY)));
+    let error = fields.get("__pageError").cloned();
+    held.release();
+    assert!(!waited, "drawing Print waited for the driver");
     assert_ne!(initialized, Some(json!(true)));
-    assert!(delay <= std::time::Duration::from_millis(100), "busy driver repaint delay: {delay:?}");
-    photocraft_engine::print_cmds::with_spooler(|| {
+    assert_eq!(error, None, "a driver that has not answered yet is no error");
+    assert!(delay <= std::time::Duration::from_millis(100), "unanswered driver repaint delay: {delay:?}");
+    until_answered(|| {
         ctx.run_ui(Default::default(), |ui| print_body(&mut app, ui, &mut fields, 1)).textures_delta.clear();
-        assert_eq!(fields.get("__driverPageInitialized"), Some(&json!(true)));
-        assert_ne!(fields.get("__pageError"), Some(&json!(photocraft_engine::print_cmds::SPOOLER_BUSY)));
+        fields.get("__driverPageInitialized") == Some(&json!(true))
     });
+    // No driver to ask off Windows: that is the answer, and it is shown.
+    assert_eq!(fields.get("__pageError").is_some(), !cfg!(windows));
 }
 
 #[cfg(windows)]
@@ -123,40 +168,93 @@ fn print_dialog_retries_an_uncached_printer_list_after_the_spooler_is_released()
 }
 
 #[test]
-fn driver_calls_do_not_wait_while_the_spooler_is_busy() {
-    use std::sync::atomic::{AtomicBool, Ordering};
-    let (mut app, _) = app();
-    let (held_tx, held) = std::sync::mpsc::channel();
-    let (release, released_rx) = std::sync::mpsc::channel::<()>();
-    let released = Arc::new(AtomicBool::new(false));
-    let holder = {
-        let released = Arc::clone(&released);
-        std::thread::spawn(move || {
-            photocraft_engine::print_cmds::with_spooler(|| {
-                held_tx.send(()).unwrap();
-                let _ = released_rx.recv_timeout(std::time::Duration::from_secs(5));
-                released.store(true, Ordering::SeqCst);
-            });
-        })
-    };
-    held.recv().unwrap();
+fn driver_calls_do_not_wait_for_a_driver_that_holds_them() {
+    let held = HeldSpooler::hold();
     let mut page = Map::new();
-    page.insert("printer".into(), json!("Test printer"));
+    page.insert("printer".into(), json!("Printer that holds its calls"));
     page.insert("__driverPageInitialized".into(), json!(true));
     let answered = print::driver_page(&mut page);
     let mut turn = Map::new();
-    turn.insert("printer".into(), json!("Test printer"));
+    turn.insert("printer".into(), json!("Printer that holds its calls"));
     turn.insert("paper".into(), json!([595.28, 841.89]));
-    turn_driver(&mut app, &mut turn, true);
-    let waited = released.load(Ordering::SeqCst);
-    let _ = release.send(());
-    holder.join().unwrap();
-    assert!(!waited, "a driver call waited for the spooler");
+    turn_driver(&mut turn, true);
+    let waited = held.timed_out();
+    let pending = (page.get("__driverPageInitialized").cloned(), turn.get("__turnPending").cloned());
+    let unturned = (turn.get("paper").cloned(), turn.get("printerSettings").cloned());
+    held.release();
+    assert!(!waited, "a driver call waited for the driver");
     assert!(!answered);
-    assert!(page.get("__driverPageInitialized").is_none());
-    assert_eq!(page["__pageError"], photocraft_engine::print_cmds::SPOOLER_BUSY);
-    assert_eq!(turn["__pageError"], photocraft_engine::print_cmds::SPOOLER_BUSY);
-    assert_eq!((turn.get("paper"), turn.get("printerSettings")), (Some(&json!([595.28, 841.89])), None));
+    assert_eq!(pending, (None, Some(json!("landscape"))), "both questions are still out");
+    assert_eq!(unturned, (Some(json!([595.28, 841.89])), None), "nothing is turned before the driver answers");
+    // The turn is taken once the driver answers; off Windows the answer is that there is none.
+    until_answered(|| !take_turn(&mut turn));
+    assert!(turn.get("__turnPending").is_none());
+    assert_eq!(turn.get("__pageError").is_some(), !cfg!(windows));
+}
+
+/// What the driver is asked: the dialog's printer and its driver settings, and nothing that is
+/// no driver setting (a remembered value another build wrote, a damaged preference).
+#[test]
+fn the_driver_is_asked_with_the_printer_and_valid_settings_only() {
+    let mut dm = vec![0u8; 220];
+    dm[68..70].copy_from_slice(&220u16.to_le_bytes());
+    let hex: String = dm.iter().map(|b| format!("{b:02x}")).collect();
+    let mut f = Map::new();
+    f.insert("printer".into(), json!("\\\\server\\Shared printer"));
+    f.insert("printerSettings".into(), json!(hex));
+    f.insert("paper".into(), json!("a4"));
+    assert_eq!(page_question(&f, None), json!({"printer": "\\\\server\\Shared printer", "printerSettings": hex}));
+    assert_eq!(page_question(&f, Some(true))["orientation"], "landscape");
+    assert_eq!(page_question(&f, Some(false))["orientation"], "portrait");
+    for damaged in [json!("0011"), json!("not hex"), json!(7), Value::Null] {
+        f.insert("printerSettings".into(), damaged.clone());
+        assert_eq!(page_question(&f, None), json!({"printer": "\\\\server\\Shared printer"}), "{damaged}");
+    }
+}
+
+/// Print goes ahead once the printer has answered what the layout is made from: its page, and
+/// on Windows first the list that says there is a driver to ask. A PDF or a preview waits for
+/// neither, and that is the way out when a printer never answers.
+#[test]
+fn print_waits_for_the_printers_answer_and_a_pdf_does_not() {
+    let fields = |v: Value| v.as_object().unwrap().clone();
+    // The driver route: its page, and no turn still out.
+    let mut f = fields(json!({"printer": "Shared", "__printers": ["Shared"]}));
+    assert!(!ready(&f, true), "the driver has not given its page");
+    f.insert("__driverPageInitialized".into(), json!(true));
+    assert!(ready(&f, true));
+    f.insert("__turnPending".into(), json!("landscape"));
+    assert!(!ready(&f, true), "a turn is still with the driver");
+    // A PDF and a preview do not wait for the driver.
+    for way_out in [("output", json!("/tmp/out.pdf")), ("dryRun", json!(true))] {
+        let mut g = f.clone();
+        g.insert(way_out.0.into(), way_out.1);
+        assert!(ready(&g, true), "{}", way_out.0);
+    }
+    // No driver list yet: Windows waits for it, the other systems print through their spooler.
+    let listing = fields(json!({"printer": "", "__printerListingPending": true}));
+    assert!(awaits_driver_list(&listing, true) && !ready(&listing, true));
+    assert!(!awaits_driver_list(&listing, false) && ready(&listing, false));
+    let listed = fields(json!({"printer": ""}));
+    assert!(!awaits_driver_list(&listed, true) && ready(&listed, true), "the listing found no driver route");
+    let cached = fields(json!({"printer": "Shared", "__printers": ["Shared"], "__printerListingPending": true}));
+    assert!(!awaits_driver_list(&cached, true), "the last listing's printers show while the new one is out");
+    // The dialog's confirm gives the reason to a caller that did not wait (the control channel).
+    let (mut app, _) = app();
+    let error = print_confirm(&mut app, &f).unwrap_err();
+    assert!(error.contains("has not answered"), "{error}");
+}
+
+/// The dialog says nothing while a printer answers as fast as one on this computer does, then
+/// that it waits, and for a printer that does not answer for how long and what to check.
+#[test]
+fn the_wait_for_a_printer_is_said_once_it_is_long() {
+    use std::time::Duration;
+    assert_eq!(waiting_note(None), None);
+    assert_eq!(waiting_note(Some(Duration::from_millis(50))), None);
+    assert_eq!(waiting_note(Some(Duration::from_secs(2))).as_deref(), Some("Waiting for the printer…"));
+    let long = waiting_note(Some(Duration::from_secs(75))).unwrap();
+    assert!(long.contains("75 s") && long.contains("shared from another computer"), "{long}");
 }
 
 /// Checks no-jump centering and nonaccumulating screen displacement against shared layout
@@ -1157,12 +1255,12 @@ fn turning_without_a_driver_keeps_the_settings_and_shows_the_error() {
     dm[68..70].copy_from_slice(&220u16.to_le_bytes());
     let hex: String = dm.iter().map(|b| format!("{b:02x}")).collect();
     assert!(craft_print::rgb::DevMode::from_hex(&hex).is_ok());
-    let (mut app, _) = app();
     let mut f = Map::new();
     f.insert("printer".into(), json!("photocraft-no-such-printer"));
     f.insert("printerSettings".into(), json!(hex));
     f.insert("paper".into(), json!([595.28, 841.89]));
-    turn_driver(&mut app, &mut f, true);
+    turn_driver(&mut f, true);
+    until_answered(|| !take_turn(&mut f));
     assert_eq!(f.get("printerSettings"), Some(&json!(hex)));
     assert_eq!(f.get("paper"), Some(&json!([595.28, 841.89])));
     let error = f.get("__pageError").and_then(Value::as_str).unwrap_or_default();

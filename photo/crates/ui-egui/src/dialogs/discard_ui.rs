@@ -150,9 +150,17 @@ pub fn guard_window_close(app: &mut PhotocraftApp, ctx: &egui::Context) {
     }
     // A save or print worker must finish its external side effect before the process exits;
     // `jobs_ui` repeats the close after completion and keeps errors visible.
-    if app.saving() || app.printing() {
+    // NTMapp: a print holds the close back once only. A print to a printer that does not answer
+    // (one shared from a computer that is off or unreachable) never finishes, and a print cannot
+    // be cancelled once sent, so the window could never be closed. A second close while only a
+    // print is left goes through.
+    if app.saving() || (app.printing() && !app.jobs.close_after_saves) {
         ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
         app.jobs.close_after_saves = true;
+        if !app.saving() {
+            app.ui.status = tl!("Still sending the print to the printer. Close again to quit without waiting for it.").to_string();
+            app.ui.status_error = false;
+        }
         return;
     }
     // Leaving: through the platform's own quit where there is one (see `Services::quit`), with

@@ -95,6 +95,33 @@ Scale to Fit Media fills the printable area the driver reports for that page (`p
 paper, and a print sent to a Windows printer reads it from the driver itself. Without a driver
 page (CUPS, IPP, a PDF or a preview) it fits the paper less an 18 pt margin, as before.
 
+## A printer that does not answer (NTMapp)
+
+Listing the printers and reading a printer's page call into the system's spooler and the printer's
+driver. For a printer shared from another computer those calls go over the network and can stay
+out for minutes, or for good when that computer is off or unreachable. Made on the thread that
+draws the window they stopped it, and it could not be closed (upstream #18223, open). In this
+fork:
+
+- The Print dialog asks on a thread of its own (`print_cmds::dialog_lists`,
+  `print_cmds::dialog_page`, in `crates/engine/src/cmd/print_cmds/asking.rs`) and takes each
+  answer on a later frame. One question is out at a time; they all hold the spooler lock anyway.
+- While the list is out the dialog shows the printers of the last listing in this process; on
+  Windows, before the first listing, "Looking for printers…".
+- Print, Print Settings… and the Orientation buttons are greyed until the chosen printer's driver
+  has given its page: the layout is made for that paper, and Print Settings… runs the driver's
+  own dialog on the window's thread. Save as PDF and a preview wait for nothing.
+- After 8 s without an answer the dialog says so and for how long, and `photocraft.log` gets one
+  line; a printer call that took 500 ms or more is logged with its time.
+- Print One Copy checks the remembered printer against the list only when the spooler lock is
+  free.
+- A print that is still out holds the window's close back once, saying so in the status bar. A
+  second close goes through: a print to a printer that does not answer never finishes and cannot
+  be cancelled once sent.
+
+The driver's own dialog (Print Settings…) still runs on the window's thread, as a modal dialog
+does.
+
 ## Results
 
 `file.print` returns `sent`, `backend` (`lp`, `windows`, `ipp`, `portal`), `spooler` (where the
