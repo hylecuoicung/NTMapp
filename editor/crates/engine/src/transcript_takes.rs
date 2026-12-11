@@ -244,11 +244,11 @@ fn to_sample(it: &TrackItem, t: Tick) -> Option<usize> {
     if it.reverse || (it.speed - 1.0).abs() > 1e-9 {
         return None;
     }
-    usize::try_from((it.source_in + (t - it.start)).to_units_floor(i64::from(filmcraft_speech::SAMPLE_RATE))).ok()
+    usize::try_from((it.source_in + (t - it.start)).to_units_floor(i64::from(craft_asr::transcribe::SAMPLE_RATE))).ok()
 }
 
 fn from_sample(it: &TrackItem, sample: usize) -> Tick {
-    let media = Tick((sample as i128 * i128::from(TICKS_PER_SECOND) / i128::from(filmcraft_speech::SAMPLE_RATE)) as i64);
+    let media = Tick((sample as i128 * i128::from(TICKS_PER_SECOND) / i128::from(craft_asr::transcribe::SAMPLE_RATE)) as i64);
     it.start + (media - it.source_in)
 }
 
@@ -308,7 +308,7 @@ impl Boundary {
 
 /// Where to cut clip `it` between its words `earlier` and `later`, one of which stays.
 fn boundary(s: &Session, it: &TrackItem, earlier: &SeqWord, later: &SeqWord, keep_later: bool, pad: Tick) -> Boundary {
-    let rate = filmcraft_speech::SAMPLE_RATE;
+    let rate = craft_asr::transcribe::SAMPLE_RATE;
     let limit = Tick::from_seconds_f64(MAX_SEARCH_SECONDS);
     // from the middle of the word that goes to the middle of the word that stays, bounded
     let (a, b) = (centre(earlier), centre(later));
@@ -551,8 +551,8 @@ mod tests {
     use std::sync::Arc;
 
     use super::*;
+    use craft_asr::transcribe::FixedTranscriber;
     use filmcraft_project::{Transcript, Word};
-    use filmcraft_speech::FixedTranscriber;
 
     fn norm(text: &str) -> Vec<String> {
         text.split_whitespace().map(filmcraft_project::transcript::normalize_word).collect()
@@ -587,7 +587,7 @@ mod tests {
         assert_eq!(plan.takes, [(1, words.len() - 2)], "the take runs to the director's cut");
     }
 
-    const RATE: u32 = filmcraft_speech::SAMPLE_RATE;
+    const RATE: u32 = craft_asr::transcribe::SAMPLE_RATE;
 
     fn at(seconds: f64) -> usize {
         (seconds * f64::from(RATE)) as usize

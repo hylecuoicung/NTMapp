@@ -11,20 +11,21 @@
 
 use std::sync::atomic::Ordering;
 
-use egui::{Frame, Margin, RichText};
+use craft::ui::contract::{Bind, Show as _};
+use craft::ui::dialog::Prompt;
+use craft::ui::display::{Progress, Shade, Text};
+use craft::ui::sections::{DialogRole, FooterButton};
+use craft::ui::style::TypeRole;
 use filmcraft_engine::Job;
 use filmcraft_engine::export_tools::QueueStatus;
 use serde_json::json;
 
 use crate::FilmcraftApp;
-use crate::panels::file_dialogs::{button, modal_frame};
 
 /// How often the percent and the time left change: every frame, the estimate would flicker.
 const TEXT_EVERY: f64 = 1.0;
 /// How long Quit waits for a cancelled job to stop before it closes anyway.
 const STOP_WAIT: f64 = 10.0;
-/// Darker than egui's default, so the editor behind clearly cannot be used.
-const BACKDROP: egui::Color32 = egui::Color32::from_black_alpha(140);
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Kind {
@@ -170,15 +171,18 @@ fn progress_text(ctx: &egui::Context, job: &Job, now: f64) -> String {
     text
 }
 
-pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context) {
+/// The dialog of the job that holds the editor, or the question a quit asked meanwhile. Called once
+/// per frame with the shell body's UI, whatever page shows.
+pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
+    let ctx = ui.ctx().clone();
     let now = app.now();
-    let state = quit_state(ctx);
+    let state = quit_state(&ctx);
     let Some(b) = busy(app) else {
         match state {
             // the job Quit cancelled has stopped
-            Quit::Stopping(_) => close_now(ctx),
+            Quit::Stopping(_) => close_now(&ctx),
             // it ended on its own while Quit was asked: there is nothing left to ask about
-            Quit::Asking => set_quit(ctx, Quit::None),
+            Quit::Asking => set_quit(&ctx, Quit::None),
             Quit::None | Quit::Closing => {}
         }
         return;
@@ -186,21 +190,20 @@ pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context) {
     if let Quit::Stopping(since) = state
         && now - since > STOP_WAIT
     {
-        close_now(ctx);
+        close_now(&ctx);
     }
     // one dialog at a time: the question takes the progress's place until it is answered
     if state == Quit::Asking {
-        quit_dialog(app, ctx, &b, now);
+        quit_dialog(app, ui, &b, now);
     } else {
-        progress_dialog(app, ctx, &b, now);
+        progress_dialog(app, ui, &b, now);
     }
     ctx.request_repaint_after(std::time::Duration::from_millis(150));
 }
 
-fn progress_dialog(app: &mut FilmcraftApp, ctx: &egui::Context, b: &Busy, now: f64) {
-    let t = app.tokens;
+fn progress_dialog(app: &mut FilmcraftApp, ui: &mut egui::Ui, b: &Busy, now: f64) {
     let progress = b.job.progress.clone();
-    let text = progress_text(ctx, &b.job, now);
+    let text = progress_text(ui.ctx(), &b.job, now);
     let status = progress.status.lock().map(|s| s.clone()).unwrap_or_default();
     let cancelling = progress.cancel.load(Ordering::Relaxed);
     let (title, note) = match b.kind {
@@ -210,45 +213,45 @@ fn progress_dialog(app: &mut FilmcraftApp, ctx: &egui::Context, b: &Busy, now: f
         }
         Kind::Export => (tl!("Exporting"), tl!("Editing is paused until the export ends.")),
     };
-    let mut cancel_clicked = false;
-    egui::Modal::new(egui::Id::unique("job-dialog")).frame(modal_frame(&t)).backdrop_color(BACKDROP).show(ctx, |ui| {
-        ui.set_width(460.0);
-        Frame::new().inner_margin(Margin { left: 28, right: 28, top: 24, bottom: 20 }).show(ui, |ui| {
-            ui.label(RichText::new(title).size(18.0).strong().color(t.text));
-            ui.add_space(6.0);
-            ui.separator();
-            ui.add_space(6.0);
-            ui.label(RichText::new(crate::i18n::t(&b.job.label)).size(13.5).color(t.text));
+    // Once Cancel is pressed the button says the job is stopping, and takes no second press.
+    let answer = if cancelling {
+        FooterButton::new(tl!("Cancelling…"), DialogRole::Cancel).key("stopping").enabled(false)
+    } else {
+        FooterButton::new(tl!("Cancel"), DialogRole::Cancel).key("cancel")
+    };
+    let fraction = progress.fraction().clamp(0.0, 1.0);
+    let waiting = b.waiting;
+    let mut bar = None;
+    // The open state is this pass's own, as the framework's job window keeps it: an answer must not leave the
+    // dialog closed for the next job.
+    let mut open = true;
+    let shown = Prompt::new(title, crate::i18n::t(&b.job.label).to_string())
+        .automation_key("jobDialog")
+        .opened(Bind::bound(&mut open))
+        .extras(|ui| {
             if !status.is_empty() {
-                ui.label(RichText::new(crate::i18n::t(&status)).size(12.0).color(t.text_dim));
+                Text::new(crate::i18n::t(&status).to_string()).shade(Shade::Muted).show(ui);
             }
-            if b.waiting > 0 {
-                ui.label(RichText::new(tlf!("{n} more waiting in the export queue", n = b.waiting)).size(12.0).color(t.text_dim));
+            if waiting > 0 {
+                Text::new(tlf!("{n} more waiting in the export queue", n = waiting)).shade(Shade::Muted).show(ui);
             }
-            ui.add_space(10.0);
-            let fraction = progress.fraction().clamp(0.0, 1.0);
-            let bar = ui.add(egui::ProgressBar::new(fraction).desired_width(ui.available_width()).fill(t.accent).text(text.as_str()));
-            app.auto.add("jobDialog.progress", bar.rect, &text);
-            ui.add_space(8.0);
-            ui.label(RichText::new(note).size(12.0).color(t.text_dim));
-            ui.add_space(16.0);
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if cancelling {
-                    ui.label(RichText::new(tl!("Cancelling…")).size(13.0).color(t.text_dim));
-                } else if button(app, ui, "jobDialog.cancel", tl!("Cancel"), false) {
-                    cancel_clicked = true;
-                }
-            });
-        });
-    });
-    // (a click beside the dialog does nothing; Escape is handled in `hold_keyboard`)
-    if cancel_clicked {
+            bar = Some(Progress::new(fraction).show(ui).rect);
+            Text::new(text.clone()).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
+            Text::new(note).shade(Shade::Muted).show(ui);
+        })
+        .answers([answer])
+        .show(ui);
+    if let Some(bar) = bar {
+        app.auto.add("jobDialog.progress", bar, &text);
+    }
+    // (a click beside the dialog does nothing; Escape is handled in `hold_keyboard`. The dialog's close
+    // action answers Cancel.)
+    if shown.picked.is_some() && !cancelling {
         cancel(app, b);
     }
 }
 
-fn quit_dialog(app: &mut FilmcraftApp, ctx: &egui::Context, b: &Busy, now: f64) {
-    let t = app.tokens;
+fn quit_dialog(app: &mut FilmcraftApp, ui: &mut egui::Ui, b: &Busy, now: f64) {
     let (title, body) = match b.kind {
         Kind::Render => (tl!("Quit while rendering?"), tl!("Previews are still rendering. Quitting stops the render; the parts already rendered are kept.")),
         Kind::Export if b.queue => (
@@ -257,32 +260,20 @@ fn quit_dialog(app: &mut FilmcraftApp, ctx: &egui::Context, b: &Busy, now: f64) 
         ),
         Kind::Export => (tl!("Quit while exporting?"), tl!("An export is still running. Quitting stops it and leaves the file it was writing unfinished.")),
     };
-    let mut answer = None;
-    egui::Modal::new(egui::Id::unique("job-dialog-quit-modal")).frame(modal_frame(&t)).backdrop_color(BACKDROP).show(ctx, |ui| {
-        ui.set_width(460.0);
-        Frame::new().inner_margin(Margin { left: 28, right: 28, top: 24, bottom: 20 }).show(ui, |ui| {
-            ui.label(RichText::new(title).size(18.0).strong().color(t.text));
-            ui.add_space(6.0);
-            ui.separator();
-            ui.add_space(6.0);
-            ui.label(RichText::new(body).size(13.5).color(t.text));
-            ui.add_space(18.0);
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if button(app, ui, "jobDialog.keepWorking", tl!("Keep Working"), true) {
-                    answer = Some(false);
-                }
-                if button(app, ui, "jobDialog.quit", tl!("Quit"), false) {
-                    answer = Some(true);
-                }
-            });
-        });
-    });
-    match answer {
-        Some(true) => {
+    let mut open = true;
+    // Keep Working is the answer that loses nothing: the accented one, and what the close action gives.
+    let shown = Prompt::new(title, body)
+        .automation_key("jobDialog")
+        .opened(Bind::bound(&mut open))
+        .escape(DialogRole::Accept)
+        .answers([FooterButton::new(tl!("Quit"), DialogRole::Other).key("quit"), FooterButton::new(tl!("Keep Working"), DialogRole::Accept).key("keepWorking")])
+        .show(ui);
+    match shown.picked {
+        Some(0) => {
             cancel(app, b);
-            set_quit(ctx, Quit::Stopping(now));
+            set_quit(ui.ctx(), Quit::Stopping(now));
         }
-        Some(false) => set_quit(ctx, Quit::None),
+        Some(_) => set_quit(ui.ctx(), Quit::None),
         None => {}
     }
 }

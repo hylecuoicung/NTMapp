@@ -8,8 +8,8 @@ pub const TAG_PREFIX: &str = ntm_brand::editor::TAG_PREFIX;
 
 /// This app's newest published release when it is newer than `running`, else `None`: from the
 /// repository's release list, the stable non-draft releases whose tag starts with [`TAG_PREFIX`].
-pub fn check_for_update(http: &craft_update::Http, running: &str) -> Result<Option<craft_update::Release>, String> {
-    use craft_update::http::Fetched;
+pub fn check_for_update(http: &craft::update::Http, running: &str) -> Result<Option<craft::update::Release>, String> {
+    use craft::update::http::Fetched;
     let url = format!("https://api.github.com/repos/{}/releases?per_page=100", crate::UPDATE_APP.repo);
     match http.get_api(&url, None)? {
         Fetched::Body { text, .. } => newest(&text, running),
@@ -19,28 +19,28 @@ pub fn check_for_update(http: &craft_update::Http, running: &str) -> Result<Opti
 }
 
 /// [`check_for_update`] on the release list `json` (GitHub's `GET /repos/<repo>/releases`).
-pub fn newest(json: &str, running: &str) -> Result<Option<craft_update::Release>, String> {
+pub fn newest(json: &str, running: &str) -> Result<Option<craft::update::Release>, String> {
     newest_with_prefix(TAG_PREFIX, json, running)
 }
 
-fn newest_with_prefix(prefix: &str, json: &str, running: &str) -> Result<Option<craft_update::Release>, String> {
+fn newest_with_prefix(prefix: &str, json: &str, running: &str) -> Result<Option<craft::update::Release>, String> {
     let list: Vec<serde_json::Value> = serde_json::from_str(json).map_err(|e| format!("unreadable answer from GitHub ({e})"))?;
-    let Some(running) = craft_update::parse_version(running) else { return Ok(None) };
-    let mut best: Option<craft_update::Release> = None;
+    let Some(running) = craft::update::parse_version(running) else { return Ok(None) };
+    let mut best: Option<craft::update::Release> = None;
     for item in &list {
         if item["draft"].as_bool().unwrap_or(false) || item["prerelease"].as_bool().unwrap_or(false) {
             continue;
         }
         let Some(rest) = item["tag_name"].as_str().and_then(|t| t.strip_prefix(prefix)) else { continue };
-        let Some(version) = craft_update::parse_version(rest).filter(craft_update::version::is_stable) else { continue };
-        let Ok(mut release) = craft_update::parse_github_release(&item.to_string(), crate::UPDATE_APP.repo) else { continue };
-        let newer = best.as_ref().and_then(|b| b.version.as_ref()).is_none_or(|b| craft_update::is_newer(&version, b));
+        let Some(version) = craft::update::parse_version(rest).filter(craft::update::version::is_stable) else { continue };
+        let Ok(mut release) = craft::update::parse_github_release(&item.to_string(), crate::UPDATE_APP.repo) else { continue };
+        let newer = best.as_ref().and_then(|b| b.version.as_ref()).is_none_or(|b| craft::update::is_newer(&version, b));
         if newer {
             release.version = Some(version);
             best = Some(release);
         }
     }
-    Ok(best.filter(|r| r.version.as_ref().is_some_and(|v| craft_update::version::offers_update(v, &running))))
+    Ok(best.filter(|r| r.version.as_ref().is_some_and(|v| craft::update::version::offers_update(v, &running))))
 }
 
 #[cfg(test)]

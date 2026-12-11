@@ -1,5 +1,5 @@
-//! Help ▸ Connect AI Apps…: registers this app's MCP server (`<exe>-cli mcp`, the headless mode of
-//! `docs/agents.md`) in the settings of the AI apps found on this computer, so that people who are
+//! Help ▸ Connect AI Apps…: registers this app's MCP server (`<exe>-cli mcp --headless`, the headless
+//! mode of `docs/agents.md`: a session of its own, whether or not agents may use the open window) in the settings of the AI apps found on this computer, so that people who are
 //! not developers never edit those files by hand. Fork-only (the NTM Digital / Pixel Digital
 //! builds).
 //!
@@ -26,7 +26,16 @@
 //! take, with a button that copies it.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
+use craft::ui::buttons::Button;
+use craft::ui::contract::{Bind, Props as _, Show as _};
+use craft::ui::dialog::Prompt;
+use craft::ui::display::{Shade, Text};
+use craft::ui::runtime::commands::{ClipItem, ClipboardHandle};
+use craft::ui::sections::{DialogRole, FooterButton};
+use craft::ui::style::TypeRole;
+use craft::ui::text::SelectableText;
 use serde_json::{Map, Value, json};
 use toml_edit::{Item, Table};
 
@@ -34,6 +43,9 @@ use crate::FilmcraftApp;
 
 /// The Help menu command.
 pub const COMMAND: &str = "help.connectAiApps";
+/// What the AI app runs the CLI with: the MCP server on a session of its own, without a window.
+/// Plain `mcp` would drive the open window once agents are let in (Settings ▸ AI Integrations).
+pub const ARGS: [&str; 2] = ["mcp", "--headless"];
 /// Seconds Codex lets one tool call run (its own default is 60).
 pub const TOOL_TIMEOUT_SECS: i64 = 1800;
 /// Seconds Codex waits for the server to start (its own default is 10).
@@ -235,7 +247,7 @@ pub fn register_json(text: &str, server: &str, cli: &str, exists: &dyn Fn(&str) 
     for name in &removed {
         servers.remove(name);
     }
-    let wanted = json!({"command": cli, "args": ["mcp"]});
+    let wanted = json!({"command": cli, "args": ARGS});
     if servers.get(server) == Some(&wanted) && removed.is_empty() {
         return Ok((None, removed));
     }
@@ -294,9 +306,9 @@ pub fn register_toml(text: &str, server: &str, cli: &str, exists: &dyn Fn(&str) 
     if entry.get("command").and_then(Item::as_str) != Some(cli) {
         entry.insert("command", toml_edit::value(cli));
     }
-    let args_ok = entry.get("args").and_then(Item::as_array).is_some_and(|a| a.len() == 1 && a.get(0).and_then(|v| v.as_str()) == Some("mcp"));
+    let args_ok = entry.get("args").and_then(Item::as_array).is_some_and(|a| a.iter().map(|v| v.as_str()).eq(ARGS.iter().map(|arg| Some(*arg))));
     if !args_ok {
-        entry.insert("args", toml_edit::value(toml_edit::Array::from_iter(["mcp"])));
+        entry.insert("args", toml_edit::value(toml_edit::Array::from_iter(ARGS)));
     }
     if !entry.contains_key("tool_timeout_sec") {
         entry.insert("tool_timeout_sec", toml_edit::value(TOOL_TIMEOUT_SECS));
@@ -316,7 +328,7 @@ pub fn register_toml(text: &str, server: &str, cli: &str, exists: &dyn Fn(&str) 
 
 /// The entry for any other AI app, in the `mcpServers` form most of them take.
 pub fn snippet(server: &str, cli: &str) -> String {
-    let v = json!({"mcpServers": {server: {"command": cli, "args": ["mcp"]}}});
+    let v = json!({"mcpServers": {server: {"command": cli, "args": ARGS}}});
     serde_json::to_string_pretty(&v).unwrap_or_default()
 }
 
@@ -440,101 +452,81 @@ pub fn run(app: &mut FilmcraftApp, params: &Value) -> Result<Value, String> {
 
 /// The result window, until closed. Automation ids: `aiConnect.close`, `aiConnect.replace`,
 /// `aiConnect.copy`.
-pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context) {
+pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     let Some(report) = app.ui.ai_connect.clone() else { return };
-    let mut close = false;
-    let mut replace = false;
-    let mut copy = false;
-    let mut elems: Vec<(&str, egui::Rect, String)> = Vec::new();
-    egui::Window::new(tl!("Connect AI Apps"))
-        .id(egui::Id::unique("ai-connect"))
-        .collapsible(false)
-        .resizable(false)
-        .pivot(egui::Align2::CENTER_CENTER)
-        .default_pos(crate::widgets::dialog_center(ctx))
-        .show(ctx, |ui| {
-            ui.set_max_width(560.0);
-            let apps = report.connected_apps();
-            if !apps.is_empty() {
-                ui.label(egui::RichText::new(tl!("These AI apps can now use NTM Digital Editor:")).strong());
-                for a in &apps {
-                    ui.label(format!("  • {}", a.name()));
-                }
-                ui.add_space(4.0);
-                ui.label(tl!(
-                    "1. Quit each of them completely and open it again. Claude Desktop and ChatGPT keep running next to the clock: right-click the icon there and choose Quit."
-                ));
-                ui.label(tlf!("2. Ask, for example: “Use {server} to list the File commands.”", server = report.server));
-                ui.add_space(4.0);
-                ui.label(tl!(
-                    "They edit project files, not this window: save and close a project here before asking an AI app to change it, then open it again to see the result."
-                ));
-            }
-            if !report.error.is_empty() {
-                ui.label(&report.error);
-            }
-            let missing = report.missing_apps();
-            if !missing.is_empty() && report.error.is_empty() {
-                ui.label(
-                    egui::RichText::new(tlf!("Not found on this computer: {apps}", apps = missing.iter().map(|a| a.name()).collect::<Vec<_>>().join(", ")))
-                        .small()
-                        .weak(),
-                );
-            }
-            if !report.removed.is_empty() {
-                ui.add_space(4.0);
-                ui.label(tlf!(
-                    "Removed old entries for a copy that is no longer installed or that duplicated this one: {names}",
-                    names = report.removed.join(", ")
-                ));
-            }
-            if !report.broken.is_empty() {
-                ui.add_space(4.0);
-                ui.label(tl!("These settings files are damaged, so they were left as they are:"));
-                for (path, why) in &report.broken {
-                    ui.label(egui::RichText::new(format!("{path} ({why})")).small());
-                }
-                ui.label(tl!("Replace starts them afresh with this app's entry and keeps a copy of each as .bak."));
-            }
-            if !report.cli.is_empty() {
-                ui.add_space(6.0);
-                ui.separator();
-                ui.label(tl!("Another AI app: add an MCP server that runs this program with the argument mcp, or paste these settings into it:"));
-                ui.label(egui::RichText::new(snippet(&report.server, &report.cli)).monospace().small());
-                let r = ui.button(tl!("Copy settings"));
-                elems.push(("aiConnect.copy", r.rect, "Copy settings".into()));
-                copy |= r.clicked();
-            }
-            ui.add_space(4.0);
-            for c in &report.connected {
-                ui.label(egui::RichText::new(tlf!("{app} settings: {path}", app = c.app.name(), path = c.path)).small().weak());
-            }
-            if !report.cli.is_empty() {
-                ui.label(egui::RichText::new(tlf!("Program: {cli}", cli = report.cli)).small().weak());
-            }
-            ui.add_space(6.0);
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let r = ui.button(tl!("Close"));
-                elems.push(("aiConnect.close", r.rect, "Close".into()));
-                close |= r.clicked();
-                if !report.broken.is_empty() && !report.cli.is_empty() {
-                    let r = ui.button(tl!("Replace"));
-                    elems.push(("aiConnect.replace", r.rect, "Replace".into()));
-                    replace |= r.clicked();
-                }
-            });
-        });
-    for (id, r, label) in elems {
-        app.auto.add(id, r, &label);
+    let ctx = ui.ctx().clone();
+    let apps = report.connected_apps();
+    let list = |apps: &[AiApp]| apps.iter().map(|a| a.name()).collect::<Vec<_>>().join(", ");
+    let message = if apps.is_empty() {
+        if report.error.is_empty() { tl!("No AI app was connected").to_string() } else { report.error.clone() }
+    } else {
+        tlf!("These AI apps can now use NTM Digital Editor: {apps}", apps = list(&apps))
+    };
+    let mut lines: Vec<String> = Vec::new();
+    if !apps.is_empty() {
+        lines.push(
+            tl!("1. Quit each of them completely and open it again. Claude Desktop and ChatGPT keep running next to the clock: right-click the icon there and choose Quit.")
+                .to_string(),
+        );
+        lines.push(tlf!("2. Ask, for example: “Use {server} to list the File commands.”", server = report.server));
+        lines.push(
+            tl!("They edit project files, not this window: save and close a project here before asking an AI app to change it, then open it again to see the result.")
+                .to_string(),
+        );
+        if !report.error.is_empty() {
+            lines.push(report.error.clone());
+        }
     }
+    let missing = report.missing_apps();
+    if !missing.is_empty() && report.error.is_empty() {
+        lines.push(tlf!("Not found on this computer: {apps}", apps = list(&missing)));
+    }
+    if !report.removed.is_empty() {
+        lines.push(tlf!("Removed old entries for a copy that is no longer installed or that duplicated this one: {names}", names = report.removed.join(", ")));
+    }
+    if !report.broken.is_empty() {
+        lines.push(tl!("These settings files are damaged, so they were left as they are:").to_string());
+        lines.extend(report.broken.iter().map(|(path, why)| format!("{path} ({why})")));
+        lines.push(tl!("Replace starts them afresh with this app's entry and keeps a copy of each as .bak.").to_string());
+    }
+    let settings = snippet(&report.server, &report.cli);
+    let mut copy = false;
+    let mut open = true;
+    let can_replace = !report.broken.is_empty() && !report.cli.is_empty();
+    let mut answers = vec![FooterButton::new(tl!("Close"), DialogRole::Cancel).key("close")];
+    if can_replace {
+        answers.insert(0, FooterButton::new(tl!("Replace"), DialogRole::Other).key("replace"));
+    }
+    let mut prompt = Prompt::new(tl!("Connect AI Apps"), message).automation_key("aiConnect").opened(Bind::bound(&mut open));
+    for line in lines {
+        prompt = prompt.paragraph(line);
+    }
+    let shown = prompt
+        .extras(|ui| {
+            if !report.cli.is_empty() {
+                Text::new(tl!("Another AI app: add an MCP server that runs this program with the arguments mcp --headless, or paste these settings into it:"))
+                    .show(ui);
+                let _ = SelectableText::new(tl!("MCP settings"), settings.as_str()).multiline().automation_key("aiConnect.settings").show(ui);
+                copy |= Button::new(tl!("Copy settings")).automation_key("aiConnect.copy").show(ui).clicked();
+            }
+            for c in &report.connected {
+                Text::new(tlf!("{app} settings: {path}", app = c.app.name(), path = c.path)).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
+            }
+            if !report.cli.is_empty() {
+                Text::new(tlf!("Program: {cli}", cli = report.cli)).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
+            }
+        })
+        .answers(answers)
+        .show(ui);
     if copy {
-        ctx.copy_text(snippet(&report.server, &report.cli));
+        ClipboardHandle::of(&ctx).put(&[ClipItem::Text(Arc::from(settings.as_str()))]);
         app.ui.status = tl!("Copied the MCP settings").to_string();
     }
-    if replace {
+    // Replace is the first answer when it is offered; Close, Escape and the close action all close.
+    if can_replace && shown.picked == Some(0) {
         let params = json!({"targets": report.targets, "cli": report.cli, "replace": true});
         let _ = run(app, &params);
-    } else if close || crate::widgets::escape_closes(ctx) {
+    } else if shown.picked.is_some() || shown.closed.is_some() || !open {
         app.ui.ai_connect = None;
     }
 }
@@ -565,7 +557,7 @@ mod tests {
             let (out, removed) = register_json(text, "pixeldigital-editor", CLI, &nothing_exists).unwrap();
             let s = servers(&out.unwrap());
             assert_eq!(s.len(), 1);
-            assert_eq!(s["pixeldigital-editor"], json!({"command": CLI, "args": ["mcp"]}));
+            assert_eq!(s["pixeldigital-editor"], json!({"command": CLI, "args": ["mcp", "--headless"]}));
             assert!(removed.is_empty());
         }
     }
@@ -625,6 +617,21 @@ mod tests {
         assert_eq!(servers(&out.unwrap())["pixeldigital-editor"]["command"], moved);
     }
 
+    /// An entry an earlier version wrote runs plain `mcp`, which now drives the open window once
+    /// agents are let in: connecting again makes it the session without a window it always was.
+    #[test]
+    fn an_earlier_versions_entry_gains_the_headless_flag() {
+        let text = json!({"mcpServers": {"pixeldigital-editor": {"command": CLI, "args": ["mcp"]}}}).to_string();
+        let (out, removed) = register_json(&text, "pixeldigital-editor", CLI, &|_| true).unwrap();
+        assert!(removed.is_empty());
+        assert_eq!(servers(&out.unwrap())["pixeldigital-editor"], json!({"command": CLI, "args": ["mcp", "--headless"]}));
+        let text = format!("[mcp_servers.pixeldigital-editor]\ncommand = '{CLI}'\nargs = [\"mcp\"]\ntool_timeout_sec = 90\n");
+        let (out, _) = register_toml(&text, "pixeldigital-editor", CLI, &|_| true).unwrap();
+        let e = toml_servers(&out.unwrap())["pixeldigital-editor"].clone();
+        assert_eq!(e["args"].as_array().unwrap().iter().map(|v| v.as_str().unwrap()).collect::<Vec<_>>(), ["mcp", "--headless"]);
+        assert_eq!(e["tool_timeout_sec"].as_integer(), Some(90), "the person's choice stays");
+    }
+
     #[test]
     fn a_byte_order_mark_is_read_and_not_written_back() {
         let (out, _) = register_json("\u{feff}{\"a\": 1}", "pixeldigital-editor", CLI, &nothing_exists).unwrap();
@@ -671,7 +678,7 @@ sandbox = "elevated"
 # set by hand
 [mcp_servers.pixeldigital-editor]
 command = 'C:\Users\u\AppData\Local\Programs\PixelDigital\PixelDigitalEditor\pixeldigital-editor-cli.exe'
-args = ["mcp"]
+args = ["mcp", "--headless"]
 "#;
 
     #[test]
@@ -703,7 +710,7 @@ args = ["mcp"]
         assert_eq!(s["other"]["command"].as_str(), Some("node"));
         let e = &s["pixeldigital-editor"];
         assert_eq!(e["command"].as_str(), Some(CLI));
-        assert_eq!(e["args"].as_array().unwrap().iter().map(|v| v.as_str().unwrap()).collect::<Vec<_>>(), ["mcp"]);
+        assert_eq!(e["args"].as_array().unwrap().iter().map(|v| v.as_str().unwrap()).collect::<Vec<_>>(), ARGS);
         assert_eq!(e["tool_timeout_sec"].as_integer(), Some(TOOL_TIMEOUT_SECS));
         // an empty file gets just the entry, under its own header
         let (out, _) = register_toml("", "pixeldigital-editor", CLI, &nothing_exists).unwrap();
@@ -718,7 +725,7 @@ args = ["mcp"]
         let (out, _) = register_toml(text, "pixeldigital-editor", CLI, &nothing_exists).unwrap();
         let e = toml_servers(&out.unwrap())["pixeldigital-editor"].clone();
         assert_eq!(e["command"].as_str(), Some(CLI));
-        assert_eq!(e["args"].as_array().unwrap().len(), 1);
+        assert_eq!(e["args"].as_array().unwrap().iter().map(|v| v.as_str().unwrap()).collect::<Vec<_>>(), ARGS);
         assert_eq!(e["tool_timeout_sec"].as_integer(), Some(90), "the person's choice stays");
         assert_eq!(e["startup_timeout_sec"].as_integer(), Some(STARTUP_TIMEOUT_SECS));
         // servers written inline are made a table and kept
@@ -860,7 +867,7 @@ args = ["mcp"]
     #[test]
     fn the_snippet_for_other_apps_is_the_usual_mcp_servers_form() {
         let v: Value = serde_json::from_str(&snippet("pixeldigital-editor", CLI)).unwrap();
-        assert_eq!(v, json!({"mcpServers": {"pixeldigital-editor": {"command": CLI, "args": ["mcp"]}}}));
+        assert_eq!(v, json!({"mcpServers": {"pixeldigital-editor": {"command": CLI, "args": ["mcp", "--headless"]}}}));
     }
 
     #[test]
