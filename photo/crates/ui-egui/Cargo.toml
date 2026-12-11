@@ -67,6 +67,9 @@ craft = { workspace = true, features = ["dialogs", "update", "automation-agents"
 rayon = { workspace = true }
 # Safe native UI-language APIs (Windows/macOS); no subprocess or web dependency.
 sys-locale = "=0.3.2"
+# Help > Connect AI Apps (`ai_connect.rs`) adds its entry to ChatGPT desktop's `config.toml` and keeps the
+# file's comments and layout; already linked through `toml`.
+toml_edit = "0.25"
 
 # Installed RAM for the GPU memory budget (`gpu_canvas::physical_memory`) and the user's decimal
 # symbol (`i18n::decimal_separator`, a registry read): the safe binding the desktop app already

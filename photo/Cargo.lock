@@ -7247,6 +7247,7 @@ dependencies = [
  "sys-locale",
  "tempfile",
  "toml",
+ "toml_edit",
  "unicode-normalization",
  "web-time",
  "winsafe",

@@ -202,6 +202,8 @@ pub(crate) mod params {
         crate::actions::playback::FAMILY,
         crate::actions::menu_item::FAMILY,
         crate::smart_svg_ui::family(),
+        #[cfg(not(target_arch = "wasm32"))]
+        crate::ai_connect::family(),
         ParamFamily { check: Some(crate::workspace_ui::check_param), ..ParamFamily::new(crate::workspace_ui::owns_param, crate::workspace_ui::run_param) },
         ParamFamily {
             check: Some(filter_dialog::check),

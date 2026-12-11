@@ -32,6 +32,8 @@ macro_rules! tl {
         $crate::i18n::t($s)
     };
 }
+#[cfg(not(target_arch = "wasm32"))]
+pub mod ai_connect;
 mod brush_mode_menu;
 pub mod canvas;
 mod channel_titles;

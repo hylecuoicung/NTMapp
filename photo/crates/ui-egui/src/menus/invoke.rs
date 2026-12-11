@@ -205,6 +205,15 @@ fn invoke_early_commands(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str,
     if id == "help.checkForUpdates" {
         return Some(crate::updates_ui::check(app, ctx, params.clone()));
     }
+    // The window takes no parameters: a person chooses the folder and presses Connect.
+    #[cfg(not(target_arch = "wasm32"))]
+    if id == crate::ai_connect::COMMAND {
+        return Some(crate::ai_connect::run(app, ctx));
+    }
+    #[cfg(target_arch = "wasm32")]
+    if id == "help.connectAiApps" {
+        return Some(Err(tl!("Connecting AI apps is not available here").into()));
+    }
     // Layer › Copy CSS: the engine writes the CSS, the clipboard is the shell's (#9372).
     if id == photocraft_engine::layer_css_cmds::ID {
         return Some(app.run(id, params.clone()).inspect(|r| {

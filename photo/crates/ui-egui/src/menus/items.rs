@@ -193,6 +193,22 @@ fn decorate(row: &mut Row) {
     }
 }
 
+/// Help: the link items, the update check and Connect AI Apps, a separator, then System Info and
+/// About.
+fn order_help(rows: &mut Vec<Row>) {
+    let last = |rows: &[Row]| rows.iter().position(|i| i.command.id == "help.systemInfo" || i.command.id == "help.about");
+    for id in ["help.checkForUpdates", "help.connectAiApps"] {
+        if let Some(at) = rows.iter().position(|i| i.command.id == id) {
+            let row = rows.remove(at);
+            let before = last(rows).unwrap_or(rows.len());
+            rows.insert(before, row);
+        }
+    }
+    if let Some(at) = last(rows) {
+        rows.insert(at, Row::separator(&["Help"]));
+    }
+}
+
 /// The rows before Edit › Menus customization: every command with its label, shortcut and state.
 /// The Keyboard Shortcuts Menus tab reads these, so hidden rows can be unhidden.
 pub fn base_rows(app: &PhotocraftApp) -> Vec<Row> {
@@ -339,16 +355,7 @@ pub fn base_rows(app: &PhotocraftApp) -> Vec<Row> {
             rows.insert(after + 1 + k, it);
         }
     }
-    // Keep the update command with the links, ahead of System Info and About.
-    if let Some(at) = rows.iter().position(|i| i.command.id == "help.checkForUpdates") {
-        let update = rows.remove(at);
-        let before = rows.iter().position(|i| i.command.id == "help.systemInfo" || i.command.id == "help.about").unwrap_or(rows.len());
-        rows.insert(before, update);
-    }
-    // Help: the link items and update check, a separator, then System Info and About.
-    if let Some(at) = rows.iter().position(|i| i.command.id == "help.systemInfo" || i.command.id == "help.about") {
-        rows.insert(at, Row::separator(&["Help"]));
-    }
+    order_help(&mut rows);
     // Window: number the documents in opening order and keep their commands keyed to current tab positions.
     if let Some(last) = rows.iter().rposition(|i| i.path.first().map(String::as_str) == Some("Window")) {
         let active = app.session.active_index();

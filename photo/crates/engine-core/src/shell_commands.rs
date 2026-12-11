@@ -88,6 +88,8 @@ pub const SHELL_COMMANDS: &[(&str, &str, &[&str], Option<&str>)] = &[
     ("help.website", ntm_brand::WEBSITE.label, &["Help"], None),
     ("help.facebook", ntm_brand::FACEBOOK.label, &["Help"], None),
     ("help.checkForUpdates", "Check for Updates…", &["Help"], None),
+    // Desktop only: registers the command-line tool's MCP server in the AI apps on this computer.
+    ("help.connectAiApps", "Connect AI Apps…", &["Help"], None),
     ("help.systemInfo", "System Info…", &["Help"], None),
     ("help.about", "About NTM Digital Photo", &["Help"], None),
 ];

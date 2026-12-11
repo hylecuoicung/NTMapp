@@ -1,5 +1,42 @@
 # MCP conventions
 
+## Connect an AI app from the installed app
+
+The NTM Digital Photo and Pixel Digital Photo builds set an AI app up from a window, so nobody
+edits a settings file by hand. It works for Claude Desktop, ChatGPT desktop (and Codex, which
+shares its settings) and Cursor.
+
+1. Install the app. Install the AI app too and open it once, so that it has made its settings.
+2. In the app, choose **Help ▸ Connect AI Apps…**. The window lists the AI apps it found.
+3. **Folder**: choose the folder the AI may work in, with **Browse…**. The AI apps can open and
+   save pictures only inside this folder. It starts as your Pictures folder, or as the folder set
+   in Preferences ▸ AI Integrations when there is one.
+4. Press **Connect**. The window says which AI apps can now use the app.
+5. Quit each AI app completely and open it again. Claude Desktop and ChatGPT keep running next to
+   the clock: right-click the icon there and choose Quit.
+6. Ask the AI app, for example: "Use pixeldigital-photo to list the Filter commands." (The name
+   is `ntmdigital-photo` in the NTM Digital build.)
+
+The AI app works on the files in the folder with a session of its own, not on the open window.
+Close a picture in the app before asking the AI to change the same file, then open it again to
+see the result. The AI names a file by its place in the folder (`cover.png`,
+`2026/portrait.psd`).
+
+To let the AI work in another folder, open the window again, choose the folder and press
+**Connect**: the same entry is rewritten. For an AI app the window does not list, **Copy
+settings** copies the entry in the `mcpServers` form most of them take.
+
+What Connect changes: it adds one entry, named after the app (`pixeldigital-photo`), to
+`claude_desktop_config.json` (Claude Desktop), `config.toml` in `.codex` (ChatGPT desktop, Codex)
+and `.cursor/mcp.json` (Cursor). The entry runs the command-line tool installed beside the app
+(`pixeldigital-photo-cli.exe`) with `mcp --headless --automation-read-root <folder>
+--automation-write-root <folder>`, the headless session described under [Set up](#set-up).
+Everything else in those files stays, a copy of each changed file is kept beside it as `.bak`,
+and the entries of the video editor of the same brand are never touched. A settings file that
+cannot be read is left as it is until you press **Replace**. Entries of a copy of this app that
+is no longer installed are removed. Only a person can connect: for an agent, or a script that
+drives the window, Connect does nothing.
+
 ## Set up
 
 Agents use PhotoCraft through its own CLI alone: `photocraft-cli mcp` is an MCP server on stdio.
