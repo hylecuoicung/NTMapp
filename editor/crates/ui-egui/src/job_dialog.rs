@@ -11,13 +11,14 @@
 
 use std::sync::atomic::Ordering;
 
-use craft::ui::contract::{Bind, Show as _};
+use craft::ui::contract::{Bind, Props as _, Show as _, Sizing};
 use craft::ui::dialog::Prompt;
 use craft::ui::display::{Progress, Shade, Text};
+use craft::ui::runtime::overlay::CloseReason;
 use craft::ui::sections::{DialogRole, FooterButton};
 use craft::ui::style::TypeRole;
-use filmcraft_engine::{Job, JobKind};
 use filmcraft_engine::export_tools::QueueStatus;
+use filmcraft_engine::{Job, JobKind};
 use serde_json::json;
 
 use crate::FilmcraftApp;
@@ -74,11 +75,6 @@ fn is_preview_render(job: &Job) -> bool {
     matches!(job.kind, JobKind::Preview | JobKind::AudioPreview)
 }
 
-/// An export, whichever way it started (File ▸ Export, Quick Export, the export queue).
-fn is_export(job: &Job) -> bool {
-    matches!(job.kind, JobKind::Export | JobKind::QuickExport | JobKind::Queue)
-}
-
 fn running(job: &&Job) -> bool {
     !job.progress.finished.load(Ordering::Relaxed)
 }
@@ -86,9 +82,11 @@ fn running(job: &&Job) -> bool {
 fn busy(app: &FilmcraftApp) -> Option<Busy> {
     let s = &app.session;
     let q = &s.export_queue;
-    let job = s.jobs.iter().rev().filter(running).find(|j| is_preview_render(j) || is_export(j)).or_else(|| {
-        // the export queue between two exports: the last one until it starts the next
-        q.is_active().then(|| q.items.iter().filter_map(|i| i.job).max()).flatten().and_then(|id| s.jobs.iter().find(|j| j.id == id))
+    // every export job the app starts, whichever way, goes through `spawn_export`, which notes it
+    // here; a job record that only looks like an export (the control channel's held jobs) is not one
+    let job = s.jobs.iter().rev().filter(running).find(|j| is_preview_render(j) || s.export_offline.contains_key(&j.id)).or_else(|| {
+        // the export queue between two exports: the one that just ended, until the queue starts the next
+        q.is_active().then(|| q.items.iter().filter_map(|i| i.job).max()).flatten().and_then(|id| s.jobs.iter().find(|j| j.id == id)).filter(|j| !running(j))
     })?;
     let kind = if is_preview_render(job) { Kind::Render } else { Kind::Export };
     let queue = kind == Kind::Export && q.items.iter().any(|i| i.job == Some(job.id));
@@ -225,7 +223,6 @@ fn progress_dialog(app: &mut FilmcraftApp, ui: &mut egui::Ui, b: &Busy, now: f64
     };
     let fraction = progress.fraction().clamp(0.0, 1.0);
     let waiting = b.waiting;
-    let mut bar = None;
     // The open state is this pass's own, as the framework's job window keeps it: an answer must not leave the
     // dialog closed for the next job.
     let mut open = true;
@@ -239,18 +236,22 @@ fn progress_dialog(app: &mut FilmcraftApp, ui: &mut egui::Ui, b: &Busy, now: f64
             if waiting > 0 {
                 Text::new(tlf!("{n} more waiting in the export queue", n = waiting)).shade(Shade::Muted).show(ui);
             }
-            bar = Some(Progress::new(fraction).show(ui).rect);
+            // named with the reading under it, which is what automation and a screen reader are told
+            Progress::new(fraction).sizing(Sizing::FillWidth).automation_key("jobDialog.progress").label(text.clone()).show(ui);
             Text::new(text.clone()).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
             Text::new(note).shade(Shade::Muted).show(ui);
         })
         .answers([answer])
         .show(ui);
-    if let Some(bar) = bar {
-        app.auto.add("jobDialog.progress", bar, &text);
-    }
-    // (a click beside the dialog does nothing; Escape is handled in `hold_keyboard`. The dialog's close
-    // action answers Cancel.)
-    if shown.picked.is_some() && !cancelling {
+    // The Cancel button stops the job. Escape reaches the dialog only when it did not come from the
+    // keyboard (`hold_keyboard` takes that one): it follows the same rule, cancelling a preview render
+    // and never an export. A press beside the dialog is not an answer.
+    let asked = match shown.closed {
+        Some(CloseReason::Escape) => b.kind == Kind::Render,
+        Some(CloseReason::Outside | CloseReason::FocusLeft(_)) => false,
+        _ => true,
+    };
+    if shown.picked.is_some() && asked && !cancelling {
         cancel(app, b);
     }
 }

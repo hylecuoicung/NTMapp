@@ -208,6 +208,11 @@ fn file_recent_projects_gives_the_page_details_to_automation() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// NTMapp: the header has the Discord pill only under a brand with a Discord server.
+fn brand_has(id: &str) -> bool {
+    id != "header.discord" || filmcraft_ui_egui::links::url_for("help.discord").is_some()
+}
+
 /// The header's controls that are there.
 const HEADER: [&str; 12] = [
     "header.home",
@@ -252,7 +257,7 @@ fn with_no_project_open_home_has_the_app_s_header_and_project_commands_wait_for_
     assert_eq!(d.app().ui.mode, Mode::Home, "Close Project shows Home");
     assert!(!d.app().project_open());
     // The header keeps its controls; those that act on a project are disabled and say so. Progress waits for a job.
-    let all_but_progress: Vec<_> = HEADER.into_iter().filter(|id| *id != "header.notifications").collect();
+    let all_but_progress: Vec<_> = HEADER.into_iter().filter(|id| *id != "header.notifications" && brand_has(id)).collect();
     assert_eq!(d.header(), all_but_progress, "the header's controls are all there");
     assert_eq!(
         d.header_disabled(),
@@ -283,7 +288,10 @@ fn with_no_project_open_home_has_the_app_s_header_and_project_commands_wait_for_
     assert!(d.app().project_open());
     assert_eq!(d.app().ui.mode, Mode::Edit);
     let header = d.header();
-    for id in ["header.mode.import", "header.mode.edit", "header.discord", "header.workspaceName", "header.quickExport", "header.search"] {
+    for id in ["header.mode.import", "header.mode.edit", "header.discord", "header.workspaceName", "header.quickExport", "header.search"]
+        .into_iter()
+        .filter(|id| brand_has(id))
+    {
         assert!(header.contains(&id), "{id} is back: {header:?}");
     }
     assert_ne!(d.app().document_title(), filmcraft_ui_egui::os_window::name());

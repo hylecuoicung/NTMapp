@@ -108,13 +108,18 @@ impl Driver {
         self.harness.state_mut()
     }
 
-    /// A running job of `kind` as the engine makes one, `done` of 200 units.
+    /// A running job of `kind` as the engine makes one, `done` of 200 units; an export is noted
+    /// as `spawn_export` notes each of its jobs.
     fn start_job(&mut self, id: u64, label: &str, done: u64, kind: JobKind) -> Arc<Progress> {
         let job = Job::new(id, label.into(), kind);
         job.progress.total.store(200, Ordering::Relaxed);
         job.progress.done.store(done, Ordering::Relaxed);
         let progress = job.progress.clone();
-        self.app_mut().session.jobs.push(job);
+        let s = &mut self.app_mut().session;
+        s.jobs.push(job);
+        if matches!(kind, JobKind::Export | JobKind::QuickExport | JobKind::Queue) {
+            s.export_offline.insert(id, Default::default());
+        }
         self.frames(3);
         progress
     }

@@ -604,7 +604,9 @@ fn the_menus_follow_the_mode_tabs_and_the_title_sits_between_them_and_the_end() 
     let export = egui_rect(d.expect_rect("header.mode.export"));
     let file = egui_rect(d.expect_rect("menu.File"));
     let help = egui_rect(d.expect_rect("menu.Help"));
-    let discord = egui_rect(d.expect_rect("header.discord"));
+    // NTMapp: what follows the title is the Discord pill, or the workspace name under a brand without Discord
+    let after = if filmcraft_ui_egui::links::url_for("help.discord").is_some() { "header.discord" } else { "header.workspaceName" };
+    let discord = egui_rect(d.expect_rect(after));
     assert!(file.left() >= export.right(), "File {file:?} comes after Export {export:?}");
     assert!(file.left() - export.right() < file.width(), "File {file:?} follows Export {export:?} with no room between");
     let name = d.app().session.project.name.clone();
@@ -617,7 +619,7 @@ fn the_menus_follow_the_mode_tabs_and_the_title_sits_between_them_and_the_end() 
         .map(|node| node.rect())
         .min_by(|a, b| a.width().total_cmp(&b.width()))
         .unwrap_or_else(|| panic!("the title {shown} shows apart from the bar"));
-    assert!(title.left() >= help.right() && title.right() <= discord.left(), "the title {title:?} lies between Help {help:?} and Discord {discord:?}");
+    assert!(title.left() >= help.right() && title.right() <= discord.left(), "the title {title:?} lies between Help {help:?} and {after} {discord:?}");
 }
 
 /// Undo and Copy invoked as menu commands while a text field has the keyboard (the Project search) go to the field,
