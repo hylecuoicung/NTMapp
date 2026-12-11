@@ -693,7 +693,7 @@ mod tests {
             t.words.push(Word::new(text, source_in + Tick::from_seconds_f64(from), source_in + Tick::from_seconds_f64(to)));
         }
         t.normalize();
-        s.transcriber = Some(Arc::new(FixedTranscriber { transcript: t, id: "fixed".into() }));
+        s.transcriber = Some(Arc::new(FixedTranscriber { transcript: crate::transcript::to_asr(t), id: "fixed".into() }));
         s.execute("transcript.generate", json!({"items": [item.0]})).unwrap();
         let markers = s.active_sequence().unwrap().markers.len();
 
@@ -731,7 +731,7 @@ mod tests {
             t.words.push(Word::new(*text, source_in + Tick::from_seconds_f64(*from), source_in + Tick::from_seconds_f64(*to)));
         }
         t.normalize();
-        s.transcriber = Some(Arc::new(FixedTranscriber { transcript: t, id: "fixed".into() }));
+        s.transcriber = Some(Arc::new(FixedTranscriber { transcript: crate::transcript::to_asr(t), id: "fixed".into() }));
         s.execute("transcript.generate", json!({"items": [item.0]})).unwrap();
         s
     }

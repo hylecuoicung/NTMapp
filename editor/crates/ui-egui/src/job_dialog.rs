@@ -16,7 +16,7 @@ use craft::ui::dialog::Prompt;
 use craft::ui::display::{Progress, Shade, Text};
 use craft::ui::sections::{DialogRole, FooterButton};
 use craft::ui::style::TypeRole;
-use filmcraft_engine::Job;
+use filmcraft_engine::{Job, JobKind};
 use filmcraft_engine::export_tools::QueueStatus;
 use serde_json::json;
 
@@ -71,7 +71,12 @@ fn set_quit(ctx: &egui::Context, q: Quit) {
 
 /// A preview render the engine runs as a job (`previews::render`, `previews::render_audio`).
 fn is_preview_render(job: &Job) -> bool {
-    job.label.starts_with("Rendering ") && job.label.contains("preview")
+    matches!(job.kind, JobKind::Preview | JobKind::AudioPreview)
+}
+
+/// An export, whichever way it started (File ▸ Export, Quick Export, the export queue).
+fn is_export(job: &Job) -> bool {
+    matches!(job.kind, JobKind::Export | JobKind::QuickExport | JobKind::Queue)
 }
 
 fn running(job: &&Job) -> bool {
@@ -81,8 +86,7 @@ fn running(job: &&Job) -> bool {
 fn busy(app: &FilmcraftApp) -> Option<Busy> {
     let s = &app.session;
     let q = &s.export_queue;
-    // every export job, whichever way it started, goes through `spawn_export`, which notes it here
-    let job = s.jobs.iter().rev().filter(running).find(|j| is_preview_render(j) || s.export_offline.contains_key(&j.id)).or_else(|| {
+    let job = s.jobs.iter().rev().filter(running).find(|j| is_preview_render(j) || is_export(j)).or_else(|| {
         // the export queue between two exports: the last one until it starts the next
         q.is_active().then(|| q.items.iter().filter_map(|i| i.job).max()).flatten().and_then(|id| s.jobs.iter().find(|j| j.id == id))
     })?;

@@ -86,7 +86,7 @@ impl Driver {
     fn assert_no_project(&mut self) {
         assert!(!self.app().project_open(), "no project open");
         assert_eq!(self.app().ui.mode, Mode::Home);
-        assert_eq!(self.app().document_title(), "FilmCraft");
+        assert_eq!(self.app().document_title(), filmcraft_ui_egui::os_window::name());
         assert!(self.header_disabled().contains(&"header.mode.edit"), "the tabs wait for a project");
         assert_eq!(self.menu_enabled("file.save"), Some(false), "the project's commands wait for one");
     }
@@ -159,8 +159,10 @@ fn recent_projects_list_their_details_and_open_on_a_click() {
     assert!(tops.windows(2).all(|w| w[0] < w[1]), "the rows follow the list's order: {tops:?}");
     // The community links stand in a footer under the list, never over it.
     let last = d.expect_rect("home.recent.2");
-    let discord = d.expect_rect("home.link.discord");
-    assert!(discord[1] >= last[1] + last[3], "the footer {discord:?} is under the last row {last:?}");
+    // (NTMapp: the links are the brand's; every brand has a first one)
+    let first = filmcraft_ui_egui::links::all().first().map(|(id, _, _)| format!("home.link.{}", id.trim_start_matches("help."))).expect("a community link");
+    let link = d.expect_rect(&first);
+    assert!(link[1] >= last[1] + last[3], "the footer {link:?} is under the last row {last:?}");
     // The columns: the type, the size, the folder, and a missing file said in words. The files' details are read off
     // the UI thread, so they land a few passes after the names.
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
@@ -261,7 +263,7 @@ fn with_no_project_open_home_has_the_app_s_header_and_project_commands_wait_for_
     assert_eq!(d.app().ui.mode, Mode::Home, "a disabled tab keeps Home");
     d.click("header.search");
     assert_eq!(d.app().ui.mode, Mode::Home, "Search waits for a project");
-    assert_eq!(d.app().document_title(), "FilmCraft", "the window names the app, not the empty project");
+    assert_eq!(d.app().document_title(), filmcraft_ui_egui::os_window::name(), "the window names the app, not the empty project");
     let status = d.find_element("status.text").and_then(|e| e["label"].as_str().map(str::to_owned)).unwrap_or_default();
     assert!(!status.contains("marquee"), "no timeline hint: {status}");
     // The menus' project commands are off; starting or opening one, and the app's settings, are on.
@@ -284,7 +286,7 @@ fn with_no_project_open_home_has_the_app_s_header_and_project_commands_wait_for_
     for id in ["header.mode.import", "header.mode.edit", "header.discord", "header.workspaceName", "header.quickExport", "header.search"] {
         assert!(header.contains(&id), "{id} is back: {header:?}");
     }
-    assert_ne!(d.app().document_title(), "FilmCraft");
+    assert_ne!(d.app().document_title(), filmcraft_ui_egui::os_window::name());
 }
 
 #[test]

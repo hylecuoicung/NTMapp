@@ -953,7 +953,7 @@ impl SettingsModel<'_> {
             if status.launch_flags {
                 text_line(ui, words.managed.as_str());
             } else if let Some(problem) = &status.problem {
-                text_line(ui, &words.problem(problem, "FilmCraft"));
+                text_line(ui, &words.problem(problem, crate::os_window::name()));
             } else if let Some(port) = status.port {
                 text_line(ui, &words.listening.fill(&[("port", &port.to_string())]));
             }

@@ -5,12 +5,12 @@
 
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
-use std::sync::mpsc::{Sender, channel};
+use std::sync::mpsc::Sender;
 
 use egui::{Rect, ViewportCommand, ViewportEvent, ViewportId, pos2};
 use egui_kittest::Harness;
 use filmcraft_engine::export_tools::{QueueItem, QueueStatus};
-use filmcraft_engine::{Job, Session};
+use filmcraft_engine::{Job, JobKind, Session};
 use filmcraft_export::Progress;
 use filmcraft_ui_egui::FilmcraftApp;
 use filmcraft_ui_egui::control::ControlRequest;
@@ -30,10 +30,8 @@ impl Driver {
     fn new() -> Self {
         let mut s = Session::default();
         s.execute("file.openDemoProject", json!({})).unwrap();
-        let (tx, rx) = channel();
-        let app = FilmcraftApp::new(s).with_control(rx);
         let snapshots = std::env::var_os("FILMCRAFT_UI_SNAPSHOT_DIR").map(std::path::PathBuf::from);
-        let harness = crate::support::build(crate::support::with_snapshots(crate::support::builder().with_step_dt(1.0 / 60.0)), app);
+        let (harness, tx) = crate::support::launch(s, crate::support::with_snapshots(crate::support::builder().with_step_dt(1.0 / 60.0)));
         let mut d = Driver { harness, tx, window: Vec::new(), snapshots };
         d.frames(4);
         d
@@ -110,18 +108,13 @@ impl Driver {
         self.harness.state_mut()
     }
 
-    /// A running job as the engine makes one, `done` of 200 units; an export when `export`, as
-    /// `spawn_export` notes each of its jobs.
-    fn start_job(&mut self, id: u64, label: &str, done: u64, export: bool) -> Arc<Progress> {
-        let job = Job { id, label: label.into(), progress: Default::default(), result: Default::default() };
+    /// A running job of `kind` as the engine makes one, `done` of 200 units.
+    fn start_job(&mut self, id: u64, label: &str, done: u64, kind: JobKind) -> Arc<Progress> {
+        let job = Job::new(id, label.into(), kind);
         job.progress.total.store(200, Ordering::Relaxed);
         job.progress.done.store(done, Ordering::Relaxed);
         let progress = job.progress.clone();
-        let s = &mut self.app_mut().session;
-        s.jobs.push(job);
-        if export {
-            s.export_offline.insert(id, Default::default());
-        }
+        self.app_mut().session.jobs.push(job);
         self.frames(3);
         progress
     }
@@ -141,7 +134,7 @@ impl Driver {
 #[test]
 fn a_preview_render_holds_the_editor_in_a_dialog_until_it_ends() {
     let mut d = Driver::new();
-    let progress = d.start_job(901, "Rendering 2 preview segments", 80, false);
+    let progress = d.start_job(901, "Rendering 2 preview segments", 80, JobKind::Preview);
     *progress.status.lock().unwrap() = "Rendering segment 1 of 2".into();
     d.frames(2);
     d.snapshot("rendering");
@@ -172,11 +165,11 @@ fn a_preview_render_holds_the_editor_in_a_dialog_until_it_ends() {
 #[test]
 fn escape_cancels_a_render_but_not_an_export() {
     let mut d = Driver::new();
-    let render = d.start_job(902, "Rendering audio previews", 10, false);
+    let render = d.start_job(902, "Rendering audio previews", 10, JobKind::AudioPreview);
     d.key("Escape");
     assert!(render.cancel.load(Ordering::Relaxed));
     render.finished.store(true, Ordering::Relaxed);
-    let export = d.start_job(903, "Export cut.mp4", 10, true);
+    let export = d.start_job(903, "Export cut.mp4", 10, JobKind::Export);
     d.key("Escape");
     assert!(!export.cancel.load(Ordering::Relaxed), "a stray Escape must not throw an export away");
     assert_eq!(d.ids("jobDialog.cancel"), ["jobDialog.cancel"]);
@@ -185,7 +178,7 @@ fn escape_cancels_a_render_but_not_an_export() {
 #[test]
 fn an_export_holds_the_editor_until_it_ends_or_is_cancelled() {
     let mut d = Driver::new();
-    let progress = d.start_job(904, "Quick Export cut.mp4", 150, true);
+    let progress = d.start_job(904, "Quick Export cut.mp4", 150, JobKind::QuickExport);
     d.snapshot("exporting");
     let (_, label) = d.element("jobDialog.progress");
     assert!(label.starts_with("75%"), "{label}");
@@ -201,7 +194,7 @@ fn an_export_holds_the_editor_until_it_ends_or_is_cancelled() {
 #[test]
 fn cancel_stops_the_queued_exports_too() {
     let mut d = Driver::new();
-    let progress = d.start_job(905, "Queue: Main → a.mp4", 20, true);
+    let progress = d.start_job(905, "Queue: Main → a.mp4", 20, JobKind::Queue);
     let s = &mut d.app_mut().session;
     let (sequence, project) = (s.state.active_sequence.unwrap(), s.project.clone());
     let item = |id, status, job| QueueItem {
@@ -213,6 +206,7 @@ fn cancel_stops_the_queued_exports_too() {
         status,
         job,
         error: None,
+        reached: None,
         project: project.clone(),
     };
     s.export_queue.items = vec![item(1, QueueStatus::Encoding, Some(905)), item(2, QueueStatus::Ready, None), item(3, QueueStatus::Ready, None)];
@@ -229,7 +223,7 @@ fn cancel_stops_the_queued_exports_too() {
 #[test]
 fn other_jobs_keep_to_the_status_bar() {
     let mut d = Driver::new();
-    let progress = d.start_job(906, "Proxies", 50, false);
+    let progress = d.start_job(906, "Proxies", 50, JobKind::Other);
     assert!(d.ids("jobDialog.").is_empty());
     assert_eq!(d.ids("status.job.cancel"), ["status.job.cancel"]);
     d.key("C");
@@ -240,7 +234,7 @@ fn other_jobs_keep_to_the_status_bar() {
 #[test]
 fn closing_the_window_during_a_job_asks_first() {
     let mut d = Driver::new();
-    let progress = d.start_job(907, "Export cut.mp4", 60, true);
+    let progress = d.start_job(907, "Export cut.mp4", 60, JobKind::Export);
     d.close_window();
     assert!(d.sent(&ViewportCommand::CancelClose), "{:?}", d.window);
     assert_eq!(d.ids("jobDialog.quit"), ["jobDialog.quit"]);
@@ -270,7 +264,7 @@ fn closing_the_window_during_a_job_asks_first() {
 #[test]
 fn a_job_that_ends_while_quit_is_asked_leaves_nothing_to_answer() {
     let mut d = Driver::new();
-    let progress = d.start_job(908, "Rendering 1 preview segment", 60, false);
+    let progress = d.start_job(908, "Rendering 1 preview segment", 60, JobKind::Preview);
     d.close_window();
     assert_eq!(d.ids("jobDialog.quit"), ["jobDialog.quit"]);
     progress.finished.store(true, Ordering::Relaxed);
