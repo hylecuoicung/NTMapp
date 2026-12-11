@@ -97,34 +97,43 @@ page (CUPS, IPP, a PDF or a preview) it fits the paper less an 18 pt margin, as 
 
 ## A printer that does not answer (NTMapp)
 
-Listing the printers and reading a printer's page call into the system's spooler and the printer's
-driver. For a printer shared from another computer those calls go over the network and can stay
-out for minutes, or for good when that computer is off or unreachable. Made on the thread that
-draws the window they stopped it, and it could not be closed (upstream #18223, open). In this
-fork:
+Listing the printers and opening a printer's own settings call into the system's spooler and the
+printer's driver. For a printer shared from another computer those calls go over the network and
+can stay out for minutes, or for good when that computer is off or unreachable. Made on the thread
+that draws the window they stopped it, and it could not be closed (upstream #18223, open). In this
+fork, with the Print dialog open, nothing that talks to the spooler or a driver runs on the
+window's thread:
 
-- The Print dialog asks on a thread of its own (`print_cmds::dialog_lists`,
-  `print_cmds::dialog_page`, in `crates/engine/src/cmd/print_cmds/asking.rs`) and takes each
-  answer on a later frame. One question is out at a time; they all hold the spooler lock anyway.
-- While the list is out the dialog shows the printers of the last listing in this process; on
-  Windows, before the first listing, "Looking for printers…".
-- Print, Print Settings… and the Orientation buttons are greyed until the chosen printer's driver
-  has given its page: the layout is made for that paper. Save as PDF and a preview wait for
-  nothing.
-- Print Settings… asks for the driver's own dialog on the same asking thread
-  (`print_cmds::dialog_settings`), where it opens as a window of its own. Opened on the window's
-  thread it stopped the app on a computer that prints through a printer shared from a Linux
-  server, where other apps only waited a while for the same dialog. While it is open the Print
-  dialog says so and where to look (behind the window, on the taskbar), the printer cannot be
-  changed, and Print waits. The settings chosen come back when it closes and the driver is asked
-  for their page. The window has no owner on purpose: an owner on another thread ties the two
-  threads' input together, and a driver that stalls would then stop the app's input again.
-  `photocraft.log` says when the driver was asked and when its dialog closed, with the time
-  between, and never a printer's name.
-- After 8 s without an answer the dialog says so and for how long, and `photocraft.log` gets one
-  line; a printer call that took 500 ms or more is logged with its time.
-- Print One Copy checks the remembered printer against the last listing in this process and asks
-  the spooler nothing on the window's thread.
+- The Print dialog (craft-libs' `HostedPrint` since PhotoCraft 0.24) calls no printer itself: it
+  files requests, and `crates/ui-egui/src/dialogs/file_ui/print.rs` answers them. Upstream answers
+  them on the window's thread; here they go to a thread of their own, the asking thread
+  (`print_cmds::dialog_lists` and `print_cmds::dialog_settings`, in
+  `crates/engine-core/src/cmd/print_cmds/asking.rs`), and each answer is taken on a later frame.
+  One question is out at a time; they all hold the spooler lock anyway.
+- While the list is out the dialog shows the printers of the last listing in this process (none
+  before the first one) and asks again by itself about every 40 ms, without input. A kept list
+  that does not have the chosen printer is not shown, so the chosen printer and its driver
+  settings stay until a fresh list arrives.
+- The system's printers are listed with `craft_print::printer_queues()`: the queues' names and
+  the default one, without asking each printer what it can do. Asking each one made the listing
+  take as long as the slowest printer.
+- Properties… (the button the dialog has on Windows) asks for the driver's own window on the
+  asking thread, where it opens as a window of its own. While it is out the line under the preview
+  says so and where to look (behind the app's window, on the taskbar), and Print is unavailable:
+  the print would go out with the settings being replaced there. The settings chosen come back
+  when it closes; chosen for a printer the dialog has left since, they are dropped. The window has
+  no owner on purpose: an owner on another thread ties the two threads' input together, and a
+  driver that stalls would then stop the app's input again.
+- A wait is said under the preview: "Waiting for the printer…" after 0.4 s, and after 8 s for how
+  long, with what usually holds a printer that long. `photocraft.log` says when the driver was
+  asked and when its window closed, with the time between; a listing that took 500 ms or more is
+  logged with its time. No printer's name goes to the log.
+- The new dialog has no driver page and no Orientation buttons, so the fork's earlier
+  `print_cmds::dialog_page` question is gone with them. `file.print.page` is still a command for
+  scripts.
+- Printing itself runs as a background job, as upstream's does. Print One Copy checks the
+  remembered printer against the last listing in this process and asks the spooler nothing on the
+  window's thread.
 - A print that is still out holds the window's close back once, saying so in the status bar. A
   second close goes through: a print to a printer that does not answer never finishes and cannot
   be cancelled once sent.

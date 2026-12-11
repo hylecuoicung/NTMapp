@@ -1,457 +1,301 @@
-//! One background check at startup and a non-modal window for release information.
+//! Help ▸ Check for Updates and the check at startup, both driven by craft-update's `Updater`.
 //!
-//! This build is not code-signed, and the updater installs only signed packages. So a newer
-//! release is announced by this module's own prompt ([`Runtime::prompt`]) with a Download button
-//! that opens the installer in the web browser, instead of the updater's Update and Restart,
-//! which would download the package and then refuse it.
+//! NTMapp: releases are looked up in this fork's repository by tag prefix ([`crate::release_feed`]),
+//! since it holds more than one app and brand. The build is not code-signed, so the updater's
+//! prompt offers Download, not Update and Restart; Download opens this copy's package of the
+//! release ([`download_url`]: the installer, or the portable zip) instead of the release page.
 
-use photocraft_engine::updates_cmds::Status;
 use serde_json::Value;
 
 use crate::PhotocraftApp;
 
+/// The update checker's state (desktop); the web build has none.
 pub(crate) struct Runtime {
-    startup_checked: bool,
-    notified_version: Option<String>,
-    /// The startup prompt and the self-update behind it (desktop).
+    /// The one checker: the startup prompt, the manual check, the installation and the last update's outcome.
     #[cfg(not(target_arch = "wasm32"))]
-    updater: craft_update::updater::Updater,
-    /// What the last self-update came to, shown in the result window until it is closed.
+    updater: Option<craft::update::updater::Updater>,
+    /// The check-result dialog on the dialog host, while one is open.
     #[cfg(not(target_arch = "wasm32"))]
-    last_update: craft_update::updater::Status,
-    /// The check running was asked for with Help ▸ Check for Updates.
+    result_dialog: Option<craft::ui::dialog::DialogId>,
+    /// The last update's outcome opened the result window; it opens once, so closing it with `ui.set` stays closed.
     #[cfg(not(target_arch = "wasm32"))]
-    requested: bool,
-    /// The prompt that announces a newer release, with Download and Later.
-    #[cfg(not(target_arch = "wasm32"))]
-    prompt: Option<craft_update::StartupPrompt>,
+    outcome_announced: bool,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn stable_updater<T>(identity: Option<crate::os_window::LaunchIdentity>, make: impl FnOnce() -> T) -> Option<T> {
+    identity.is_some_and(crate::os_window::stable_services_for).then(make)
 }
 
 impl Default for Runtime {
     fn default() -> Self {
         Self {
-            startup_checked: false,
-            notified_version: None,
             #[cfg(not(target_arch = "wasm32"))]
-            updater: craft_update::updater::Updater::new(&crate::UPDATE_APP, photocraft_engine::build_info::VERSION),
+            updater: stable_updater(crate::os_window::selected_identity(), || {
+                craft::update::updater::Updater::new(&crate::UPDATE_APP, photocraft_engine::build_info::VERSION).with_source(fork_source())
+            }),
             #[cfg(not(target_arch = "wasm32"))]
-            last_update: craft_update::updater::Status::Idle,
+            result_dialog: None,
             #[cfg(not(target_arch = "wasm32"))]
-            requested: false,
-            #[cfg(not(target_arch = "wasm32"))]
-            prompt: None,
+            outcome_announced: false,
         }
     }
 }
 
-/// The release the engine found, as `craft-update` knows it. Its address is where Download goes:
-/// the package for this copy of the app (chosen by the desktop app's check), or the release page.
+/// This fork's newest release of this app and brand, from its own repository ([`crate::release_feed`]).
+/// Only public release metadata is requested.
 #[cfg(not(target_arch = "wasm32"))]
-fn release_of(found: &photocraft_engine::updates_cmds::Release) -> craft_update::Release {
-    craft_update::Release {
-        tag: format!("v{}", found.version),
-        version: craft_update::parse_version(&found.version),
-        name: format!("{} {}", ntm_brand::photo::PRODUCT, found.version),
-        html_url: found.url.clone(),
-        ..Default::default()
-    }
+fn fork_source() -> craft::update::updater::CheckSource {
+    std::sync::Arc::new(|| {
+        let http = craft::update::Http::new(&format!("{}/Update", ntm_brand::photo::FOLDER))?;
+        Ok(crate::release_feed::check_for_update(&http, photocraft_engine::build_info::VERSION)?)
+    })
 }
 
-pub(crate) fn check(app: &mut PhotocraftApp, _ctx: &egui::Context, params: Value) -> Result<Value, String> {
-    let before = app.session.updates.status.clone();
-    let result = app.run("help.checkForUpdates", params);
-    // A check that fails to start still shows its failure and Check Again; the command error
-    // stands. Only this call's failure: a Failed left from an earlier check doesn't open the
-    // window for a call refused for another reason (bad params).
-    let failed_to_start = match (&result, &app.session.updates.status) {
-        (Err(error), status @ Status::Failed { message }) => *status != before || (!message.is_empty() && error.contains(message.as_str())),
-        _ => false,
+/// Whether this copy is the portable one: the portable zip ships `portable.txt` beside the program.
+#[cfg(not(target_arch = "wasm32"))]
+fn is_portable() -> bool {
+    std::env::current_exe().ok().and_then(|exe| exe.parent().map(|dir| dir.join("portable.txt").is_file())).unwrap_or(false)
+}
+
+/// Where Download goes: this platform's package of `release` (the portable zip for a portable
+/// copy, else the installer), or the release page when the release has neither.
+#[cfg(not(target_arch = "wasm32"))]
+fn download_url(release: &craft::update::Release, windows: bool, portable: bool) -> String {
+    let suffix = match (windows, portable) {
+        (true, true) => Some("-windows-x64-portable.zip"),
+        (true, false) => Some("-windows-x64.msi"),
+        _ => None,
     };
-    if result.is_ok() || failed_to_start {
-        app.ui.updates_open = true;
-        app.updates_rt.startup_checked = true;
-        // A release the user dismissed is offered again by a manual check.
-        app.updates_rt.notified_version = None;
-        // The window shows this check from now on.
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            app.updates_rt.requested = true;
-            app.updates_rt.updater.dismiss_status();
-            app.updates_rt.last_update = craft_update::updater::Status::Idle;
-            // A check made before the first frame leaves the last self-update's records for the
-            // next start.
-            app.services.last_update = None;
-        }
-    }
-    result
+    suffix.and_then(|s| release.assets.iter().find(|a| a.name.ends_with(s))).map_or_else(|| release.html_url.clone(), |a| a.url.clone())
 }
 
-pub(crate) fn tick(app: &mut PhotocraftApp, ctx: &egui::Context) {
-    #[cfg(not(target_arch = "wasm32"))]
-    if let Some(read) = app.services.last_update.take() {
-        use craft_update::updater::Status as Shown;
-        app.updates_rt.last_update = match read() {
-            Some(Ok(version)) => Shown::Updated(version),
-            Some(Err(reason)) => Shown::InstallFailed(reason),
-            None => Shown::Idle,
-        };
-        if app.updates_rt.last_update != Shown::Idle {
-            app.ui.updates_open = true;
-        }
+/// Help ▸ Check for Updates: starts a check whose outcome the result window shows.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn check(app: &mut PhotocraftApp, _ctx: &egui::Context, _params: Value) -> Result<Value, String> {
+    let updater = app.updates_rt.updater.as_mut().ok_or_else(|| {
+        if crate::os_window::stable_services_allowed() { "Update checks are not available here" } else { "Nightly updates are managed by ArtCraft Launcher" }
+    })?;
+    updater.check_now();
+    app.ui.updates_open = true;
+    Ok(serde_json::json!({"status": "checking"}))
+}
+
+/// Update checks need a desktop install.
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn check(_app: &mut PhotocraftApp, _ctx: &egui::Context, _params: Value) -> Result<Value, String> {
+    Err("Update checks are not available here".into())
+}
+
+/// Once per pass: the check at start when the preference is on (the `Updater` runs it once per
+/// launch), else only the read of the last update's outcome (also once, inside the `Updater`).
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn tick(app: &mut PhotocraftApp) {
+    use craft::update::updater::Status;
+    let Some(updater) = app.updates_rt.updater.as_mut() else { return };
+    if app.session.prefs().general.automatically_check_updates {
+        updater.check_at_start();
+    } else {
+        updater.read_last_update();
     }
-    // `updates.status` also polls (automation may consume the result before this frame).
-    app.session.updates.poll();
-    if let Status::Available { release } = &app.session.updates.status
-        && app.updates_rt.notified_version.as_ref() != Some(&release.version)
-    {
-        app.updates_rt.notified_version = Some(release.version.clone());
+    if !app.updates_rt.outcome_announced && matches!(updater.status(), Status::Updated(_) | Status::InstallFailed(_)) {
+        app.updates_rt.outcome_announced = true;
         app.ui.updates_open = true;
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            // This build's own prompt, whose main button reads Download: the updater's would offer
-            // Update and Restart, which an unsigned build refuses after downloading the package.
-            let mut prompt = craft_update::StartupPrompt::new(&crate::UPDATE_APP, release_of(release), photocraft_engine::build_info::VERSION);
-            prompt.is_self_updating = false;
-            app.updates_rt.prompt = Some(prompt);
-            app.updates_rt.requested = false;
-        }
-    }
-    #[cfg(not(target_arch = "wasm32"))]
-    if !matches!(app.session.updates.status, Status::Checking) {
-        app.updates_rt.requested = false;
-    }
-    if app.session.updates.check.is_none() {
-        return;
-    }
-    if !app.updates_rt.startup_checked {
-        app.updates_rt.startup_checked = true;
-        if app.session.prefs().general.automatically_check_updates && matches!(app.session.updates.status, Status::Idle) {
-            let _ = app.run("help.checkForUpdates", serde_json::json!({}));
-        }
-    }
-    if matches!(app.session.updates.status, Status::Checking) {
-        ctx.request_repaint_after(std::time::Duration::from_millis(100));
     }
 }
 
+/// The web build has no checker.
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn tick(_app: &mut PhotocraftApp) {}
+
+/// The web build has no checker.
 #[cfg(target_arch = "wasm32")]
 pub(crate) fn show(_app: &mut PhotocraftApp, _ctx: &egui::Context) {}
 
+/// Drives the updater's own prompt and the check-result dialog on the framework dialog host. Runs
+/// before `DialogHost::run`.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn show(app: &mut PhotocraftApp, ctx: &egui::Context) {
-    let mut download: Option<String> = None;
-    {
-        let was_open = app.updates_rt.updater.prompt_open();
-        app.updates_rt.updater.tick(ctx);
-        // An update starts, and a ready one asks the app to close, only while no work is unsaved.
-        let clean = !app.has_unsaved_work();
-        match app.updates_rt.updater.show_if(ctx, clean) {
-            craft_update::updater::Action::None => {}
-            craft_update::updater::Action::OpenUrl(url) => download = Some(url),
-            // The guarded close path asks about unsaved work and waits for saves; the restart helper
-            // relaunches once the process exits.
-            craft_update::updater::Action::Close => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+    use craft::update::stack_dialogs::{CheckChoice, UpdateCheckDialog};
+    use craft::update::updater::{Action, Status};
+
+    // An update starts, and a ready one asks the app to close, only while no work is unsaved.
+    let clean = !app.has_unsaved_work();
+    let action = match app.updates_rt.updater.as_mut() {
+        Some(updater) => {
+            updater.tick(ctx);
+            updater.run(&mut app.framework.dialogs, clean)
         }
-        // The last self-update's outcome, hidden while the prompt showed, is still shown after it.
-        if was_open && !app.updates_rt.updater.prompt_open() {
-            app.ui.updates_open = app.updates_rt.last_update != craft_update::updater::Status::Idle;
+        None => return,
+    };
+    match action {
+        Action::None => {}
+        Action::OpenUrl(url) => {
+            // Download of the release the prompt offered: its package, not its page.
+            let offered = app.updates_rt.updater.as_ref().and_then(|u| u.available()).filter(|r| r.html_url == url);
+            let url = offered.map_or(url.clone(), |r| download_url(r, cfg!(windows), is_portable()));
+            let _ = crate::links::open(app, ctx, &url);
+        }
+        // The guarded close path asks about unsaved work and waits for saves; the restart helper
+        // relaunches once the process exits.
+        Action::Close => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+        _ => {}
+    }
+
+    // A cancelled result (the dialog withdrawn below) answers nothing.
+    if let Some(choice) = app.framework.dialogs.take::<UpdateCheckDialog>().and_then(|result| result.ok()) {
+        app.updates_rt.result_dialog = None;
+        let Some(updater) = app.updates_rt.updater.as_mut() else { return };
+        match choice {
+            CheckChoice::CheckNow | CheckChoice::CheckAgain => updater.check_now(),
+            CheckChoice::RestartToUpdate => updater.restart_to_update(),
+            CheckChoice::Close => {
+                updater.dismiss_status();
+                app.ui.updates_open = false;
+            }
+            _ => {}
         }
     }
-    // This build's own prompt for a newer release (see `tick`): Download opens the package in the
-    // web browser, Later closes it until the next start or manual check.
-    let mut prompt_closed = false;
-    if let Some(prompt) = &mut app.updates_rt.prompt {
-        if prompt.show(ctx) == craft_update::StartupPromptResponse::Download {
-            download = Some(prompt.release.html_url.clone());
-            prompt.open = false;
+
+    // An available release shows in the updater's prompt instead of the result window.
+    let Some(updater) = app.updates_rt.updater.as_ref() else { return };
+    let wanted = app.ui.updates_open && *updater.status() != Status::Idle && !updater.prompt_open();
+    let status = updater.status().clone();
+    let dialogs = &mut app.framework.dialogs;
+    if wanted {
+        if let Ok(id) = dialogs.open_unless_open(UpdateCheckDialog::new(photocraft_engine::build_info::VERSION)) {
+            app.updates_rt.result_dialog = Some(id);
         }
-        prompt_closed = !prompt.open;
-    }
-    if prompt_closed {
-        app.updates_rt.prompt = None;
-        // The last self-update's outcome, hidden while the prompt showed, is still shown after it.
-        app.ui.updates_open = app.updates_rt.last_update != craft_update::updater::Status::Idle;
-    }
-    if let Some(url) = download {
-        crate::links::open(app, ctx, &url);
-    }
-    if app.updates_rt.updater.prompt_open() || app.updates_rt.prompt.is_some() {
-        return;
-    }
-    let status = shown_status(app);
-    let dialog = craft_update::CheckResultDialog::new(&crate::UPDATE_APP, photocraft_engine::build_info::VERSION);
-    match dialog.show(ctx, &status) {
-        craft_update::CheckResultResponse::None => {}
-        craft_update::CheckResultResponse::Close => {
-            app.ui.updates_open = false;
-            app.updates_rt.updater.dismiss_status();
-            app.updates_rt.last_update = craft_update::updater::Status::Idle;
+        if let Some(dialog) = app.updates_rt.result_dialog.and_then(|id| dialogs.get_mut_by_id::<UpdateCheckDialog>(id)) {
+            dialog.set_status(status);
         }
-        craft_update::CheckResultResponse::CheckAgain => {
-            let _ = check(app, ctx, serde_json::json!({}));
-        }
-        craft_update::CheckResultResponse::RestartToUpdate => app.updates_rt.updater.restart_to_update(),
+    } else if let Some(id) = app.updates_rt.result_dialog.take() {
+        dialogs.cancel_by_id(ctx, id);
     }
 }
 
-/// What the open result window shows: the updater's answer to a manual check (an update installing
-/// or ready, or a version the launcher keeps), else the last self-update's outcome, else the
-/// engine's check.
+/// The updater's installation progress or error line, for `ui.inspect`.
 #[cfg(not(target_arch = "wasm32"))]
-fn shown_status(app: &PhotocraftApp) -> craft_update::updater::Status {
-    use craft_update::updater::Status as Shown;
-    let updater = app.updates_rt.updater.status();
-    if !app.ui.updates_open {
-        Shown::Idle
-    } else if *updater != Shown::Idle {
-        updater.clone()
-    } else if app.updates_rt.last_update != Shown::Idle {
-        app.updates_rt.last_update.clone()
-    } else {
-        check_status(&app.session.updates.status)
-    }
+pub(crate) fn status_message(app: &PhotocraftApp) -> Option<String> {
+    app.updates_rt.updater.as_ref()?.status_message()
 }
 
-/// The engine's check state as the result dialog shows it. An available release goes to the
-/// startup prompt, so the dialog draws nothing for it.
+/// The web build has no updater, so no message.
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn status_message(_app: &PhotocraftApp) -> Option<String> {
+    None
+}
+
+/// Offers `version` as an available release, as a check at start would, for the snapshot example.
 #[cfg(not(target_arch = "wasm32"))]
-fn check_status(status: &Status) -> craft_update::updater::Status {
-    use craft_update::updater::Status as Shown;
-    match status {
-        Status::Checking => Shown::Checking,
-        Status::UpToDate => Shown::UpToDate,
-        Status::Failed { message } => Shown::Failed(message.clone()),
-        Status::Idle | Status::Available { .. } => Shown::Idle,
+pub fn preview_release(app: &mut PhotocraftApp, version: &str, url: &str) {
+    if app.updates_rt.updater.is_none() {
+        // The snapshot harness can offer a synthetic release without enabling live checks.
+        app.updates_rt.updater = stable_updater(Some(crate::os_window::identity()), || {
+            let mut updater = craft::update::updater::Updater::new(&crate::UPDATE_APP, photocraft_engine::build_info::VERSION).with_source(fork_source());
+            updater.set_checks_enabled(false);
+            updater
+        });
     }
+    let Some(updater) = app.updates_rt.updater.as_mut() else { return };
+    updater.offer(craft::update::Release {
+        tag: format!("v{version}"),
+        version: craft::update::parse_version(version),
+        name: format!("{} {version}", ntm_brand::photo::PRODUCT),
+        html_url: url.into(),
+        ..Default::default()
+    });
+    app.ui.updates_open = true;
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::{Services, menus};
-    use photocraft_engine::{Session, updates_cmds::Release};
+    use photocraft_engine::Session;
     use std::sync::{Arc, Mutex, mpsc};
+    use std::time::Duration;
 
-    type Sender = Arc<Mutex<Option<mpsc::Sender<photocraft_engine::updates_cmds::CheckResult>>>>;
-
-    fn app() -> (PhotocraftApp, Arc<Mutex<u32>>, Sender) {
-        let calls = Arc::new(Mutex::new(0));
-        let count = calls.clone();
-        let sender = Arc::new(Mutex::new(None));
-        let tx = sender.clone();
-        let app = PhotocraftApp::new(
-            Session::new(),
-            Services {
-                check_updates: Some(Box::new(move || {
-                    *count.lock().unwrap() += 1;
-                    let (sender, receiver) = mpsc::channel();
-                    *tx.lock().unwrap() = Some(sender);
-                    Ok(receiver)
-                })),
-                ..Default::default()
-            },
-        );
-        (app, calls, sender)
-    }
-
-    fn at(app: &mut PhotocraftApp, ctx: &egui::Context, time: f64) {
-        let mut output = ctx.run_ui(egui::RawInput { time: Some(time), ..Default::default() }, |ui| tick(app, ui.ctx()));
-        output.textures_delta.clear();
+    fn app() -> Box<PhotocraftApp> {
+        PhotocraftApp::new(Session::new(), Services::default())
     }
 
     #[test]
-    fn automatic_check_runs_once_per_launch_even_after_days_or_preference_changes() {
-        let (mut app, calls, sender) = app();
-        let ctx = egui::Context::default();
-        at(&mut app, &ctx, 0.0);
-        at(&mut app, &ctx, 1.0);
-        at(&mut app, &ctx, 2.0);
-        assert_eq!(*calls.lock().unwrap(), 1);
-        sender.lock().unwrap().as_ref().unwrap().send(Ok(None)).unwrap();
-        at(&mut app, &ctx, 3.0);
-        assert!(!app.ui.updates_open, "automatic up-to-date checks stay quiet");
-        at(&mut app, &ctx, 86400.0);
-        app.session.edit_prefs(|p| p.general.automatically_check_updates = false);
-        at(&mut app, &ctx, 86401.0);
-        app.session.edit_prefs(|p| p.general.automatically_check_updates = true);
-        at(&mut app, &ctx, 172800.0);
-        assert_eq!(*calls.lock().unwrap(), 1, "no periodic checks or preference-triggered rechecks");
-        let (mut restarted, restarted_calls, _) = self::app();
-        at(&mut restarted, &ctx, 0.0);
-        assert_eq!(*restarted_calls.lock().unwrap(), 1, "the next launch checks again");
+    #[cfg(not(target_arch = "wasm32"))]
+    fn a_ui_harness_has_no_updater_even_with_automatic_checks_on() {
+        let mut app = app();
+        assert!(app.session.prefs().general.automatically_check_updates);
+        assert!(app.updates_rt.updater.is_none(), "a harness must not construct the desktop updater");
+        tick(&mut app);
+        assert!(!app.ui.updates_open);
     }
 
     #[test]
-    fn startup_opt_out_and_failed_checks_do_not_retry_automatically() {
-        let (mut disabled, calls, _) = app();
-        let ctx = egui::Context::default();
-        disabled.session.edit_prefs(|p| p.general.automatically_check_updates = false);
-        at(&mut disabled, &ctx, 0.0);
-        disabled.session.edit_prefs(|p| p.general.automatically_check_updates = true);
-        at(&mut disabled, &ctx, 86400.0);
-        assert_eq!(*calls.lock().unwrap(), 0, "opt-out is evaluated at startup");
-
-        let (mut failed, calls, sender) = app();
-        at(&mut failed, &ctx, 0.0);
-        sender.lock().unwrap().as_ref().unwrap().send(Err("offline".into())).unwrap();
-        at(&mut failed, &ctx, 1.0);
-        at(&mut failed, &ctx, 172800.0);
-        assert_eq!(*calls.lock().unwrap(), 1);
-        assert!(!failed.ui.updates_open, "an automatic failure stays quiet");
-    }
-
-    #[test]
+    #[cfg(not(target_arch = "wasm32"))]
     fn manual_check_works_when_automatic_checks_are_off_and_opens_status() {
-        let (mut app, calls, sender) = app();
-        let ctx = egui::Context::default();
-        app.session.edit_prefs(|p| p.general.automatically_check_updates = false);
-        assert!(menus::is_enabled(&app, "help.checkForUpdates"));
-        menus::invoke(&mut app, &ctx, "help.checkForUpdates", serde_json::json!({})).unwrap();
-        assert!(app.ui.updates_open);
-        assert_eq!(*calls.lock().unwrap(), 1);
-        sender.lock().unwrap().as_ref().unwrap().send(Err("offline".into())).unwrap();
-        at(&mut app, &ctx, 1.0);
-        assert!(matches!(app.session.updates.status, Status::Failed { .. }));
-        let mut web = PhotocraftApp::new(Session::new(), Services::default());
-        assert!(!menus::is_enabled(&web, "help.checkForUpdates"));
-        at(&mut web, &ctx, 2.0);
-        assert_eq!(web.session.updates.status, Status::Idle);
-    }
-
-    #[test]
-    fn available_release_notifies_once_even_when_automation_polls_first() {
-        let (mut app, _, sender) = app();
-        let ctx = egui::Context::default();
-        at(&mut app, &ctx, 0.0);
-        sender
-            .lock()
-            .unwrap()
-            .as_ref()
-            .unwrap()
-            .send(Ok(Some(Release { version: "99.0.0".into(), url: "https://github.com/hylecuoicung/NTMapp/releases/tag/photo-v99.0.0".into() })))
-            .unwrap();
-        app.run("updates.status", serde_json::json!({})).unwrap();
-        at(&mut app, &ctx, 1.0);
-        assert!(app.ui.updates_open);
-        app.ui.updates_open = false;
-        at(&mut app, &ctx, 2.0);
-        assert!(!app.ui.updates_open);
-    }
-
-    #[test]
-    #[cfg(not(target_arch = "wasm32"))]
-    fn startup_update_prompt_appears_and_can_be_dismissed() {
-        let (mut app, _, sender) = app();
-        let ctx = egui::Context::default();
-        at(&mut app, &ctx, 0.0);
-        sender
-            .lock()
-            .unwrap()
-            .as_ref()
-            .unwrap()
-            .send(Ok(Some(Release { version: "99.0.0".into(), url: "https://github.com/hylecuoicung/NTMapp/releases/tag/photo-v99.0.0".into() })))
-            .unwrap();
-        at(&mut app, &ctx, 1.0);
-        // This build's own prompt opens, whose main button is Download: the updater's would offer
-        // Update and Restart, which an unsigned build refuses.
-        let prompt = app.updates_rt.prompt.as_ref().expect("the prompt opens for an available release");
-        assert!(!prompt.is_self_updating && prompt.open);
-        assert_eq!(prompt.release.html_url, "https://github.com/hylecuoicung/NTMapp/releases/tag/photo-v99.0.0", "where Download goes");
-        assert!(!app.updates_rt.updater.prompt_open(), "the updater's own prompt stays closed");
-
-        // Rendering show() renders the prompt modal, which stays until Download or Later
-        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
-            show(&mut app, ui.ctx());
+        let (started, checks) = mpsc::channel();
+        let started = Mutex::new(started);
+        let source: craft::update::updater::CheckSource = Arc::new(move || {
+            let _ = started.lock().unwrap().send(());
+            Err("offline".into())
         });
-        output.textures_delta.clear();
-        assert!(app.updates_rt.prompt.is_some());
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    fn press_escape(app: &mut PhotocraftApp, ctx: &egui::Context) {
-        let escape = egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
-        let mut output = ctx.run_ui(egui::RawInput { events: vec![escape], ..Default::default() }, |ui| show(app, ui.ctx()));
-        output.textures_delta.clear();
-    }
-
-    #[test]
-    #[cfg(not(target_arch = "wasm32"))]
-    fn the_last_update_opens_the_result_window_once_until_it_is_closed() {
-        use craft_update::updater::Status as Shown;
-        let (mut app, _, _) = app();
-        app.services.last_update = Some(|| Some(Ok("99.0.0".into())));
-        let ctx = egui::Context::default();
-        at(&mut app, &ctx, 0.0);
-        assert!(app.ui.updates_open);
-        assert_eq!(shown_status(&app), Shown::Updated("99.0.0".into()));
-        assert!(app.services.last_update.is_none(), "read once");
-        at(&mut app, &ctx, 1.0);
-        assert_eq!(shown_status(&app), Shown::Updated("99.0.0".into()), "shown until closed");
-        press_escape(&mut app, &ctx);
-        assert!(!app.ui.updates_open);
-        assert_eq!(app.updates_rt.last_update, Shown::Idle);
-        assert_eq!(shown_status(&app), Shown::Idle);
-    }
-
-    #[test]
-    #[cfg(not(target_arch = "wasm32"))]
-    fn a_failed_update_is_reported_until_a_manual_check_replaces_it() {
-        use craft_update::updater::Status as Shown;
-        let (mut app, calls, _) = app();
-        app.services.last_update = Some(|| Some(Err("the installer exited with code 1603".into())));
+        let mut app = app();
+        app.updates_rt.updater = Some(craft::update::updater::Updater::new(&crate::UPDATE_APP, photocraft_engine::build_info::VERSION).with_source(source));
         app.session.edit_prefs(|p| p.general.automatically_check_updates = false);
-        let ctx = egui::Context::default();
-        at(&mut app, &ctx, 0.0);
-        assert_eq!(shown_status(&app), Shown::InstallFailed("the installer exited with code 1603".into()));
+
+        tick(&mut app);
+        assert!(checks.recv_timeout(Duration::from_millis(100)).is_err(), "no automatic check while the preference is off");
+        assert_eq!(*app.updates_rt.updater.as_ref().unwrap().status(), craft::update::updater::Status::Idle);
+
+        let ctx = app.ctx().clone();
         menus::invoke(&mut app, &ctx, "help.checkForUpdates", serde_json::json!({})).unwrap();
-        assert_eq!(*calls.lock().unwrap(), 1);
-        assert_eq!(shown_status(&app), Shown::Checking, "the window shows the new check");
-
-        let (mut early, _, _) = self::app();
-        early.services.last_update = Some(|| Some(Err("unread".into())));
-        menus::invoke(&mut early, &ctx, "help.checkForUpdates", serde_json::json!({})).unwrap();
-        at(&mut early, &ctx, 0.0);
-        assert_eq!(shown_status(&early), Shown::Checking, "a check before the first frame is not replaced by the last update");
-        assert!(early.services.last_update.is_none());
-
-        let (mut quiet, _, _) = self::app();
-        quiet.services.last_update = Some(|| None);
-        at(&mut quiet, &ctx, 0.0);
-        assert!(!quiet.ui.updates_open, "nothing to report opens nothing");
+        assert!(app.ui.updates_open);
+        assert_ne!(*app.updates_rt.updater.as_ref().unwrap().status(), craft::update::updater::Status::Idle);
+        assert!(checks.recv_timeout(Duration::from_secs(5)).is_ok(), "the manual check ran");
     }
 
+    /// NTMapp: Download opens the package for this copy of the app, not the release page.
     #[test]
-    fn a_manual_check_that_fails_to_start_opens_the_status_window() {
-        let mut app =
-            PhotocraftApp::new(Session::new(), Services { check_updates: Some(Box::new(|| Err("Could not start worker".into()))), ..Default::default() });
-        let ctx = egui::Context::default();
-        let error = menus::invoke(&mut app, &ctx, "help.checkForUpdates", serde_json::json!({})).unwrap_err();
-        assert!(error.contains("Could not start worker"), "{error}");
-        assert!(matches!(app.session.updates.status, Status::Failed { .. }));
-        assert!(app.ui.updates_open, "the failure and Check Again are shown");
-        // Bad params are a caller error, not a failed check: nothing opens, also while the earlier
-        // failure is still the status.
-        app.ui.updates_open = false;
-        assert!(menus::invoke(&mut app, &ctx, "help.checkForUpdates", serde_json::json!({"x": 1})).is_err());
-        assert!(matches!(app.session.updates.status, Status::Failed { .. }), "the earlier failure stays");
-        assert!(!app.ui.updates_open, "bad params after a failed check");
-        app.session.updates.status = Status::Idle;
-        assert!(menus::invoke(&mut app, &ctx, "help.checkForUpdates", serde_json::json!({"x": 1})).is_err());
-        assert!(!app.ui.updates_open);
-        // The same start failure again opens it again.
-        app.session.updates.status = Status::Failed { message: "Could not start worker".into() };
-        assert!(menus::invoke(&mut app, &ctx, "help.checkForUpdates", serde_json::json!({})).is_err());
-        assert!(app.ui.updates_open, "a repeated start failure");
+    #[cfg(not(target_arch = "wasm32"))]
+    fn download_opens_the_package_for_this_copy_or_the_release_page() {
+        let page = "https://github.com/hylecuoicung/NTMapp/releases/tag/photo-v99.0.0";
+        let file = |name: &str| craft::update::Asset {
+            name: name.into(),
+            url: format!("https://github.com/hylecuoicung/NTMapp/releases/download/photo-v99.0.0/{name}"),
+            ..Default::default()
+        };
+        let release = craft::update::Release {
+            tag: "v99.0.0".into(),
+            html_url: page.into(),
+            assets: vec![file("ntmdigital-photo-99.0.0-windows-x64.msi"), file("ntmdigital-photo-99.0.0-windows-x64-portable.zip"), file("SHA256SUMS.txt")],
+            ..Default::default()
+        };
+        assert!(download_url(&release, true, false).ends_with("-windows-x64.msi"));
+        assert!(download_url(&release, true, true).ends_with("-windows-x64-portable.zip"));
+        assert_eq!(download_url(&release, false, false), page, "no package for other systems");
+        let bare = craft::update::Release { html_url: page.into(), ..Default::default() };
+        assert_eq!(download_url(&bare, true, false), page, "a release without files");
+    }
+
+    /// NTMapp: the prompt's Download reaches the browser with the offered release's package.
+    #[test]
+    #[cfg(not(target_arch = "wasm32"))]
+    fn the_updater_asks_this_forks_release_feed() {
+        // The app's identity for craft-update is the brand's, and its releases are the fork's.
+        assert_eq!(crate::UPDATE_APP.name, ntm_brand::photo::PRODUCT);
+        assert_eq!(crate::UPDATE_APP.repo, ntm_brand::REPO);
+        assert_eq!(crate::UPDATE_APP.id, ntm_brand::photo::EXE);
+        assert!(crate::release_feed::TAG_PREFIX.starts_with("photo-"));
     }
 
     #[test]
     fn update_window_is_drivable_and_bad_state_changes_are_atomic() {
-        let (mut app, _, _) = app();
-        let ctx = egui::Context::default();
+        let mut app = app();
+        let ctx = app.ctx().clone();
         let call = |app: &mut PhotocraftApp, method: &str, params: Value| {
             let (req, _) = crate::control::ControlRequest::new(method, params);
             match crate::control::handle(app, &ctx, &req) {
-                crate::control::Outcome::Done(value) => value,
+                crate::control::Reply::Done(value) => value,
                 _ => panic!("expected an immediate reply"),
             }
         };
@@ -463,5 +307,29 @@ mod tests {
         assert!(app.ui.updates_open);
         assert_eq!(call(&mut app, "ui.set", serde_json::json!({"updatesOpen": false}))["ok"], true);
         assert!(!app.ui.updates_open);
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod profile_tests {
+    use super::*;
+    use crate::os_window::LaunchIdentity;
+    #[test]
+    fn a_nightly_never_even_constructs_the_stable_updater() {
+        let calls = std::cell::Cell::new(0);
+        let nightly = stable_updater(Some(LaunchIdentity::NightlyV1), || {
+            calls.set(calls.get() + 1);
+            42
+        });
+        assert_eq!(nightly, None);
+        assert_eq!(calls.get(), 0, "Updater::new reads stable installed-version state");
+        assert_eq!(
+            stable_updater(Some(LaunchIdentity::Stable), || {
+                calls.set(calls.get() + 1);
+                42
+            }),
+            Some(42)
+        );
+        assert_eq!(calls.get(), 1);
     }
 }

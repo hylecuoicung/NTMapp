@@ -38,6 +38,12 @@ pub fn label_for(id: &str) -> &'static str {
     }
 }
 
+/// The short name a link shows as on a button or a rail row: the brand's label without its dots
+/// ("Pixel Digital on Facebook"), or "Join us on Discord" for the Discord.
+pub fn button_label(id: &str) -> String {
+    if id == "help.discord" { tl!("Join us on Discord").to_string() } else { crate::i18n::t(label_for(id).trim_end_matches('…')).to_string() }
+}
+
 /// Open `url` in the system browser (a new tab on the web) and note it in the status bar. Prefers
 /// the platform `open_url` service (reliable on Windows/macOS/Linux); falls back to `ctx.open_url`.
 pub fn open(app: &mut PhotocraftApp, ctx: &egui::Context, url: &str) -> Value {
@@ -48,17 +54,6 @@ pub fn open(app: &mut PhotocraftApp, ctx: &egui::Context, url: &str) -> Value {
     let template = "Opened {url}";
     app.ui.status = crate::i18n::fmt(tl!(template), &[("url", url)]);
     json!({"url": url})
-}
-
-/// The prominent button of link command `id` (`help.discord`: "Join us on Discord"; the others
-/// carry their brand label, "Pixel Digital on Facebook").
-pub fn link_button(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: &str, url: &str, min_width: f32) -> egui::Response {
-    let label = if id == "help.discord" { tl!("Join us on Discord") } else { crate::i18n::t(label_for(id).trim_end_matches('…')) };
-    let r = crate::widgets::primary_button(ui, label, min_width).on_hover_text(url);
-    if r.clicked() {
-        open(app, ui.ctx(), url);
-    }
-    r
 }
 
 #[cfg(test)]
@@ -80,7 +75,7 @@ mod tests {
             ..Default::default()
         };
         let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services);
-        let ctx = egui::Context::default();
+        let ctx = app.ctx().clone();
         // Every Help-menu link id reaches the service with its URL.
         for (id, url) in commands() {
             crate::menus::invoke(&mut app, &ctx, id, json!({})).unwrap();
@@ -93,13 +88,19 @@ mod tests {
     }
 
     #[test]
-    fn help_menu_lists_links_then_separator_then_system_info_and_about() {
+    fn help_menu_lists_links_then_updates_system_info_and_about() {
         let app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
-        let help: Vec<String> = crate::menus::menu_items(&app).into_iter().filter(|i| i.path == ["Help"]).map(|i| i.id).collect();
+        let help: Vec<String> = crate::menus::menu_rows(&app).into_iter().filter(|i| i.path == ["Help"]).map(|i| i.command.id.to_string()).collect();
         // the brand's links lead the menu; a link it lacks is not there at all
-        let mut want: Vec<&str> = commands().iter().map(|c| c.0).collect();
-        want.extend(["help.checkForUpdates", "---", "help.systemInfo", "help.about"]);
-        assert_eq!(help, want);
+        let links: Vec<&str> = commands().iter().map(|c| c.0).collect();
+        assert!(!links.is_empty(), "every brand has a community link");
+        assert_eq!(&help[..links.len()], links.as_slice(), "{help:?}");
+        for id in ["help.checkForUpdates", "help.systemInfo", "help.about"] {
+            assert!(help.iter().any(|h| h == id), "{id} in {help:?}");
+        }
+        for id in ["help.discord", "help.website", "help.facebook", "help.artcraftWebsite", "help.github", "help.reportIssue"] {
+            assert_eq!(help.iter().any(|h| h == id), links.contains(&id), "{id} in {help:?}");
+        }
         for (id, _) in commands() {
             assert!(crate::menus::is_live(id) && crate::menus::is_enabled(&app, id), "{id}");
         }
@@ -108,7 +109,7 @@ mod tests {
     #[test]
     fn link_commands_open_their_urls() {
         let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
-        let ctx = egui::Context::default();
+        let ctx = app.ctx().clone();
         let (id, url) = commands()[0];
         let r = crate::menus::invoke(&mut app, &ctx, id, serde_json::json!({})).unwrap();
         assert_eq!(r["url"], url);

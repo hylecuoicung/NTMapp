@@ -1,9 +1,34 @@
 # Camera Raw Local Adjustments (Linear and Radial Gradient masks)
 
-Camera Raw's **Local Adjustments** section confines a set of develop sliders to part of the
-picture. It is original work: the behaviour follows Adobe's public description of the Masking
-panel, and the maths is plain geometry plus the develop pipeline this editor already has. It does
-not claim numerical identity with Adobe's develop pipeline.
+Camera Raw's **Local Adjustments** confine a set of develop sliders to part of the picture. They
+are this fork's own work: the behaviour follows Adobe's public description of the Masking panel,
+and the maths is plain geometry plus the develop pipeline this editor already has. It does not
+claim numerical identity with Adobe's develop pipeline.
+
+## State since PhotoCraft 0.24 (read this first)
+
+Since 0.24 the RAW Develop dialog, its settings type and the develop itself come from craft-libs
+(`craft::imaging::ui::raw_develop::RawDevelopWorkspace`, `RawDevelopSettings`, `craft_develop`).
+They know no masks and offer no place to add a panel, so:
+
+* **There is no panel for masks any more.** The Local Adjustments section and the handles on the
+  preview that 0.23.x had are gone; their code is in the repository's history
+  (`photo/crates/ui-egui/src/dialogs/camera_raw_ui/masks.rs` before the merge of 0.24.6).
+  Bringing them back means changing craft-libs (upstream) or carrying a patched copy of its RAW
+  Develop workspace.
+* **Masks are still developed.** They are kept as a list of their own beside the settings, under
+  `masks` in `filter.cameraRaw`'s parameters, and developed after the settings
+  (`crates/algo/src/camera_raw/masks.rs`, `crates/engine-core/src/cmd/lens_cmds/raw_masks.rs`).
+  A document saved by 0.23.x with a Smart Filter that has masks opens and renders as before.
+* **The dialog keeps them.** Opening such a Smart Filter in RAW Develop says in the status line
+  how many local adjustments the filter has and that they cannot be shown or edited; the preview
+  in the dialog is without them. OK writes the dialog's settings into the filter and leaves its
+  masks as they were. To remove them, delete the Smart Filter or set `masks` to `[]` with
+  `layer.smartFilter.setParams`.
+* **Scripts can still make and change them** with `filter.cameraRaw` and
+  `layer.smartFilter.setParams` (below).
+
+The sections "Using it" and the dialog's `ui.set` below describe 0.23.x and no longer apply.
 
 ## What a mask is
 
@@ -34,9 +59,9 @@ the mask's coverage times its Amount. So:
   with only such masks is an identity.
 
 Each active mask costs one more develop pass, so at most **16** masks are kept. The develop with
-masks runs on the CPU; the GPU preview handles only settings without masks.
+masks runs on the CPU.
 
-## Using it
+## Using it (0.23.x only)
 
 Open **Local Adjustments** in the Camera Raw settings panel and choose **Linear Gradient** or
 **Radial Gradient**. The new mask is selected and drawn over the preview:
@@ -64,17 +89,18 @@ Open the raw, then use Filter ▸ Camera Raw Filter.
 is a default mask without effect. A new setting must be valid: at most 16 masks, finite numbers,
 `exposure` in −5…5, the other sliders and `feather` and `amount` in their ranges, `radius` from
 0.001 to 2. A smart filter's stored settings are read leniently (the list is cut at 16 and every
-number is bounded) so they still render. The Camera Raw dialog's `ui.set` accepts `masks` the same
-way, and `ui.inspect.cameraRaw.maskSelected` is the mask being edited.
+number is bounded) so they still render. In 0.23.x the Camera Raw dialog's `ui.set` accepted
+`masks` and `ui.inspect.cameraRaw.maskSelected` named the mask being edited; since 0.24 the dialog
+takes neither.
 
 ## PSD
 
 Masks have no verified Camera Raw Filter mapping. A PSD save that would write a filter with active
 masks reports the usual warning and leaves that filter out, and neutral masks are the default, so
-they are written as nothing. They survive `.pcraft`, undo, and reopening the dialog.
+they are written as nothing. They survive `.pcraft`, undo, and an edit of the filter in the dialog.
 
 ## Not yet
 
-Brush, Color Range, Luminance Range, Depth Range, Select Subject, Select Sky and Select
-Background masks; mask subtraction and intersection; a mask's own noise, sharpening, curve and
-color grading; and a GPU path for masks.
+A panel for masks in the 0.24 dialog (see the first section); Brush, Color Range, Luminance
+Range, Depth Range, Select Subject, Select Sky and Select Background masks; mask subtraction and
+intersection; a mask's own noise, sharpening, curve and color grading; and a GPU path for masks.

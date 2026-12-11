@@ -54,8 +54,40 @@ fn malformed_masks_are_refused_and_stored_ones_are_capped() {
     }
     // a stored (lenient) list longer than the cap is cut, not rejected
     let many = json!({"masks": vec![json!({"shape": "radial", "exposure": 0.1}); 40]});
-    let cr = photocraft_engine::lens_cmds::raw_params("filter.cameraRaw", &many).unwrap();
-    assert_eq!(cr.masks.len(), photocraft_algo::camera_raw::masks::MAX_MASKS);
+    let stored = photocraft_engine::lens_cmds::raw_masks::stored("filter.cameraRaw", &many).unwrap();
+    assert_eq!(stored.len(), photocraft_algo::camera_raw::masks::MAX_MASKS);
+}
+
+/// The composite's red at a point of a document whose only content is the active smart object.
+fn composite_red(s: &Session, x: i32, y: i32) -> f32 {
+    let doc = &s.active().unwrap().doc;
+    photocraft_compose::render(doc, photocraft_geom::Rect::new(x, y, x + 1, y + 1)).px[0][0]
+}
+
+fn stored_filter(s: &Session) -> serde_json::Value {
+    let st = s.active().unwrap();
+    match &st.doc.layer(st.active_layer.unwrap()).unwrap().content {
+        photocraft_doc::LayerContent::Smart(sm) => sm.smart_filters[0].params.clone(),
+        _ => panic!("not a smart object"),
+    }
+}
+
+/// A Smart Filter is where masks are stored (a document saved by an earlier version of this app has them there). It
+/// must render them, and an edit of the filter's other settings (what the RAW Develop dialog sends on OK: its own
+/// settings, merged) must keep them.
+#[test]
+fn a_smart_filter_renders_its_masks_and_keeps_them_when_its_settings_are_edited() {
+    let mut s = session_with_grey_layer(8);
+    s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    let plain = composite_red(&s, 20, 2);
+    s.execute("filter.cameraRaw", top_brightened()).unwrap();
+    assert!(composite_red(&s, 20, 2) > plain + 0.05, "the top is brighter");
+    assert_eq!(composite_red(&s, 20, 38), plain, "the bottom is untouched");
+
+    s.execute("layer.smartFilter.setParams", json!({"index": 0, "params": {"saturation": 0.0, "vibrance": 0.0}})).unwrap();
+    assert_eq!(stored_filter(&s)["masks"], top_brightened()["masks"], "the masks are still stored");
+    assert!(composite_red(&s, 20, 2) > plain + 0.05, "and still developed");
+    assert_eq!(composite_red(&s, 20, 38), plain);
 }
 
 #[test]

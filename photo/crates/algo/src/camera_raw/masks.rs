@@ -22,10 +22,14 @@
 //! within a picture's width of the picture, finite numbers only (anything else counts as the
 //! default or as neutral), so stored or scripted settings cannot cost unbounded work or produce
 //! NaN pixels.
+//!
+//! NTMapp: this module is this fork's. Since PhotoCraft 0.24 the settings type ([`CameraRaw`]) and
+//! the develop live in craft-libs, which know no masks, so the masks are a list of their own beside
+//! the settings (`filter.cameraRaw`'s `masks`), developed by [`apply`] after the global develop.
 
 use serde::{Deserialize, Serialize};
 
-use super::CameraRaw;
+use super::{CameraRaw, DevelopInputs};
 use crate::photo_util::par_rows;
 
 /// Most masks one Camera Raw setting develops. Each costs one more develop pass over the picture.
@@ -95,29 +99,26 @@ impl LocalAdjust {
         ]
     }
 
-    /// The Camera Raw settings that develop only these sliders on a picture `base` describes:
-    /// the document's encoding and the proxy's pixel scale carry over, everything else is default,
-    /// and the sliders are bounded to their panels' ranges.
-    pub fn to_camera_raw(&self, base: &CameraRaw) -> CameraRaw {
+    /// The Camera Raw settings that develop only these sliders: everything else is default, and
+    /// the sliders are bounded to their panels' ranges. The picture's encoding and the proxy's
+    /// pixel scale are the develop's inputs, the same as the global develop's.
+    pub fn to_camera_raw(&self) -> CameraRaw {
         let s = |v: f32| bounded(v, -100.0, 100.0, 0.0);
-        CameraRaw {
-            temperature: s(self.temperature),
-            tint: s(self.tint),
-            exposure: bounded(self.exposure, -5.0, 5.0, 0.0),
-            contrast: s(self.contrast),
-            highlights: s(self.highlights),
-            shadows: s(self.shadows),
-            whites: s(self.whites),
-            blacks: s(self.blacks),
-            texture: s(self.texture),
-            clarity: s(self.clarity),
-            dehaze: s(self.dehaze),
-            vibrance: s(self.vibrance),
-            saturation: s(self.saturation),
-            pixel_scale: base.pixel_scale,
-            encoding_gamma: base.encoding_gamma,
-            ..CameraRaw::default()
-        }
+        let mut c = CameraRaw::default();
+        c.temperature = s(self.temperature);
+        c.tint = s(self.tint);
+        c.exposure = bounded(self.exposure, -5.0, 5.0, 0.0);
+        c.contrast = s(self.contrast);
+        c.highlights = s(self.highlights);
+        c.shadows = s(self.shadows);
+        c.whites = s(self.whites);
+        c.blacks = s(self.blacks);
+        c.texture = s(self.texture);
+        c.clarity = s(self.clarity);
+        c.dehaze = s(self.dehaze);
+        c.vibrance = s(self.vibrance);
+        c.saturation = s(self.saturation);
+        c
     }
 }
 
@@ -299,22 +300,39 @@ impl Field {
     }
 }
 
-/// Develops the masks of `p` over `px` (`w` × `h`, straight RGBA, already globally developed).
-/// Alpha is never touched. `float` is the document's depth, as for the global develop.
-pub(super) fn apply(px: &mut [[f32; 4]], w: usize, h: usize, p: &CameraRaw, float: bool) {
+/// Whether any of `masks` would change a picture ([`apply`] looks at the first [`MAX_MASKS`]).
+pub fn active(masks: &[LocalMask]) -> bool {
+    masks.iter().take(MAX_MASKS).any(|m| !m.is_neutral())
+}
+
+/// Rejects a list new settings must not carry: more than [`MAX_MASKS`] masks, or a mask that is
+/// not valid ([`LocalMask::validate`]).
+pub fn validate(masks: &[LocalMask]) -> Result<(), String> {
+    if masks.len() > MAX_MASKS {
+        return Err(format!("masks: at most {MAX_MASKS} masks"));
+    }
+    for (i, m) in masks.iter().enumerate() {
+        m.validate().map_err(|e| format!("masks[{i}]: {e}"))?;
+    }
+    Ok(())
+}
+
+/// Develops `masks` over `px` (`w` × `h`, straight RGBA, already globally developed with the same
+/// `inputs`). Alpha is never touched. `float` is the document's depth, as for the global develop.
+pub fn apply(px: &mut [[f32; 4]], w: usize, h: usize, masks: &[LocalMask], inputs: &DevelopInputs, float: bool) {
     if w == 0 || px.len() != w.saturating_mul(h) {
         return;
     }
-    for m in p.masks.iter().take(MAX_MASKS) {
+    for m in masks.iter().take(MAX_MASKS) {
         if m.is_neutral() {
             continue;
         }
-        let local = m.adjust.to_camera_raw(p);
+        let local = m.adjust.to_camera_raw();
         if local.is_identity() {
             continue;
         }
         let mut developed = px.to_vec();
-        super::develop(&mut developed, w, h, &local, float);
+        super::develop(&mut developed, w, h, &local, inputs, float);
         let field = m.field(w, h);
         let amount = bounded(m.amount, 0.0, 100.0, 0.0) / 100.0;
         par_rows(px, w, 1, |y, row| {
@@ -335,7 +353,19 @@ pub(super) fn apply(px: &mut [[f32; 4]], w: usize, h: usize, p: &CameraRaw, floa
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::camera_raw::develop;
+
+    /// The whole develop: the global settings `p`, then `masks` over the result.
+    fn develop(px: &mut [[f32; 4]], w: usize, h: usize, p: &CameraRaw, masks: &[LocalMask]) {
+        let inputs = DevelopInputs::default();
+        crate::camera_raw::develop(px, w, h, p, &inputs, false);
+        apply(px, w, h, masks, &inputs, false);
+    }
+
+    fn exposed(stops: f32) -> CameraRaw {
+        let mut p = CameraRaw::default();
+        p.exposure = stops;
+        p
+    }
 
     fn grey(w: usize, h: usize, v: f32) -> Vec<[f32; 4]> {
         vec![[v, v, v, 1.0]; w * h]
@@ -428,7 +458,7 @@ mod tests {
         // a 1 × 1 picture and an empty one must not divide by zero
         assert!(LocalMask::new(MaskShape::Radial).field(1, 1).at(0, 0).is_finite());
         let mut none: Vec<[f32; 4]> = Vec::new();
-        apply(&mut none, 0, 0, &CameraRaw { masks: vec![exposure_mask(MaskShape::Linear, 1.0)], ..Default::default() }, false);
+        apply(&mut none, 0, 0, &[exposure_mask(MaskShape::Linear, 1.0)], &DevelopInputs::default(), false);
     }
 
     #[test]
@@ -441,14 +471,13 @@ mod tests {
         ];
         for m in neutral {
             assert!(m.is_neutral());
-            let p = CameraRaw { masks: vec![m], ..Default::default() };
-            assert!(p.is_identity());
+            assert!(!active(std::slice::from_ref(&m)));
             let mut px = grey(8, 8, 0.4);
             let before = px.clone();
-            develop(&mut px, 8, 8, &p, false);
+            develop(&mut px, 8, 8, &CameraRaw::default(), &[m]);
             assert_eq!(px, before);
         }
-        assert!(!CameraRaw { masks: vec![exposure_mask(MaskShape::Linear, 0.5)], ..Default::default() }.is_identity());
+        assert!(active(&[LocalMask::new(MaskShape::Linear), exposure_mask(MaskShape::Linear, 0.5)]));
     }
 
     #[test]
@@ -456,9 +485,8 @@ mod tests {
         let (w, h) = (64, 64);
         // brighten the top of the picture only
         let m = LocalMask { start: [0.5, 0.2], end: [0.5, 0.6], ..exposure_mask(MaskShape::Linear, 1.0) };
-        let p = CameraRaw { masks: vec![m], ..Default::default() };
         let mut px = grey(w, h, 0.3);
-        develop(&mut px, w, h, &p, false);
+        develop(&mut px, w, h, &CameraRaw::default(), &[m]);
         assert!(px[5 * w + 32][0] > 0.4, "top is brighter: {}", px[5 * w + 32][0]);
         assert_eq!(px[60 * w + 32], [0.3, 0.3, 0.3, 1.0], "bottom is untouched");
         assert!(px.iter().all(|q| q[3] == 1.0), "alpha untouched");
@@ -473,7 +501,7 @@ mod tests {
         let half = LocalMask { amount: 50.0, ..full.clone() };
         let run = |masks: Vec<LocalMask>| {
             let mut px = grey(w, h, 0.25);
-            develop(&mut px, w, h, &CameraRaw { masks, ..Default::default() }, false);
+            develop(&mut px, w, h, &CameraRaw::default(), &masks);
             px[16 * w + 16][0]
         };
         let (none, one, half_one, two) = (0.25, run(vec![full.clone()]), run(vec![half]), run(vec![full.clone(), full]));
@@ -486,11 +514,10 @@ mod tests {
     fn masks_follow_the_global_sliders_and_leave_colour_alone_outside() {
         let (w, h) = (16, 16);
         let m = LocalMask { invert: true, center: [0.5, 0.5], radius: [0.2, 0.2], feather: 0.0, ..exposure_mask(MaskShape::Radial, -1.0) };
-        let p = CameraRaw { exposure: 0.5, masks: vec![m], ..Default::default() };
         let mut with = vec![[0.5, 0.4, 0.2, 0.7]; w * h];
         let mut without = with.clone();
-        develop(&mut with, w, h, &p, false);
-        develop(&mut without, w, h, &CameraRaw { exposure: 0.5, ..Default::default() }, false);
+        develop(&mut with, w, h, &exposed(0.5), &[m]);
+        develop(&mut without, w, h, &exposed(0.5), &[]);
         assert_eq!(with[8 * w + 8], without[8 * w + 8], "the middle is outside the inverted mask");
         assert!(with[0][0] < without[0][0], "the corner is darkened by the local −1 stop");
         assert!(with.iter().all(|q| q[3] == 0.7));
@@ -498,20 +525,19 @@ mod tests {
 
     #[test]
     fn at_most_max_masks_are_developed_and_settings_survive_json() {
-        let many = CameraRaw { masks: vec![exposure_mask(MaskShape::Radial, 0.1); MAX_MASKS + 10], ..Default::default() };
-        let capped = CameraRaw { masks: vec![exposure_mask(MaskShape::Radial, 0.1); MAX_MASKS], ..Default::default() };
+        let many = vec![exposure_mask(MaskShape::Radial, 0.1); MAX_MASKS + 10];
         let (mut a, mut b) = (grey(8, 8, 0.2), grey(8, 8, 0.2));
-        develop(&mut a, 8, 8, &many, false);
-        develop(&mut b, 8, 8, &capped, false);
+        develop(&mut a, 8, 8, &CameraRaw::default(), &many);
+        develop(&mut b, 8, 8, &CameraRaw::default(), &many[..MAX_MASKS]);
         assert_eq!(a, b);
+        assert!(validate(&many).is_err() && validate(&many[..MAX_MASKS]).is_ok());
 
-        let p = CameraRaw { masks: vec![LocalMask { shape: MaskShape::Radial, angle: 33.0, ..exposure_mask(MaskShape::Radial, 0.5) }], ..Default::default() };
-        let json = serde_json::to_value(&p).unwrap();
-        assert_eq!(json["masks"][0]["shape"], "radial");
-        assert_eq!(json["masks"][0]["exposure"], 0.5, "the sliders sit beside the shape");
-        assert_eq!(serde_json::from_value::<CameraRaw>(json).unwrap(), p);
-        // an old setting without masks, and a mask with only a shape, both read
-        assert!(serde_json::from_value::<CameraRaw>(serde_json::json!({"exposure": 1.0})).unwrap().masks.is_empty());
+        let masks = vec![LocalMask { shape: MaskShape::Radial, angle: 33.0, ..exposure_mask(MaskShape::Radial, 0.5) }];
+        let json = serde_json::to_value(&masks).unwrap();
+        assert_eq!(json[0]["shape"], "radial");
+        assert_eq!(json[0]["exposure"], 0.5, "the sliders sit beside the shape");
+        assert_eq!(serde_json::from_value::<Vec<LocalMask>>(json).unwrap(), masks);
+        // a mask with only a shape reads
         let m: LocalMask = serde_json::from_value(serde_json::json!({"shape": "radial"})).unwrap();
         assert_eq!((m.enabled, m.amount, m.radius), (true, 100.0, [0.3, 0.3]));
     }
@@ -519,8 +545,7 @@ mod tests {
     #[test]
     fn local_sliders_are_bounded() {
         let wild = LocalAdjust { exposure: 1e9, contrast: f32::NAN, saturation: -1e9, ..Default::default() };
-        let c = wild.to_camera_raw(&CameraRaw { pixel_scale: 0.5, encoding_gamma: 1.8, ..Default::default() });
-        assert_eq!((c.exposure, c.contrast, c.saturation, c.pixel_scale, c.encoding_gamma), (5.0, 0.0, -100.0, 0.5, 1.8));
-        assert!(c.masks.is_empty());
+        let c = wild.to_camera_raw();
+        assert_eq!((c.exposure, c.contrast, c.saturation), (5.0, 0.0, -100.0));
     }
 }
