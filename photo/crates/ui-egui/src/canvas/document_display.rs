@@ -674,7 +674,7 @@ fn canvas_controls(
     if primary && app.session.active_index() == Some(host.idx) {
         crate::blur_pins::overlay(app, ui, rect);
         // NTMapp: the Local Adjustments window's mask handles.
-        crate::local_adjust::overlay::overlay(app, ui, &space.view);
+        crate::local_adjust::overlay::overlay(app, ui, rect);
     }
     let doc = app.session.documents()[host.idx].doc.id;
     if let Some(shown) = crate::vector_ui::overlay::show_paths(app, ui, rect, doc) {

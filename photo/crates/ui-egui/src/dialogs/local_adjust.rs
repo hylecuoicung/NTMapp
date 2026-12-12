@@ -405,6 +405,27 @@ fn raw_filter(app: &PhotocraftApp, layer: LayerId) -> Option<usize> {
     picked.filter(|i| sm.smart_filters.get(*i).is_some_and(|f| f.command == RAW)).or_else(|| sm.smart_filters.iter().rposition(|f| f.command == RAW))
 }
 
+/// The prefix of the Layers panel row menu's Local Adjustments… entry; the filter's index follows.
+const ROW_MENU: &str = "localAdjustments:";
+
+/// The index of the Camera Raw Smart Filter shown `row`-th among `layer`'s filter rows, or `None` for another filter.
+pub(crate) fn raw_filter_row(doc: &photocraft_doc::Document, layer: &LayerId, row: usize) -> Option<usize> {
+    let index = crate::panels::layers_tree::filter_index(doc, layer, row)?;
+    let LayerContent::Smart(sm) = &doc.layer(*layer)?.content else { return None };
+    sm.smart_filters.get(index).is_some_and(|f| f.command == RAW).then_some(index)
+}
+
+/// The row menu's entry for Camera Raw Smart Filter `index`.
+pub(crate) fn row_menu_entry(app: &PhotocraftApp, index: usize) -> craft::ui::contract::Entry<String> {
+    let open = app.framework.dialogs.open_dialogs().iter().any(|d| d.key.as_deref() == Some(KEY));
+    craft::ui::contract::Entry::new(format!("{ROW_MENU}{index}"), tl!("Local Adjustments…").to_string()).enabled(!open)
+}
+
+/// The filter index a row menu pick names, when it is the Local Adjustments… entry.
+pub(crate) fn row_menu_index(command: &str) -> Option<usize> {
+    command.strip_prefix(ROW_MENU)?.parse().ok()
+}
+
 /// What the menu item would edit now, or why it cannot.
 pub(crate) fn find_target(app: &PhotocraftApp, layer: Option<LayerId>, index: Option<usize>) -> Result<Target, String> {
     let st = app.session.active().ok_or("no document open")?;

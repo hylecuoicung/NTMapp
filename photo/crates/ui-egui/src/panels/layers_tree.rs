@@ -711,6 +711,8 @@ enum MenuKind {
     VectorMask(LayerId),
     /// A group's disclosure arrow: open or close this group or the others (#17358).
     Arrow(LayerId),
+    /// NTMapp: a Camera Raw Smart Filter's row, with its index: Local Adjustments….
+    RawFilter(usize),
     /// No menu.
     None,
 }
@@ -719,6 +721,11 @@ fn menu_kind(tree: &PhotoLayers, target: &MenuTarget<LayerId>) -> MenuKind {
     match &target.row {
         None => MenuKind::Empty,
         Some(LayerRowKey::Effects(id, _)) => MenuKind::Effects(*id),
+        // NTMapp: a Camera Raw Smart Filter's row opens Local Adjustments… on that filter.
+        Some(LayerRowKey::Filters(id, Some(row))) => match crate::local_adjust::raw_filter_row(tree.doc(), id, *row) {
+            Some(index) => MenuKind::RawFilter(index),
+            None => MenuKind::None,
+        },
         Some(LayerRowKey::Layer(id)) => {
             let Some(l) = tree.layer(id) else { return MenuKind::None };
             // The `fx` badge opens the menu of the layer's Effects row (#18488).
@@ -1074,6 +1081,7 @@ pub(crate) fn row_menu_rows(app: &PhotocraftApp, tree: &PhotoLayers, target: &Me
             return rows;
         }
         MenuKind::Arrow(id) => arrow_entries(tree.doc(), id).map(Vec::from).unwrap_or_default(),
+        MenuKind::RawFilter(index) => vec![crate::local_adjust::row_menu_entry(app, index)],
         MenuKind::None => Vec::new(),
     };
     entries.into_iter().map(MenuRow::from).collect()

@@ -699,6 +699,13 @@ fn menu_pick(app: &mut PhotocraftApp, ctx: &egui::Context, target: &MenuTarget<L
         return;
     }
     let Some(id) = layer else { return };
+    // NTMapp: a Camera Raw Smart Filter row's Local Adjustments… opens on that filter.
+    if let Some(index) = crate::local_adjust::row_menu_index(command) {
+        if let Err(e) = crate::local_adjust::open(app, Some(id), Some(index)) {
+            crate::notices::error(app, e);
+        }
+        return;
+    }
     // The effects menu's Blending Options… and effect entries open Layer Style on the clicked layer, selecting it first
     // when another layer is active, as a double-click on its effect row does.
     if matches!(target.row, Some(LayerRowKey::Effects(..))) || target.on_effects_badge {

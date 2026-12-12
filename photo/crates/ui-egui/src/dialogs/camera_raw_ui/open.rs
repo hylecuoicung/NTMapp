@@ -623,16 +623,16 @@ pub fn open_smart_filter(app: &mut PhotocraftApp, ctx: &egui::Context, layer: La
     Ok(())
 }
 
-/// NTMapp: says that the filter being edited has local adjustments (gradient masks from an earlier version of this
-/// app). The workspace neither shows nor edits them; OK merges its settings into the stored ones, so they stay and
-/// are developed as before.
+/// NTMapp: says that the filter being edited has local adjustments (gradient masks). The workspace neither shows nor
+/// edits them; OK merges its settings into the stored ones, so they stay and are developed as before. Filter ▸ Local
+/// Adjustments… (`local_adjust`) edits them.
 fn note_kept_masks(app: &mut PhotocraftApp, masks: usize) {
     if masks == 0 {
         return;
     }
     let note = crate::i18n::fmt(
         tl!(
-            "Local adjustments (gradient masks) on this filter: {count}. They stay applied, but this version cannot show or edit them, and the preview here is without them."
+            "Local adjustments (gradient masks) on this filter: {count}. They stay applied; the preview here is without them. To see and edit them, close this dialog and choose Filter ▸ Local Adjustments…."
         ),
         &[("count", &masks.to_string())],
     );

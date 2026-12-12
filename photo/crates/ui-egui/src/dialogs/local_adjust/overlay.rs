@@ -1,4 +1,5 @@
-//! The picked mask's guides and handles over the canvas while the Local Adjustments window is the top dialog.
+//! The picked mask's guides and handles over the canvas while the Local Adjustments window is the top dialog: a
+//! canvas control ([`MaskHandles`]) shown among the canvas body's controls, as the Blur Gallery's pins are.
 //!
 //! The handles are those of the 0.23 panel: a filled handle at a Linear Gradient's start and an open one at its end,
 //! with the full-effect and no-effect lines across the picture; a Radial Gradient's centre, and open handles on its
@@ -6,24 +7,37 @@
 //! area the engine develops (the canvas and the layer's content together), mapped through the canvas's view, so they
 //! follow a zoom, a pan and a turned view.
 //!
-//! Keyboard: Tab reaches each handle; the arrow keys move the focused one by a screen point, ten with Shift.
-//! Every value also has its own row in the window.
+//! Keyboard: Tab reaches each handle; the arrow keys move the focused one a document pixel, ten with Shift. Every
+//! value also has its own row in the window.
 
-use craft::behavior::CanvasView;
 use craft::behavior::kurbo::Point;
-use egui::{Color32, Key, Modifiers, Pos2, Rect, Sense, Shape, Stroke, Vec2, vec2};
+use craft::behavior::{CanvasView, CursorIcon, HitLevel, HitPriority, HitShape, Metrics, PartKey, PartRef, PointerButton, PressPhase, Sense};
+use craft::ui::canvas::canvas_space;
+use craft::ui::contract::{
+    Access, Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, Focus as _, MeasureCx, Name, PaintUi, PartsCx, Pointer as _, Props as _,
+    Remember as _, Role, Show as _,
+};
+use craft::ui::dialog::StackDialog as _;
+use craft::ui::patterns::form_dialogs::HostedParamDialog;
+use craft::ui::primitives::{PaintShape, StrokeWidth};
+use craft::ui::runtime::env::Label;
+use craft::ui::runtime::focus::KeyUse;
+use craft::ui::style::{ComponentStyle, StyleColor, StyleCx};
+use egui::{Pos2, Rect, Vec2, vec2};
 use photocraft_algo::camera_raw::masks::{LocalMask, MaskShape};
 use photocraft_doc::{Document, LayerId};
 use photocraft_geom::Rect as DRect;
 
 use super::{KEY, masks_now, picked, top_window, write_geometry};
 use crate::PhotocraftApp;
-use crate::theme::Tokens;
-use craft::ui::dialog::StackDialog as _;
-use craft::ui::patterns::form_dialogs::HostedParamDialog;
 
-/// How far (points) from a handle's centre a press grabs it.
-pub(crate) const HANDLE_RADIUS: f32 = 7.0;
+/// A handle's radius in screen points; a press a little outside it still grabs it.
+pub(crate) const HANDLE_RADIUS: f32 = 6.0;
+/// What an arrow key moves the focused handle by, in document pixels; Shift moves it ten times as far.
+const NUDGE: f64 = 1.0;
+const NUDGE_FAR: f64 = 10.0;
+/// Segments of a radial mask's outline.
+const RING_SEGMENTS: u32 = 96;
 
 /// The area mask positions are fractions of, in document pixels: the canvas and `layer`'s content together, as the
 /// engine develops it (`lens_cmds::raw_masks::surface`).
@@ -32,60 +46,37 @@ pub(crate) fn area(doc: &Document, layer: LayerId) -> DRect {
     doc.layer(layer).and_then(|l| l.surface()).map_or(canvas, |s| canvas.union(&s.content_bounds()))
 }
 
-/// Maps picture fractions to the screen and back through the canvas's view.
-#[derive(Clone, Copy)]
-pub(crate) struct Mapping {
-    pub view: CanvasView,
-    pub area: DRect,
+fn size(area: DRect) -> [f64; 2] {
+    [f64::from(area.width()).max(1.0), f64::from(area.height()).max(1.0)]
 }
 
-impl Mapping {
-    fn size(&self) -> [f64; 2] {
-        [f64::from(self.area.width()).max(1.0), f64::from(self.area.height()).max(1.0)]
-    }
+/// The document point of picture fraction `f`.
+pub(crate) fn doc_point(area: DRect, f: [f32; 2]) -> Point {
+    let s = size(area);
+    Point::new(f64::from(area.x0) + f64::from(f[0]) * s[0], f64::from(area.y0) + f64::from(f[1]) * s[1])
+}
 
-    /// The document point of fraction `f`.
-    fn doc(&self, f: [f32; 2]) -> [f64; 2] {
-        let s = self.size();
-        [f64::from(self.area.x0) + f64::from(f[0]) * s[0], f64::from(self.area.y0) + f64::from(f[1]) * s[1]]
-    }
+/// The picture fraction of document point `p`, kept within a picture's size of it, as the masks store.
+fn fraction(area: DRect, p: Point) -> [f32; 2] {
+    let s = size(area);
+    let f = |v: f64, lo: i32, size: f64| {
+        let v = ((v - f64::from(lo)) / size) as f32;
+        if v.is_finite() { v.clamp(-1.0, 2.0) } else { 0.5 }
+    };
+    [f(p.x, area.x0, s[0]), f(p.y, area.y0, s[1])]
+}
 
-    pub(crate) fn to_screen(&self, f: [f32; 2]) -> Pos2 {
-        let d = self.doc(f);
-        self.view.to_screen(Point::new(d[0], d[1]))
-    }
+fn turn(m: &LocalMask) -> (f64, f64) {
+    f64::from(m.angle.clamp(-360.0, 360.0)).to_radians().sin_cos()
+}
 
-    /// The document point under screen point `p`.
-    fn doc_of(&self, p: Pos2) -> [f64; 2] {
-        let d = self.view.to_doc(p);
-        [d.x, d.y]
-    }
-
-    /// The fraction under screen point `p`, kept where a mask may sit (a picture's size outside it).
-    pub(crate) fn to_fraction(&self, p: Pos2) -> [f32; 2] {
-        let d = self.doc_of(p);
-        let s = self.size();
-        let f = |v: f64, lo: i32, size: f64| {
-            let v = ((v - f64::from(lo)) / size) as f32;
-            if v.is_finite() { v.clamp(-1.0, 2.0) } else { 0.5 }
-        };
-        [f(d[0], self.area.x0, s[0]), f(d[1], self.area.y0, s[1])]
-    }
-
-    /// The document point of a radial mask's ellipse at `(u, v)` in its own axes (1 on the edge).
-    fn ellipse_doc(&self, m: &LocalMask, u: f32, v: f32) -> [f64; 2] {
-        let c = self.doc(m.center);
-        let s = self.size();
-        let (sin, cos) = f64::from(m.angle.clamp(-360.0, 360.0)).to_radians().sin_cos();
-        let (ax, ay) = (f64::from(m.radius[0].clamp(0.001, 2.0)) * s[0], f64::from(m.radius[1].clamp(0.001, 2.0)) * s[1]);
-        let (x, y) = (f64::from(u) * ax, f64::from(v) * ay);
-        [c[0] + x * cos - y * sin, c[1] + x * sin + y * cos]
-    }
-
-    fn ellipse(&self, m: &LocalMask, u: f32, v: f32) -> Pos2 {
-        let d = self.ellipse_doc(m, u, v);
-        self.view.to_screen(Point::new(d[0], d[1]))
-    }
+/// The document point of a radial mask's ellipse at `(u, v)` in its own axes (1 on the edge).
+fn ellipse(area: DRect, m: &LocalMask, u: f64, v: f64) -> Point {
+    let c = doc_point(area, m.center);
+    let s = size(area);
+    let (sin, cos) = turn(m);
+    let (x, y) = (u * f64::from(m.radius[0].clamp(0.001, 2.0)) * s[0], v * f64::from(m.radius[1].clamp(0.001, 2.0)) * s[1]);
+    Point::new(c.x + x * cos - y * sin, c.y + x * sin + y * cos)
 }
 
 /// One handle of a mask.
@@ -99,6 +90,28 @@ pub(crate) enum Part {
 }
 
 impl Part {
+    /// The handles of `shape`, in Tab order.
+    pub(crate) fn of(shape: MaskShape) -> &'static [Part] {
+        match shape {
+            MaskShape::Linear => &[Part::Start, Part::End],
+            MaskShape::Radial => &[Part::Center, Part::Width, Part::Height],
+        }
+    }
+
+    fn key(self) -> PartKey {
+        PartKey::new(match self {
+            Part::Start => "start",
+            Part::End => "end",
+            Part::Center => "center",
+            Part::Width => "width",
+            Part::Height => "height",
+        })
+    }
+
+    fn of_part(part: PartRef, shape: MaskShape) -> Option<Part> {
+        Part::of(shape).iter().copied().find(|p| part.key == p.key())
+    }
+
     fn name(self) -> &'static str {
         match self {
             Part::Start => tl!("Start"),
@@ -109,46 +122,37 @@ impl Part {
         }
     }
 
-    /// The handles of `shape`, in Tab order.
-    pub(crate) fn of(shape: MaskShape) -> &'static [Part] {
-        match shape {
-            MaskShape::Linear => &[Part::Start, Part::End],
-            MaskShape::Radial => &[Part::Center, Part::Width, Part::Height],
-        }
+    /// Whether the handle is drawn filled (where the effect is full) rather than open.
+    fn filled(self) -> bool {
+        matches!(self, Part::Start | Part::Center)
     }
 }
 
-/// The egui id of handle `part` of mask `index`.
-pub(crate) fn handle_id(index: usize, part: Part) -> egui::Id {
-    egui::Id::unique(("local-adjustments-handle", index, part as u8))
-}
-
-/// Where handle `part` of `m` is on the screen.
-pub(crate) fn handle_at(map: &Mapping, m: &LocalMask, part: Part) -> Pos2 {
+/// Where handle `part` of `m` is, in document pixels.
+pub(crate) fn handle_doc(area: DRect, m: &LocalMask, part: Part) -> Point {
     match part {
-        Part::Start => map.to_screen(m.start),
-        Part::End => map.to_screen(m.end),
-        Part::Center => map.to_screen(m.center),
-        Part::Width => map.ellipse(m, 1.0, 0.0),
-        Part::Height => map.ellipse(m, 0.0, 1.0),
+        Part::Start => doc_point(area, m.start),
+        Part::End => doc_point(area, m.end),
+        Part::Center => doc_point(area, m.center),
+        Part::Width => ellipse(area, m, 1.0, 0.0),
+        Part::Height => ellipse(area, m, 0.0, 1.0),
     }
 }
 
-/// `m` with handle `part` moved to screen point `to`.
-pub(crate) fn moved(map: &Mapping, m: &LocalMask, part: Part, to: Pos2) -> LocalMask {
+/// `m` with handle `part` moved to document point `to`.
+pub(crate) fn moved(area: DRect, m: &LocalMask, part: Part, to: Point) -> LocalMask {
     let mut m = m.clone();
     match part {
-        Part::Start => m.start = map.to_fraction(to),
-        Part::End => m.end = map.to_fraction(to),
-        Part::Center => m.center = map.to_fraction(to),
+        Part::Start => m.start = fraction(area, to),
+        Part::End => m.end = fraction(area, to),
+        Part::Center => m.center = fraction(area, to),
         Part::Width | Part::Height => {
-            // The size handles drag along their own axis: the distance from the centre along it, in document pixels,
-            // over the picture's width (or height).
-            let c = map.doc(m.center);
-            let p = map.doc_of(to);
-            let (sin, cos) = f64::from(m.angle.clamp(-360.0, 360.0)).to_radians().sin_cos();
-            let (dx, dy) = (p[0] - c[0], p[1] - c[1]);
-            let s = map.size();
+            // A size handle slides along its own axis: its distance from the centre along it, over the picture's
+            // width (or height).
+            let c = doc_point(area, m.center);
+            let (sin, cos) = turn(&m);
+            let (dx, dy) = (to.x - c.x, to.y - c.y);
+            let s = size(area);
             if part == Part::Width {
                 m.radius[0] = ((dx * cos + dy * sin) / s[0]).clamp(0.001, 2.0) as f32;
             } else {
@@ -159,93 +163,189 @@ pub(crate) fn moved(map: &Mapping, m: &LocalMask, part: Part, to: Pos2) -> Local
     m
 }
 
-/// A handle at `at`; returns where it was dragged or nudged to.
-fn handle(ui: &mut egui::Ui, id: egui::Id, at: Pos2, filled: bool, label: String, t: &Tokens) -> Option<Pos2> {
-    let hit = Rect::from_center_size(at, Vec2::splat(HANDLE_RADIUS * 2.0 + 4.0));
-    let response = ui.interact(hit, id, Sense::click_and_drag()).on_hover_cursor(egui::CursorIcon::Grab);
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label.clone()));
-    let painter = ui.painter();
-    painter.circle_stroke(at, HANDLE_RADIUS + 1.0, Stroke::new(2.0, t.shadow));
-    if filled {
-        painter.circle_filled(at, HANDLE_RADIUS, t.accent);
-    } else {
-        painter.circle_stroke(at, HANDLE_RADIUS, Stroke::new(2.0, t.accent));
-    }
-    if response.has_focus() {
-        painter.circle_stroke(at, HANDLE_RADIUS + 4.0, Stroke::new(2.0, t.accent_border));
-        let step = if ui.input(|i| i.modifiers.shift) { 10.0 } else { 1.0 };
-        let mut nudge = Vec2::ZERO;
-        for (key, by) in [(Key::ArrowLeft, vec2(-step, 0.0)), (Key::ArrowRight, vec2(step, 0.0)), (Key::ArrowUp, vec2(0.0, -step)), (Key::ArrowDown, vec2(0.0, step))] {
-            if ui.input_mut(|i| i.consume_key(Modifiers::NONE, key) || i.consume_key(Modifiers::SHIFT, key)) {
-                nudge += by;
-            }
-        }
-        if nudge != Vec2::ZERO {
-            return Some(at + nudge);
-        }
-    }
-    if response.dragged() { response.interact_pointer_pos() } else { None }
+/// The handles' look: the overlay ink over its halo, as the canvas's other handles.
+#[derive(Clone, Debug, PartialEq, ComponentStyle)]
+#[non_exhaustive]
+pub(crate) struct HandleStyle {
+    #[style(metrics)]
+    metrics: Metrics,
+    ink: StyleColor,
+    halo: StyleColor,
+    fill: StyleColor,
 }
 
-/// A line drawn light over dark, so it reads on any picture.
-fn guide(ui: &egui::Ui, points: Vec<Pos2>, color: Color32, closed: bool, t: &Tokens) {
-    let painter = ui.painter();
-    let (shadow, line) = (Stroke::new(3.0, t.shadow), Stroke::new(1.5, color));
-    if closed {
-        painter.add(Shape::closed_line(points.clone(), shadow));
-        painter.add(Shape::closed_line(points, line));
-    } else {
-        painter.add(Shape::line(points.clone(), shadow));
-        painter.add(Shape::line(points, line));
+/// The press the handles hold: the handle, the mask at the press and whether a drag began.
+#[derive(Clone, Default)]
+struct HeldSlot(Option<(Part, LocalMask, bool)>);
+
+/// The picked mask's guides and handles over a canvas. A press on a handle and a drag move it, one gesture; each
+/// handle is a Tab stop and the arrow keys move the focused one.
+#[derive(craft::ui::contract::Component, craft::ui::contract::Props)]
+#[component(canvas_control)]
+pub(crate) struct MaskHandles<'a> {
+    #[common]
+    common: Common,
+    mask: Bind<'a, LocalMask>,
+    area: DRect,
+    name: String,
+}
+
+impl<'a> MaskHandles<'a> {
+    pub(crate) fn new(label: impl Into<Label>, mask: Bind<'a, LocalMask>, area: DRect, name: String) -> Self {
+        MaskHandles { common: Common::new(), mask, area, name }.label(label)
+    }
+
+    fn run_pointer(&mut self, cx: &mut Cx<'_, Self>, view: &CanvasView, m: &LocalMask) {
+        let mut held = cx.memory::<HeldSlot>().0.take();
+        for &part in Part::of(m.shape) {
+            let Some(result) = cx.part_if_declared(part.key()) else { continue };
+            match result.press.phase {
+                PressPhase::Down { start, .. } if start.button == PointerButton::Primary => held = Some((part, m.clone(), false)),
+                PressPhase::DragStart { start, pos, .. } | PressPhase::Drag { start, pos, .. } if start.button == PointerButton::Primary => {
+                    let Some((grab, base, began)) = held.as_mut().filter(|h| h.0 == part) else { continue };
+                    if !*began {
+                        cx.begin();
+                        *began = true;
+                    }
+                    cx.propose(moved(self.area, base, *grab, view.to_doc(pos)));
+                }
+                PressPhase::Release { start, .. } if start.button == PointerButton::Primary => {
+                    if held.take().is_some_and(|h| h.2) {
+                        cx.commit();
+                    }
+                }
+                PressPhase::Cancel { .. } => held = None,
+                _ => {}
+            }
+        }
+        cx.memory::<HeldSlot>().0 = held;
+    }
+
+    fn run_keys(&mut self, cx: &mut Cx<'_, Self>, view: &CanvasView, m: &LocalMask) {
+        let Some(part) = cx.active_part().and_then(|p| Part::of_part(p, m.shape)) else { return };
+        let Some((direction, mods)) = cx.intents().take_nudge() else { return };
+        let by = view.unmap_vec(direction);
+        let length = by.x.hypot(by.y);
+        if length <= 0.0 {
+            return;
+        }
+        let step = if mods.shift { NUDGE_FAR } else { NUDGE };
+        let at = handle_doc(self.area, m, part);
+        cx.set(moved(self.area, m, part, Point::new(at.x + by.x / length * step, at.y + by.y / length * step)));
     }
 }
 
-/// Draws the guides of `m` and its handles; returns `m` changed by a drag or a nudge, if any.
-pub(crate) fn show_mask(ui: &mut egui::Ui, map: &Mapping, index: usize, name: &str, m: &LocalMask, t: &Tokens) -> Option<LocalMask> {
-    let color = t.accent;
-    match m.shape {
-        MaskShape::Linear => {
-            let (s, e) = (map.to_screen(m.start), map.to_screen(m.end));
-            let along = e - s;
-            if along.length() >= 1.0 {
-                // The full-effect and no-effect lines run across the whole view.
-                let reach = map.view.rect.width() + map.view.rect.height();
-                let across = vec2(-along.y, along.x).normalized() * reach;
-                guide(ui, vec![s - across, s + across], color, false, t);
-                guide(ui, vec![e - across, e + across], color.gamma_multiply(0.55), false, t);
-            }
-            guide(ui, vec![s, e], color, false, t);
+impl Component for MaskHandles<'_> {
+    const ROLE: Role = Role::GROUP;
+    const OVERLAYS: bool = false;
+    const KEYS: KeyUse = KeyUse::CANVAS;
+    type Style = HandleStyle;
+    type Output = EditResponse<LocalMask>;
+
+    fn style(cx: &StyleCx<'_>, _: MaskHandlesStyleKey) -> HandleStyle {
+        let c = &cx.tokens.color.overlay;
+        HandleStyle { metrics: Metrics::new(), ink: cx.color(c.stroke), halo: cx.color(c.halo), fill: cx.color(c.handle_fill) }
+    }
+
+    fn measure(&mut self, _: &MeasureCx<'_, Self>) -> Vec2 {
+        Vec2::ZERO
+    }
+
+    fn bind(&mut self) -> Option<BindMut<'_, LocalMask>> {
+        Some(self.mask.reborrow())
+    }
+
+    fn parts(&mut self, _rect: Rect, cx: &mut PartsCx<'_, Self>) {
+        let (Some(space), Some(m)) = (canvas_space(&cx.env), cx.value().cloned()) else { return };
+        for &part in Part::of(m.shape) {
+            let at = space.view.to_screen(handle_doc(self.area, &m, part));
+            cx.part(part.key(), HitShape::circle(at, HANDLE_RADIUS + 3.0))
+                .sense(Sense::DRAG | Sense::CLICK | Sense::TAKE_FOCUS)
+                .priority(HitPriority::new(HitLevel::Handle, 0))
+                .cursor(CursorIcon::Grab)
+                .drag_cursor(CursorIcon::Grabbing)
+                .focusable();
         }
-        MaskShape::Radial => {
-            let ring = |k: f32| -> Vec<Pos2> {
-                (0..96)
-                    .map(|i| {
-                        let a = i as f32 / 96.0 * std::f32::consts::TAU;
-                        map.ellipse(m, a.cos() * k, a.sin() * k)
-                    })
-                    .collect()
-            };
-            guide(ui, ring(1.0), color, true, t);
-            let inner = 1.0 - m.feather.clamp(0.0, 100.0) / 100.0;
-            if inner > 0.02 && inner < 0.98 {
-                guide(ui, ring(inner), color.gamma_multiply(0.5), true, t);
+    }
+
+    fn update(&mut self, cx: &mut Cx<'_, Self>) {
+        let (Some(space), Some(m)) = (canvas_space(&cx.env), cx.value().cloned()) else { return };
+        self.run_pointer(cx, &space.view, &m);
+        let m = cx.value().cloned().unwrap_or(m);
+        self.run_keys(cx, &space.view, &m);
+    }
+
+    fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
+        let (Some(space), Some(m)) = (canvas_space(&cx.env), cx.value()) else { return };
+        let draw = ui.draw();
+        let style = &cx.style;
+        let view = &space.view;
+        let screen = |p: Point| view.to_screen(p);
+        // A guide: the ink over a wider halo, so it shows on light and dark pictures; the no-effect side thinner.
+        let line = |points: Vec<Pos2>, faint: bool| {
+            draw.stroke(&PaintShape::Path(points.clone()), StrokeWidth::Medium, style.halo);
+            draw.stroke(&PaintShape::Path(points), if faint { StrokeWidth::Hairline } else { StrokeWidth::Thin }, style.ink);
+        };
+        match m.shape {
+            MaskShape::Linear => {
+                let (s, e) = (screen(doc_point(self.area, m.start)), screen(doc_point(self.area, m.end)));
+                let along = e - s;
+                if along.length() >= 1.0 {
+                    // The full-effect and no-effect lines run across the whole view.
+                    let across = vec2(-along.y, along.x).normalized() * (view.rect.width() + view.rect.height());
+                    line(vec![s - across, s + across], false);
+                    line(vec![e - across, e + across], true);
+                }
+                line(vec![s, e], false);
+            }
+            MaskShape::Radial => {
+                let ring = |k: f64| -> Vec<Pos2> {
+                    (0..=RING_SEGMENTS)
+                        .map(|i| {
+                            let a = f64::from(i) / f64::from(RING_SEGMENTS) * std::f64::consts::TAU;
+                            screen(ellipse(self.area, m, a.cos() * k, a.sin() * k))
+                        })
+                        .collect()
+                };
+                line(ring(1.0), false);
+                let inner = 1.0 - f64::from(m.feather.clamp(0.0, 100.0)) / 100.0;
+                if inner > 0.02 && inner < 0.98 {
+                    line(ring(inner), true);
+                }
+            }
+        }
+        let focused = cx.focus_visible().then(|| cx.active_part()).flatten().and_then(|p| Part::of_part(p, m.shape));
+        for &part in Part::of(m.shape) {
+            let at = screen(handle_doc(self.area, m, part));
+            let circle = PaintShape::Circle(at, HANDLE_RADIUS);
+            draw.stroke(&PaintShape::Circle(at, HANDLE_RADIUS + 1.0), StrokeWidth::Medium, style.halo);
+            draw.fill(&circle, if part.filled() { style.ink } else { style.fill });
+            draw.stroke(&circle, StrokeWidth::Thin, style.ink);
+            if focused == Some(part) {
+                // The focus ring: a second circle outside the handle, so focus is not shown by colour alone.
+                draw.stroke(&PaintShape::Circle(at, HANDLE_RADIUS + 4.0), StrokeWidth::Medium, style.halo);
+                draw.stroke(&PaintShape::Circle(at, HANDLE_RADIUS + 4.0), StrokeWidth::Thin, style.ink);
             }
         }
     }
-    let mut changed = None;
-    for &part in Part::of(m.shape) {
-        let filled = matches!(part, Part::Start | Part::Center);
-        let label = crate::i18n::fmt(tl!("{part} handle of {mask}"), &[("part", part.name()), ("mask", name)]);
-        if let Some(to) = handle(ui, handle_id(index, part), handle_at(map, m, part), filled, label, t) {
-            changed = Some(moved(map, changed.as_ref().unwrap_or(m), part, to));
+
+    /// One node per handle, named "Start handle of Linear Gradient 1".
+    fn access(&self, access: &mut Access, cx: &Cx<'_, Self>) {
+        let Some(m) = cx.value() else { return };
+        for &part in Part::of(m.shape) {
+            let node = access.node(part.key(), Role::BUTTON);
+            node.name = Name::Text(crate::i18n::fmt(tl!("{part} handle of {mask}"), &[("part", part.name()), ("mask", &self.name)]));
         }
     }
-    changed
+
+    fn finish(self, cx: Cx<'_, Self>) -> EditResponse<LocalMask> {
+        cx.edit_response()
+    }
 }
 
-/// The handles over the canvas `view` while the Local Adjustments window is the top dialog. Called among the canvas's
-/// controls; a drag writes the picked mask's place and size rows, so the window, its preview and OK follow.
-pub(crate) fn overlay(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &CanvasView) {
+/// The handles over the canvas at `at` while the Local Adjustments window is the top dialog. Called among the canvas
+/// body's controls; a drag writes the picked mask's place and size rows, so the window, its preview and OK follow.
+pub(crate) fn overlay(app: &mut PhotocraftApp, ui: &mut egui::Ui, at: Rect) {
     let Some(id) = top_window(app) else { return };
     let Some(target) = super::target(app) else { return };
     let Some(area) = app.session.active().map(|st| area(&st.doc, target.layer())) else { return };
@@ -253,16 +353,16 @@ pub(crate) fn overlay(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &CanvasV
     let Ok(list) = masks_now(dialog.fields()) else { return };
     let Some(index) = picked(dialog.fields(), list.len()) else { return };
     let Some(m) = list.get(index) else { return };
-    if !m.enabled || view.rect.width() < 8.0 || view.rect.height() < 8.0 {
+    if !m.enabled {
         return;
     }
     let name = super::names(&list).get(index).cloned().unwrap_or_default();
-    let map = Mapping { view: *view, area };
-    let t = Tokens::get(ui.ctx());
-    let Some(changed) = show_mask(ui, &map, index, &name, m, &t) else { return };
-    if let Some(dialog) = app.framework.dialogs.get_mut_by_id::<HostedParamDialog>(id)
+    let mut edited = m.clone();
+    MaskHandles::new(tl!("Mask handles"), Bind::bound(&mut edited), area, name).show_at(ui, at);
+    if edited != *m
+        && let Some(dialog) = app.framework.dialogs.get_mut_by_id::<HostedParamDialog>(id)
         && dialog.key() == Some(KEY)
     {
-        write_geometry(&changed, |k, v| dialog.set_field(k, v));
+        write_geometry(&edited, |k, v| dialog.set_field(k, v));
     }
 }

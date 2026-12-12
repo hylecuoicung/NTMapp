@@ -5,30 +5,23 @@ are this fork's own work: the behaviour follows Adobe's public description of th
 and the maths is plain geometry plus the develop pipeline this editor already has. It does not
 claim numerical identity with Adobe's develop pipeline.
 
-## State since PhotoCraft 0.24 (read this first)
+## Where they are edited
 
-Since 0.24 the RAW Develop dialog, its settings type and the develop itself come from craft-libs
-(`craft::imaging::ui::raw_develop::RawDevelopWorkspace`, `RawDevelopSettings`, `craft_develop`).
-They know no masks and offer no place to add a panel, so:
+Since PhotoCraft 0.24 the RAW Develop dialog, its settings type and the develop itself come from
+craft-libs (`craft::imaging::ui::raw_develop::RawDevelopWorkspace`, `RawDevelopSettings`,
+`craft_develop`). They know no masks and offer no place to add a panel, so the masks are edited in
+a window of their own, **Filter › Local Adjustments…**, outside that dialog:
 
-* **There is no panel for masks any more.** The Local Adjustments section and the handles on the
-  preview that 0.23.x had are gone; their code is in the repository's history
-  (`photo/crates/ui-egui/src/dialogs/camera_raw_ui/masks.rs` before the merge of 0.24.6).
-  Bringing them back means changing craft-libs (upstream) or carrying a patched copy of its RAW
-  Develop workspace.
-* **Masks are still developed.** They are kept as a list of their own beside the settings, under
-  `masks` in `filter.cameraRaw`'s parameters, and developed after the settings
-  (`crates/algo/src/camera_raw/masks.rs`, `crates/engine-core/src/cmd/lens_cmds/raw_masks.rs`).
-  A document saved by 0.23.x with a Smart Filter that has masks opens and renders as before.
-* **The dialog keeps them.** Opening such a Smart Filter in RAW Develop says in the status line
-  how many local adjustments the filter has and that they cannot be shown or edited; the preview
-  in the dialog is without them. OK writes the dialog's settings into the filter and leaves its
-  masks as they were. To remove them, delete the Smart Filter or set `masks` to `[]` with
-  `layer.smartFilter.setParams`.
-* **Scripts can still make and change them** with `filter.cameraRaw` and
-  `layer.smartFilter.setParams` (below).
-
-The sections "Using it" and the dialog's `ui.set` below describe 0.23.x and no longer apply.
+* They are kept as a list of their own beside the settings, under `masks` in `filter.cameraRaw`'s
+  parameters, and developed after the settings (`crates/algo/src/camera_raw/masks.rs`,
+  `crates/engine-core/src/cmd/lens_cmds/raw_masks.rs`). This is the form 0.23.x stored, so a
+  document saved by 0.23.x with a Smart Filter that has masks opens, renders as before, and edits
+  in the new window.
+* RAW Develop leaves them alone: opening such a Smart Filter there says in the status line how
+  many local adjustments it has and points to Filter › Local Adjustments…; its preview is without
+  them, and OK writes its settings into the filter and keeps the masks.
+* Scripts and agents make and change them with `filter.cameraRaw` and
+  `layer.smartFilter.setParams` (see Automation).
 
 ## What a mask is
 
@@ -61,25 +54,36 @@ the mask's coverage times its Amount. So:
 Each active mask costs one more develop pass, so at most **16** masks are kept. The develop with
 masks runs on the CPU.
 
-## Using it (0.23.x only)
+## Using it
 
-Open **Local Adjustments** in the Camera Raw settings panel and choose **Linear Gradient** or
-**Radial Gradient**. The new mask is selected and drawn over the preview:
+Choose **Filter › Local Adjustments…**. The window works on:
 
-* **Linear:** a filled handle at the start and an open one at the end; drag either. The two lines
-  across the picture mark full effect and no effect.
-* **Radial:** drag the center handle to move the ellipse, and the open handles on its axes to set
-  the width and the height. A second outline shows where the feather begins. The Angle and
-  Feather sliders are in the panel.
-* Every position also has a slider, for precise values. Delete removes a mask, **On** switches it
-  off without losing it, and a mask can be edited again after it is switched back on.
+* the **Camera Raw Smart Filter** of the active Smart Object: the filter row picked in the Layers
+  panel, else the top Camera Raw filter. A Camera Raw filter row's right-click menu also has
+  **Local Adjustments…**. OK replaces that filter's masks in one step (Edit › Undo takes it back)
+  and leaves its other settings as they are;
+* any other layer Camera Raw can change: OK applies the masks once, as `filter.cameraRaw` with
+  only the masks. On a pixel layer that changes its pixels; on a Smart Object without a Camera Raw
+  filter it adds one, which the window edits from then on.
 
-The guides are not drawn in Before view. Cancel discards the masks with the other settings;
-dragging a handle is one undo step.
+The item is greyed when there is no such layer. In the window:
 
-The section is in the Camera Raw Filter and in a Smart Filter's dialog. It is not offered in the
-open-time dialog for a raw file: the `.xmp` sidecar that dialog writes has no place for masks.
-Open the raw, then use Filter ▸ Camera Raw Filter.
+* **Add Linear Gradient** and **Add Radial Gradient** add a mask and pick it; **Mask** picks
+  another; **Delete Mask** removes the picked one. At most 16.
+* **On** switches the picked mask off without losing it; **Amount** and **Invert** as described
+  above; the place and size rows (in percent of the picture) and **Angle** and **Feather** for a
+  radial one; then the mask's own **Adjustments**.
+* The picked mask is drawn over the canvas. **Linear:** a filled handle at the start and an open
+  one at the end; the two lines across the picture mark full effect and no effect. **Radial:** the
+  centre handle moves the ellipse, the open handles on its axes set the width and the height, and
+  a second outline shows where the feather begins. Tab reaches each handle and the arrow keys move
+  the focused one (ten times as far with Shift). Every value also has its row.
+* With **Preview** on, the canvas shows the picture developed through the masks. The window's own
+  Cmd+Z steps back through its edits; Cancel changes nothing.
+
+The open-time dialog for a raw file has no masks: the `.xmp` sidecar it writes has no place for
+them. Open the raw, apply Filter › RAW Develop Filter… (as a Smart Filter to keep editing it), then
+use Filter › Local Adjustments….
 
 ## Automation
 
@@ -89,9 +93,11 @@ Open the raw, then use Filter ▸ Camera Raw Filter.
 is a default mask without effect. A new setting must be valid: at most 16 masks, finite numbers,
 `exposure` in −5…5, the other sliders and `feather` and `amount` in their ranges, `radius` from
 0.001 to 2. A smart filter's stored settings are read leniently (the list is cut at 16 and every
-number is bounded) so they still render. In 0.23.x the Camera Raw dialog's `ui.set` accepted
-`masks` and `ui.inspect.cameraRaw.maskSelected` named the mask being edited; since 0.24 the dialog
-takes neither.
+number is bounded) so they still render; the Local Adjustments window opens such a list bounded
+the same way, and refuses at OK a list it cannot store. `layer.smartFilter.setParams` with
+`{"params": {"masks": [...]}}` replaces a Camera Raw Smart Filter's masks and keeps its settings.
+The window itself is the desktop app's (`filter.localAdjustments`, a shell command); a headless
+session has the two commands above.
 
 ## PSD
 
@@ -101,6 +107,6 @@ they are written as nothing. They survive `.pcraft`, undo, and an edit of the fi
 
 ## Not yet
 
-A panel for masks in the 0.24 dialog (see the first section); Brush, Color Range, Luminance
+Masks inside the RAW Develop dialog itself (see the first section); Brush, Color Range, Luminance
 Range, Depth Range, Select Subject, Select Sky and Select Background masks; mask subtraction and
 intersection; a mask's own noise, sharpening, curve and color grading; and a GPU path for masks.
