@@ -76,8 +76,9 @@ The item is greyed when there is no such layer. In the window:
 * The picked mask is drawn over the canvas. **Linear:** a filled handle at the start and an open
   one at the end; the two lines across the picture mark full effect and no effect. **Radial:** the
   centre handle moves the ellipse, the open handles on its axes set the width and the height, and
-  a second outline shows where the feather begins. Tab reaches each handle and the arrow keys move
-  the focused one (ten times as far with Shift). Every value also has its row.
+  a second outline shows where the feather begins. Drag a handle with the pointer. From the
+  keyboard, use the rows: every value a handle sets has its own row in the window, which Tab
+  reaches and the arrow keys step. The window is modal, so the keyboard stays in it.
 * With **Preview** on, the canvas shows the picture developed through the masks. The window's own
   Cmd+Z steps back through its edits; Cancel changes nothing.
 
