@@ -910,8 +910,6 @@ pub(crate) mod auto_align_ui;
 pub(crate) mod bitmap_dialog;
 pub mod blend_options;
 pub mod blur_pins;
-// NTMapp: Filter ▸ Local Adjustments…, the Camera Raw gradient masks in a window of their own.
-pub mod local_adjust;
 pub mod brush_preset_dialog;
 #[cfg(test)]
 mod brush_preset_dialog_defaults_tests;
@@ -984,6 +982,8 @@ pub mod layer_style;
 pub(crate) mod lens_batch_ui;
 pub mod liquify_ui;
 pub mod live_shape_prompt;
+// NTMapp: Filter ▸ Local Adjustments…, the Camera Raw gradient masks in a window of their own.
+pub mod local_adjust;
 pub mod mask_trash_prompt;
 pub mod merge_channels_ui;
 pub(crate) mod mode_change_vibrance;

@@ -7,21 +7,22 @@
 //! area the engine develops (the canvas and the layer's content together), mapped through the canvas's view, so they
 //! follow a zoom, a pan and a turned view.
 //!
-//! Keyboard: Tab reaches each handle; the arrow keys move the focused one a document pixel, ten with Shift. Every
-//! value also has its own row in the window.
+//! Keyboard: the handles take the pointer only, as the Blur Gallery's shape handles do. The window is modal, so the
+//! keyboard stays in it, and every value a handle sets has its own row there (Start X and Y, End X and Y, Center X
+//! and Y, Width, Height, Angle), which Tab reaches and the arrow keys step.
 
 use craft::behavior::kurbo::Point;
-use craft::behavior::{CanvasView, CursorIcon, HitLevel, HitPriority, HitShape, Metrics, PartKey, PartRef, PointerButton, PressPhase, Sense};
+use craft::behavior::{CanvasView, CursorIcon, HitLevel, HitPriority, HitShape, Metrics, PartKey, PointerButton, PressPhase, Sense};
 use craft::ui::canvas::canvas_space;
 use craft::ui::contract::{
-    Access, Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, Focus as _, MeasureCx, Name, PaintUi, PartsCx, Pointer as _, Props as _,
-    Remember as _, Role, Show as _,
+    Access, Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, MeasureCx, Name, PaintUi, PartsCx, Pointer as _, Props as _, Remember as _, Role,
+    Show as _,
 };
 use craft::ui::dialog::StackDialog as _;
 use craft::ui::patterns::form_dialogs::HostedParamDialog;
 use craft::ui::primitives::{PaintShape, StrokeWidth};
 use craft::ui::runtime::env::Label;
-use craft::ui::runtime::focus::KeyUse;
+use craft::ui::runtime::sampler::{CanvasGesture, pass_tool_gesture};
 use craft::ui::style::{ComponentStyle, StyleColor, StyleCx};
 use egui::{Pos2, Rect, Vec2, vec2};
 use photocraft_algo::camera_raw::masks::{LocalMask, MaskShape};
@@ -33,9 +34,6 @@ use crate::PhotocraftApp;
 
 /// A handle's radius in screen points; a press a little outside it still grabs it.
 pub(crate) const HANDLE_RADIUS: f32 = 6.0;
-/// What an arrow key moves the focused handle by, in document pixels; Shift moves it ten times as far.
-const NUDGE: f64 = 1.0;
-const NUDGE_FAR: f64 = 10.0;
 /// Segments of a radial mask's outline.
 const RING_SEGMENTS: u32 = 96;
 
@@ -108,10 +106,6 @@ impl Part {
         })
     }
 
-    fn of_part(part: PartRef, shape: MaskShape) -> Option<Part> {
-        Part::of(shape).iter().copied().find(|p| part.key == p.key())
-    }
-
     fn name(self) -> &'static str {
         match self {
             Part::Start => tl!("Start"),
@@ -178,8 +172,7 @@ pub(crate) struct HandleStyle {
 #[derive(Clone, Default)]
 struct HeldSlot(Option<(Part, LocalMask, bool)>);
 
-/// The picked mask's guides and handles over a canvas. A press on a handle and a drag move it, one gesture; each
-/// handle is a Tab stop and the arrow keys move the focused one.
+/// The picked mask's guides and handles over a canvas. A press on a handle and a drag move it, one gesture.
 #[derive(craft::ui::contract::Component, craft::ui::contract::Props)]
 #[component(canvas_control)]
 pub(crate) struct MaskHandles<'a> {
@@ -220,25 +213,11 @@ impl<'a> MaskHandles<'a> {
         }
         cx.memory::<HeldSlot>().0 = held;
     }
-
-    fn run_keys(&mut self, cx: &mut Cx<'_, Self>, view: &CanvasView, m: &LocalMask) {
-        let Some(part) = cx.active_part().and_then(|p| Part::of_part(p, m.shape)) else { return };
-        let Some((direction, mods)) = cx.intents().take_nudge() else { return };
-        let by = view.unmap_vec(direction);
-        let length = by.x.hypot(by.y);
-        if length <= 0.0 {
-            return;
-        }
-        let step = if mods.shift { NUDGE_FAR } else { NUDGE };
-        let at = handle_doc(self.area, m, part);
-        cx.set(moved(self.area, m, part, Point::new(at.x + by.x / length * step, at.y + by.y / length * step)));
-    }
 }
 
 impl Component for MaskHandles<'_> {
     const ROLE: Role = Role::GROUP;
     const OVERLAYS: bool = false;
-    const KEYS: KeyUse = KeyUse::CANVAS;
     type Style = HandleStyle;
     type Output = EditResponse<LocalMask>;
 
@@ -260,19 +239,17 @@ impl Component for MaskHandles<'_> {
         for &part in Part::of(m.shape) {
             let at = space.view.to_screen(handle_doc(self.area, &m, part));
             cx.part(part.key(), HitShape::circle(at, HANDLE_RADIUS + 3.0))
-                .sense(Sense::DRAG | Sense::CLICK | Sense::TAKE_FOCUS)
+                .sense(Sense::DRAG | Sense::CLICK)
                 .priority(HitPriority::new(HitLevel::Handle, 0))
                 .cursor(CursorIcon::Grab)
                 .drag_cursor(CursorIcon::Grabbing)
-                .focusable();
+                .pointer_only("each handle's place and size has its own row in the Local Adjustments window");
         }
     }
 
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
         let (Some(space), Some(m)) = (canvas_space(&cx.env), cx.value().cloned()) else { return };
         self.run_pointer(cx, &space.view, &m);
-        let m = cx.value().cloned().unwrap_or(m);
-        self.run_keys(cx, &space.view, &m);
     }
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
@@ -314,18 +291,12 @@ impl Component for MaskHandles<'_> {
                 }
             }
         }
-        let focused = cx.focus_visible().then(|| cx.active_part()).flatten().and_then(|p| Part::of_part(p, m.shape));
         for &part in Part::of(m.shape) {
             let at = screen(handle_doc(self.area, m, part));
             let circle = PaintShape::Circle(at, HANDLE_RADIUS);
             draw.stroke(&PaintShape::Circle(at, HANDLE_RADIUS + 1.0), StrokeWidth::Medium, style.halo);
             draw.fill(&circle, if part.filled() { style.ink } else { style.fill });
             draw.stroke(&circle, StrokeWidth::Thin, style.ink);
-            if focused == Some(part) {
-                // The focus ring: a second circle outside the handle, so focus is not shown by colour alone.
-                draw.stroke(&PaintShape::Circle(at, HANDLE_RADIUS + 4.0), StrokeWidth::Medium, style.halo);
-                draw.stroke(&PaintShape::Circle(at, HANDLE_RADIUS + 4.0), StrokeWidth::Thin, style.ink);
-            }
         }
     }
 
@@ -343,6 +314,19 @@ impl Component for MaskHandles<'_> {
     }
 }
 
+/// Lets a primary press on one of the handles through the window's modal layer, as the Blur Gallery's pane lets its
+/// presses through: the window keeps the canvas's view usable (its `canvas`), and the pass registered while the pointer
+/// is over a handle admits the press that comes next. A press elsewhere on the picture stays the window's.
+fn pass_handle_presses(app: &PhotocraftApp, ctx: &egui::Context, area: DRect, m: &LocalMask) {
+    let (Some(idx), Some(view)) = (app.session.active_index(), crate::canvas::active_view(app)) else { return };
+    let Some(pointer) = ctx.input(|i| i.pointer.hover_pos()) else { return };
+    let near = Part::of(m.shape).iter().any(|&part| view.to_screen(handle_doc(area, m, part)).distance(pointer) <= HANDLE_RADIUS + 3.0);
+    if near {
+        let canvas = crate::canvas::document_display::CanvasHost::primary(app, idx).canvas_id();
+        pass_tool_gesture(ctx, canvas, CanvasGesture::PRIMARY);
+    }
+}
+
 /// The handles over the canvas at `at` while the Local Adjustments window is the top dialog. Called among the canvas
 /// body's controls; a drag writes the picked mask's place and size rows, so the window, its preview and OK follow.
 pub(crate) fn overlay(app: &mut PhotocraftApp, ui: &mut egui::Ui, at: Rect) {
@@ -356,6 +340,7 @@ pub(crate) fn overlay(app: &mut PhotocraftApp, ui: &mut egui::Ui, at: Rect) {
     if !m.enabled {
         return;
     }
+    pass_handle_presses(app, ui.ctx(), area, m);
     let name = super::names(&list).get(index).cloned().unwrap_or_default();
     let mut edited = m.clone();
     MaskHandles::new(tl!("Mask handles"), Bind::bound(&mut edited), area, name).show_at(ui, at);

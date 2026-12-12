@@ -430,9 +430,7 @@ pub(crate) fn row_menu_index(command: &str) -> Option<usize> {
 pub(crate) fn find_target(app: &PhotocraftApp, layer: Option<LayerId>, index: Option<usize>) -> Result<Target, String> {
     let st = app.session.active().ok_or("no document open")?;
     let layer = layer.or(st.active_layer).ok_or("no layer selected")?;
-    let is_raw = |i: usize| {
-        matches!(st.doc.layer(layer).map(|l| &l.content), Some(LayerContent::Smart(sm)) if sm.smart_filters.get(i).is_some_and(|f| f.command == RAW))
-    };
+    let is_raw = |i: usize| matches!(st.doc.layer(layer).map(|l| &l.content), Some(LayerContent::Smart(sm)) if sm.smart_filters.get(i).is_some_and(|f| f.command == RAW));
     if let Some(index) = index.filter(|i| is_raw(*i)).or_else(|| raw_filter(app, layer)) {
         let snapshot = crate::smart_filter_dialog::target(app, layer, index)?;
         return Ok(Target::Smart { layer, index, snapshot });

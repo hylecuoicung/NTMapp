@@ -156,23 +156,18 @@ fn dragging_a_handle_moves_the_mask() {
 }
 
 #[test]
-fn a_focused_handle_moves_with_the_arrow_keys() {
-    let (mut app, layer) = smart_with_raw(json!({"contrast": 10}));
+fn every_handle_has_a_row_the_keyboard_reaches() {
+    // The handles take the pointer only; the window's rows set the same values, in percent of the picture.
+    let (mut app, _layer) = smart_with_raw(json!({"contrast": 10}));
     let id = open_window(&mut app);
     press_footer(&mut app, id, ADD_RADIAL);
-    shown(&mut app);
     let before = masks_in(&app, id)[0].clone();
-    // A click on the centre handle focuses it, as Tab does.
-    let st = app.session.active().unwrap();
-    let centre = overlay::handle_doc(overlay::area(&st.doc, layer), &before, overlay::Part::Center);
-    clear_of_window(&mut app, [centre.x, centre.y]);
-    shown(&mut app);
-    crate::canvas::testing::click(&mut app, [centre.x, centre.y], egui::Modifiers::NONE);
-    assert_eq!(masks_in(&app, id)[0], before, "a click without a drag moves nothing");
-    crate::canvas::testing::key(&mut app, egui::Key::ArrowRight, egui::Modifiers::SHIFT);
+    set(&mut app, id, CENTER_X, FieldValue::Number(75.0));
+    set(&mut app, id, WIDTH, FieldValue::Number(40.0));
     let after = masks_in(&app, id)[0].clone();
-    assert!(after.center[0] > before.center[0], "Shift+Right moved the centre right: {:?} → {:?}", before.center, after.center);
-    assert_eq!(after.center[1], before.center[1]);
+    assert!(after.center[0] > before.center[0] + 0.2, "Center X moved the centre right: {:?} → {:?}", before.center, after.center);
+    assert_eq!(after.center[1], before.center[1], "and kept its height");
+    assert!(after.radius[0] < before.radius[0], "Width narrowed the ellipse: {:?} → {:?}", before.radius, after.radius);
 }
 
 #[test]
