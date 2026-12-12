@@ -204,6 +204,7 @@ pub(crate) mod params {
         crate::smart_svg_ui::family(),
         #[cfg(not(target_arch = "wasm32"))]
         crate::ai_connect::family(),
+        crate::local_adjust::family(),
         ParamFamily { check: Some(crate::workspace_ui::check_param), ..ParamFamily::new(crate::workspace_ui::owns_param, crate::workspace_ui::run_param) },
         ParamFamily {
             check: Some(filter_dialog::check),
@@ -909,6 +910,8 @@ pub(crate) mod auto_align_ui;
 pub(crate) mod bitmap_dialog;
 pub mod blend_options;
 pub mod blur_pins;
+// NTMapp: Filter ▸ Local Adjustments…, the Camera Raw gradient masks in a window of their own.
+pub mod local_adjust;
 pub mod brush_preset_dialog;
 #[cfg(test)]
 mod brush_preset_dialog_defaults_tests;

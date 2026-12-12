@@ -86,6 +86,8 @@ pub const SHELL_COMMANDS: &[(&str, &str, &[&str], Option<&str>)] = &[
     // label and is left out of the menus and the shortcut lists.
     ("help.discord", ntm_brand::DISCORD.label, &["Help"], None),
     ("help.website", ntm_brand::WEBSITE.label, &["Help"], None),
+    // NTMapp: the Camera Raw gradient masks in a window of their own (`ui-egui` `local_adjust`).
+    ("filter.localAdjustments", "Local Adjustments…", &["Filter"], None),
     ("help.facebook", ntm_brand::FACEBOOK.label, &["Help"], None),
     ("help.checkForUpdates", "Check for Updates…", &["Help"], None),
     // Desktop only: registers the command-line tool's MCP server in the AI apps on this computer.

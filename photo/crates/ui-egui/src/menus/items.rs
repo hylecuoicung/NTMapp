@@ -42,6 +42,8 @@ pub fn is_live(id: &str) -> bool {
 /// opening a second one spelled from its own id (Filter › Other).
 const PLACE_AFTER: &[(&str, &str)] = &[
     ("file.newFromClipboard", "file.new"),
+    // NTMapp: next to the filter whose masks it edits.
+    ("filter.localAdjustments", "filter.cameraRaw"),
     ("filter.render.relight", "filter.render.lightingEffects"),
     ("view.rotateLeft", "view.flipHorizontal"),
     ("view.rotateRight", "view.rotateLeft"),
@@ -183,6 +185,8 @@ fn decorate(row: &mut Row) {
     match id.as_str() {
         "image.mode.bits8" | "image.mode.bits16" => row.tooltip = Some("Integer".into()),
         "image.mode.bits32" => row.tooltip = Some("Floating point".into()),
+        // NTMapp: what the item works on (it is greyed when there is nothing).
+        "filter.localAdjustments" => row.tooltip = Some("Linear and Radial Gradient masks for a Camera Raw Smart Filter, or for the active layer".into()),
         _ => {}
     }
     // ⌥ while choosing an Image › Adjustments item opens it at its last settings (#8900).

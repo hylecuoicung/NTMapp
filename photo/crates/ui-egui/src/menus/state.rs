@@ -130,6 +130,8 @@ pub fn is_enabled(app: &PhotocraftApp, id: &str) -> bool {
         "file.open" | "file.exit" | "file.clearRecent" | "file.removeRecent" | "help.about" | "help.systemInfo" | "edit.search" => true,
         // The AI apps and the command-line tool are on the desktop only.
         "help.connectAiApps" => cfg!(not(target_arch = "wasm32")),
+        // NTMapp: a Camera Raw Smart Filter, or a layer Camera Raw can change.
+        crate::local_adjust::COMMAND => crate::local_adjust::enabled(app),
         i if i.starts_with("file.openRecent.") => true,
         i if i.starts_with(DOCUMENT_ITEM) => true,
         i if crate::links::url_for(i).is_some() => true,

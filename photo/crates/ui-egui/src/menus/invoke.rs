@@ -214,6 +214,12 @@ fn invoke_early_commands(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str,
     if id == "help.connectAiApps" {
         return Some(Err(tl!("Connecting AI apps is not available here").into()));
     }
+    // NTMapp: the Local Adjustments window; `layer` and `index` pick a Camera Raw Smart Filter.
+    if id == crate::local_adjust::COMMAND {
+        let layer = params.get("layer").and_then(Value::as_u64).map(photocraft_doc::LayerId);
+        let index = params.get("index").and_then(Value::as_u64).and_then(|i| usize::try_from(i).ok());
+        return Some(crate::local_adjust::open(app, layer, index).map(dialog_reply));
+    }
     // Layer › Copy CSS: the engine writes the CSS, the clipboard is the shell's (#9372).
     if id == photocraft_engine::layer_css_cmds::ID {
         return Some(app.run(id, params.clone()).inspect(|r| {
