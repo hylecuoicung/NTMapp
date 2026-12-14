@@ -279,3 +279,53 @@ fn a_job_that_ends_while_quit_is_asked_leaves_nothing_to_answer() {
     d.close_window();
     assert!(!d.sent(&ViewportCommand::CancelClose), "{:?}", d.window);
 }
+
+/// A recogniser that works until it is cancelled.
+struct Endless;
+
+impl craft_asr::transcribe::Transcriber for Endless {
+    fn id(&self) -> String {
+        "endless".into()
+    }
+    fn transcribe(
+        &self,
+        _: &[f32],
+        _: &craft_asr::transcribe::Options,
+        progress: craft_asr::transcribe::ProgressFn,
+    ) -> Result<craft_asr::transcribe::Transcript, craft_asr::transcribe::SpeechError> {
+        for _ in 0..4000 {
+            if !progress(0.5, "Transcribing") {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        Err(craft_asr::transcribe::SpeechError::Cancelled)
+    }
+}
+
+/// Transcribing in the background (the Text panel, with its own progress and Cancel) is not a
+/// render or an export: the dialog does not take the editor from it.
+#[test]
+fn a_background_transcription_keeps_to_its_panel() {
+    let mut d = Driver::new();
+    d.app_mut().session.transcriber = Some(Arc::new(Endless));
+    let r = d.call("engine.execute", json!({"command": "transcript.generate", "params": {"wait": false}}));
+    assert_eq!(r["ok"], true, "{r}");
+    d.frames(3);
+    let job = filmcraft_engine::transcript::running_job(&d.app().session).expect("a transcription job runs");
+    assert!(d.ids("jobDialog.").is_empty(), "no dialog for a transcription");
+    d.key("C");
+    assert_eq!(d.app().ui.tool, Tool::Razor, "editing goes on");
+    // stop it, so the test leaves nothing running
+    if let Some(j) = d.app().session.jobs.iter().find(|j| j.id == job) {
+        j.progress.cancel.store(true, Ordering::Relaxed);
+    }
+    for _ in 0..400 {
+        d.frames(1);
+        if filmcraft_engine::transcript::running_job(&d.app().session).is_none() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(filmcraft_engine::transcript::running_job(&d.app().session).is_none());
+}

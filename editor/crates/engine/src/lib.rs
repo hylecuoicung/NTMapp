@@ -76,8 +76,8 @@ pub mod transcript;
 pub mod transcript_cache;
 pub mod transcript_export;
 pub mod transcript_long;
-pub mod transcript_takes;
 pub mod transcript_search;
+pub mod transcript_takes;
 pub mod trim;
 pub mod voiceover;
 
