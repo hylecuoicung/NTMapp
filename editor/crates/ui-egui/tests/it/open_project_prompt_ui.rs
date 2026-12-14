@@ -257,9 +257,14 @@ fn home_recent_shows_it_is_opening_before_the_project_loads() {
     assert_eq!(d.app().ui.home_opening.as_ref().map(|o| o.path.clone()), Some(other.clone()));
     assert_eq!((d.path(), d.app().ui.mode), (Some(current.clone()), Mode::Home));
     assert!(d.app().ui.status.contains("other.fcproj"), "{}", d.app().ui.status);
-    // the frame after: the row says it is opening, under the busy pointer, and still nothing is loaded
-    // (read from the frame just drawn: asking over the control channel would run the next frame)
-    d.frames(1);
+    // The row says it is opening, under the busy pointer, and still nothing is loaded: in the frame
+    // of the click itself when the click's pass runs again in that frame (the framework does, after
+    // an activation), else in the next one. Read from the frame just drawn: asking over the control
+    // channel would run the next frame.
+    if d.app().ui.home_opening.as_ref().is_some_and(|o| o.shown.is_none()) {
+        d.frames(1);
+    }
+    assert!(d.app().ui.home_opening.as_ref().is_some_and(|o| o.shown.is_some()), "the opening row was drawn");
     assert!(says_opening(&d), "the row says it is opening");
     assert_eq!(d.harness.output().platform_output.cursor_icon, egui::CursorIcon::Wait);
     assert_eq!((d.path(), d.app().ui.mode), (Some(current), Mode::Home));
