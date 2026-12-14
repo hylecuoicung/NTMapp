@@ -71,6 +71,7 @@ pub fn menu_hint(command: &str) -> Option<String> {
             "help.connectAiApps" => tl!("Lets Claude Desktop, ChatGPT desktop, Cursor and other AI apps open, edit and export projects with this app's tools."),
             "help.revealLogFiles" => tl!("Saves this session's log and shows it in your file manager."),
             "help.systemCompatibilityReport" => tl!("Shows a report on this computer."),
+            "help.systemInfo" => tl!("Shows this computer's details to copy into a bug report."),
             "app.about" => tl!("Shows the version, community links and credits in an NTM Digital Editor window."),
             "app.checkForUpdates" => tl!("Looks for a newer release and offers to download it."),
             _ => return None,
