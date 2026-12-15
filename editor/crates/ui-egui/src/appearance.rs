@@ -145,8 +145,10 @@ pub fn root_env(selection: &Accepted, system: &SystemState, highlight: &str) -> 
     env.values.set(craft::ui::canvas::RulerNumbers::Upright);
     // Production's canvases showed no values beside the pointer while a shape was drawn or moved.
     env.values.set(craft::ui::canvas::ShowReadouts(false));
-    // The timeline's and the monitors' zoom bars had a round grip at each end of the thumb.
-    env.values.set(craft::ui::style::ZoomEnds::Grips);
+    // NTMapp: plain thumb ends, no round grips. Grips make the least thumb 2.5 times the bar's thickness, and the
+    // timeline panes' bars take that least length too: a pane shorter than that (a short timeline panel, the audio
+    // pane showing about one track) got a thumb as long as its bar, which a drag could not move. The ends still zoom.
+    env.values.set(craft::ui::style::ZoomEnds::Plain);
     // Production's scroll areas showed a solid bar, its thumb the bar's whole thickness on a tinted track, at rest too.
     env.values.set(craft::ui::style::ScrollBarRest::Solid);
     // Production's sliders showed the groove alone, with no fill up to the thumb.

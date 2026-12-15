@@ -125,3 +125,12 @@ fn with_many_tracks_the_thumbs_middle_still_scrolls() {
     pointer_drag_by(&mut d, thumb.center(), 0.0, 20.0, 20, 3);
     assert!(d.scrolls().1 > 0.0, "the audio pane scrolled: {:?}", d.scrolls());
 }
+
+#[test]
+fn a_short_panes_thumb_still_scrolls_its_tracks() {
+    // A low window leaves the audio pane's bar shorter than the thumb's least length under the zoom grips.
+    let mut d = Driver::tracks(egui::vec2(1280.0, 600.0), 3);
+    let (track, thumb) = d.audio_bar();
+    pointer_drag_by(&mut d, thumb.center(), 0.0, 12.0, 12, 3);
+    assert!(d.scrolls().1 > 0.0, "the audio pane scrolled: bar {track:?}, thumb {thumb:?}, scrolls {:?}", d.scrolls());
+}
