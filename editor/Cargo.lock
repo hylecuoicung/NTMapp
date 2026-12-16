@@ -4548,6 +4548,7 @@ dependencies = [
  "toml",
  "toml_edit",
  "web-time",
+ "winreg",
 ]
 
 [[package]]

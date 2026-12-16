@@ -1,9 +1,12 @@
 //! Software updates, background check at startup, and startup prompt modal.
 //!
 //! NTMapp: releases are looked up in this fork's repository by tag prefix (`release_feed`), since
-//! it holds more than one app and brand. The build is not code-signed, so the updater's prompt
-//! offers Download, not Update and Restart; Download opens this platform's package of the release
-//! (`download_url`) instead of the release page.
+//! it holds more than one app and brand. The build is not code-signed, so craft-update's own Update
+//! and Restart is never offered. On Windows, in a copy installed from the MSI or the portable zip, the
+//! prompt's Download reads Download and Install and installs the release from the app
+//! (`updates_install`): a dialog downloads and checks it, and a helper installs it once the app has
+//! closed. Elsewhere Download opens this platform's package of the release (`download_url`) instead of
+//! the release page.
 
 use serde_json::Value;
 
@@ -43,6 +46,44 @@ pub(crate) struct Runtime {
     /// The interface-language generation the check dialog's words were resolved for.
     #[cfg(not(target_arch = "wasm32"))]
     words_generation: u64,
+    /// Whether this copy installs a release itself (Download and Install), found once, when the first
+    /// prompt shows: `Some(None)` keeps the browser link.
+    #[cfg(not(target_arch = "wasm32"))]
+    installable: Option<Option<crate::updates_install::Installable>>,
+    /// The Download and Install dialog, while it shows.
+    #[cfg(not(target_arch = "wasm32"))]
+    install: Option<Install>,
+    /// A verified update whose helper starts when the app exits.
+    #[cfg(not(target_arch = "wasm32"))]
+    helper: Option<crate::updates_install::HelperJob>,
+    /// The last update's result file is to be read: once, at the desktop app's start, whether or not it
+    /// checks for updates then.
+    #[cfg(not(target_arch = "wasm32"))]
+    result_due: bool,
+}
+
+/// The Download and Install dialog's state.
+#[cfg(not(target_arch = "wasm32"))]
+enum Install {
+    /// The package downloads; Cancel stops it.
+    Downloading(Box<Download>),
+    /// It couldn't be downloaded or checked: why, and the package's link for the browser.
+    Failed { reason: String, fallback: String },
+    /// Unsaved work holds the update back.
+    SaveFirst,
+    /// The update installs once the app has closed.
+    Closing,
+}
+
+/// A download on its thread.
+#[cfg(not(target_arch = "wasm32"))]
+struct Download {
+    plan: crate::updates_install::Plan,
+    fallback: String,
+    stop: std::sync::Arc<craft::update::Stop>,
+    progress: std::sync::Arc<std::sync::Mutex<crate::updates_install::Progress>>,
+    done: std::sync::mpsc::Receiver<Result<(std::path::PathBuf, std::path::PathBuf), String>>,
+    cancelling: bool,
 }
 
 /// `ui.set {updater}`: puts the updater in a status without the network, or `null` to clear it.
@@ -114,6 +155,14 @@ impl Default for Runtime {
             status_override: None,
             #[cfg(not(target_arch = "wasm32"))]
             words_generation: 0,
+            #[cfg(not(target_arch = "wasm32"))]
+            installable: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            install: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            helper: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            result_due: false,
         }
     }
 }
@@ -190,6 +239,9 @@ impl FilmcraftApp {
     #[cfg(not(target_arch = "wasm32"))]
     pub fn set_startup_update_check(&mut self, on: bool) {
         self.updates_rt.startup_check = on;
+        // The desktop app's start: what the last Download and Install came to is told even when the
+        // check itself waits (a recovery notice at start).
+        self.updates_rt.result_due = true;
     }
 
     /// Turn the updater off: a Nightly build is updated by ArtCraft Launcher, and offering stable
@@ -229,6 +281,9 @@ pub(crate) fn tick(app: &mut FilmcraftApp, ctx: &egui::Context) {
         if rt.disabled {
             return;
         }
+        if std::mem::take(&mut rt.result_due) {
+            read_install_result(rt);
+        }
         if std::mem::take(&mut rt.check_requested) {
             rt.updater.check_now();
         } else if rt.startup_check {
@@ -254,11 +309,19 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
         let status = rt.status_override.as_ref().unwrap_or_else(|| rt.updater.status());
         rt.manual_window_open = result_window_open(rt.manual_window_open, status, rt.check_requested);
         sync_check_dialog(rt);
+        // Whether this copy installs a release itself is read once, when the first prompt shows.
+        if rt.installable.is_none() && rt.updater.prompt_open() {
+            rt.installable = Some(crate::updates_install::this_copy());
+        }
+        let words = rt.installable.as_ref().and_then(Option::as_ref).map(|_| download_and_install_words());
         // Production's update dialogs stood their buttons at the end edge, the main one filled.
         craft::ui::runtime::env::with_env(
             ui,
             |overrides| {
                 overrides.values.set(craft::ui::sections::DialogFooterLook::End);
+                if let Some(words) = words {
+                    overrides.words = Some(craft::ui::runtime::env::WordsOverride::Overlay(words));
+                }
             },
             |ui| rt.dialogs.run(ui),
         );
@@ -284,13 +347,27 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
         // handed over here.
         match action {
             Action::OpenUrl(url) => {
-                // Download of the release the prompt offered: its package, not its page.
-                let url = app.updates_rt.updater.available().filter(|r| r.html_url == url).map_or(url, download_url);
-                crate::links::open(app, ctx, &url)
+                // Download of the release the prompt offered: installed from the app where this copy can
+                // (Download and Install), else its package in the browser, not its page.
+                match app.updates_rt.updater.available().filter(|r| r.html_url == url).cloned() {
+                    Some(release) => {
+                        let copy = app.updates_rt.installable.clone().flatten();
+                        match copy.map(|copy| crate::updates_install::plan(&release, &copy)) {
+                            Some(Ok(plan)) => start_install(&mut app.updates_rt, ctx, plan, download_url(&release), clean),
+                            Some(Err(reason)) => {
+                                log::warn!("the update can't be installed from the app ({reason}); it downloads in the browser");
+                                crate::links::open(app, ctx, &download_url(&release));
+                            }
+                            None => crate::links::open(app, ctx, &download_url(&release)),
+                        }
+                    }
+                    None => crate::links::open(app, ctx, &url),
+                }
             }
             Action::Close => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
             _ => {}
         }
+        install_dialog(app, ui);
     }
 
     #[cfg(target_arch = "wasm32")]
@@ -309,6 +386,207 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
             app.updates_rt.manual_window_open = false;
         }
     }
+}
+
+/// The prompt's Download button as Download and Install, for a copy that installs a release itself.
+#[cfg(not(target_arch = "wasm32"))]
+fn download_and_install_words() -> craft::i18n::WordRows {
+    craft::i18n::WordRows::new().row(craft::i18n::Word::keyed("updateDialog.download", "Download"), tl!("Download and Install"))
+}
+
+/// Download and Install picked in the prompt: with unsaved work it asks for a save first and downloads
+/// nothing; else the package downloads on a thread of its own while the dialog shows its progress.
+#[cfg(not(target_arch = "wasm32"))]
+fn start_install(rt: &mut Runtime, ctx: &egui::Context, plan: crate::updates_install::Plan, fallback: String, clean: bool) {
+    use std::sync::{Arc, Mutex};
+    if !clean {
+        rt.install = Some(Install::SaveFirst);
+        return;
+    }
+    let stop = Arc::new(craft::update::Stop::default());
+    let progress = Arc::new(Mutex::new(crate::updates_install::Progress::default()));
+    let (tx, done) = std::sync::mpsc::channel();
+    let (thread_stop, thread_progress, thread_plan, repaint) = (stop.clone(), progress.clone(), plan.clone(), ctx.clone());
+    let spawned = std::thread::Builder::new().name("update-download".into()).spawn(move || {
+        let fetch = || {
+            let work = crate::updates_install::work_dir();
+            std::fs::create_dir_all(&work).map_err(|e| format!("couldn't make a folder for the download ({e})"))?;
+            let file = crate::updates_install::download(&thread_plan, &work, &thread_stop, &mut |now| {
+                if let Ok(mut shown) = thread_progress.lock() {
+                    *shown = now;
+                }
+                repaint.request_repaint();
+            })?;
+            Ok((file, work))
+        };
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(fetch)).unwrap_or_else(|_| Err("the download failed unexpectedly".into()));
+        let _ = tx.send(result);
+        repaint.request_repaint();
+    });
+    rt.install = Some(match spawned {
+        Ok(_) => Install::Downloading(Box::new(Download { plan, fallback, stop, progress, done, cancelling: false })),
+        Err(e) => Install::Failed { reason: format!("couldn't start the download ({e})"), fallback },
+    });
+}
+
+/// Shows the Download and Install dialog and moves it on: a finished download either waits for unsaved
+/// work to be saved or hands the update to the helper and closes the app.
+#[cfg(not(target_arch = "wasm32"))]
+fn install_dialog(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
+    use craft::ui::contract::{Bind, Props as _, Show as _, Sizing};
+    use craft::ui::dialog::Prompt;
+    use craft::ui::display::{Progress, Shade, Text};
+    use craft::ui::runtime::overlay::CloseReason;
+    use craft::ui::sections::{DialogRole, FooterButton};
+    use craft::ui::style::TypeRole;
+
+    let clean = !app.session.is_dirty();
+    let ctx = ui.ctx().clone();
+    let rt = &mut app.updates_rt;
+    let Some(state) = rt.install.take() else { return };
+    let app_name = ntm_brand::editor::PRODUCT;
+    let mut open = true;
+    let next = match state {
+        Install::Downloading(mut d) => match d.done.try_recv() {
+            Ok(Ok((file, work))) if !d.cancelling => match crate::updates_install::helper_job(&d.plan, file, work) {
+                Some(job) if clean => {
+                    rt.helper = Some(job);
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    Some(Install::Closing)
+                }
+                Some(_) => Some(Install::SaveFirst),
+                None => Some(Install::Failed { reason: "the app's folder couldn't be found".into(), fallback: d.fallback }),
+            },
+            Ok(Err(reason)) if !d.cancelling => {
+                let reason = if reason == craft::update::protocol::PAUSED {
+                    tl!("The connection was lost. Try again later; the part already downloaded is kept.").to_owned()
+                } else {
+                    reason
+                };
+                Some(Install::Failed { reason, fallback: d.fallback })
+            }
+            Ok(_) => None,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                Some(Install::Failed { reason: "the download stopped unexpectedly".into(), fallback: d.fallback })
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => {
+                let now = d.progress.lock().map(|p| *p).unwrap_or_default();
+                let mb = |bytes: u64| format!("{:.1}", bytes as f64 / 1_000_000.0);
+                let total = if now.total > 0 { now.total } else { d.plan.asset.size };
+                let fraction = if total > 0 { (now.done as f64 / total as f64).clamp(0.0, 1.0) as f32 } else { 0.0 };
+                let reading = tlf!("{done} MB of {total} MB", done = mb(now.done), total = mb(total));
+                let status = if d.cancelling {
+                    tl!("Cancelling…").to_owned()
+                } else if now.reconnecting {
+                    tl!("The connection was lost. Trying again…").to_owned()
+                } else {
+                    tl!("It is checked against the release's checksums before anything is installed.").to_owned()
+                };
+                let answer = if d.cancelling {
+                    FooterButton::new(tl!("Cancelling…"), DialogRole::Cancel).key("stopping").enabled(false)
+                } else {
+                    FooterButton::new(tl!("Cancel"), DialogRole::Cancel).key("cancel")
+                };
+                let shown = Prompt::new(tl!("Download and Install"), tlf!("Downloading {app} {version}…", app = app_name, version = d.plan.version))
+                    .automation_key("updateInstall")
+                    .opened(Bind::bound(&mut open))
+                    .extras(|ui| {
+                        // named with the reading under it, which is what automation and a screen reader are told
+                        Progress::new(fraction).sizing(Sizing::FillWidth).automation_key("updateInstall.progress").label(reading.clone()).show(ui);
+                        Text::new(reading.clone()).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
+                        Text::new(status.clone()).shade(Shade::Muted).show(ui);
+                    })
+                    .answers([answer])
+                    .show(ui);
+                let asked = !matches!(shown.closed, Some(CloseReason::Outside | CloseReason::FocusLeft(_)));
+                if (shown.picked.is_some() || shown.closed.is_some()) && asked && !d.cancelling {
+                    d.stop.cancel();
+                    d.cancelling = true;
+                }
+                ctx.request_repaint_after(std::time::Duration::from_millis(200));
+                Some(Install::Downloading(d))
+            }
+        },
+        Install::Failed { reason, fallback } => {
+            let shown = Prompt::new(tl!("The update couldn't be installed"), reason.clone())
+                .paragraph(tl!("Nothing was installed. You can download the update in your browser instead."))
+                .automation_key("updateInstall")
+                .opened(Bind::bound(&mut open))
+                .answers([
+                    FooterButton::new(tl!("Download in Browser"), DialogRole::Other).key("browser"),
+                    FooterButton::new(tl!("OK"), DialogRole::Accept).key("ok"),
+                ])
+                .show(ui);
+            match shown.picked {
+                Some(0) => {
+                    crate::links::open(app, &ctx, &fallback);
+                    None
+                }
+                Some(_) => None,
+                None if shown.closed.is_some() || !open => None,
+                None => Some(Install::Failed { reason, fallback }),
+            }
+        }
+        Install::SaveFirst => {
+            let shown = Prompt::new(tl!("Download and Install"), tl!("Save or close your open work first; the update restarts the app."))
+                .automation_key("updateInstall")
+                .opened(Bind::bound(&mut open))
+                .answers([FooterButton::new(tl!("OK"), DialogRole::Accept).key("ok")])
+                .show(ui);
+            (shown.picked.is_none() && shown.closed.is_none() && open).then_some(Install::SaveFirst)
+        }
+        Install::Closing => {
+            let shown = Prompt::new(tl!("Download and Install"), tlf!("The update installs once {app} has closed, and {app} opens again.", app = app_name))
+                .automation_key("updateInstall")
+                .opened(Bind::bound(&mut open))
+                .answers([FooterButton::new(tl!("OK"), DialogRole::Accept).key("ok")])
+                .show(ui);
+            (shown.picked.is_none() && shown.closed.is_none() && open).then_some(Install::Closing)
+        }
+    };
+    app.updates_rt.install = next;
+}
+
+/// At the desktop app's start: what the last Download and Install came to, from its helper's result
+/// file, shown in the check result dialog. The file is read once and removed. A failure names the log.
+#[cfg(not(target_arch = "wasm32"))]
+fn read_install_result(rt: &mut Runtime) {
+    use crate::updates_install::Outcome;
+    let work = crate::updates_install::work_dir();
+    let file = crate::updates_install::result_file(&work);
+    let Ok(text) = std::fs::read_to_string(&file) else { return };
+    let _ = std::fs::remove_file(&file);
+    let Some(outcome) = crate::updates_install::read_result(&text, env!("CARGO_PKG_VERSION")) else {
+        log::warn!("the last update left a result this version can't read");
+        return;
+    };
+    let app = ntm_brand::editor::PRODUCT;
+    let with_log = |text: String, log: &str| if log.is_empty() { text } else { format!("{text} {}", tlf!("The log is at {log}", log)) };
+    let status = match outcome {
+        Outcome::Updated { version, restart } => {
+            log::info!("the last update installed {version}");
+            // Nothing is left to look at: the package, the unpacked files and the logs go.
+            let _ = std::fs::remove_dir_all(&work);
+            Status::Updated(if restart { tlf!("{version} (restart Windows to finish)", version) } else { version })
+        }
+        Outcome::InstallerFailed { code, log } => {
+            log::warn!("the last update failed: msiexec ended with {code}");
+            Status::InstallFailed(with_log(tlf!("the installer stopped with code {code}.", code), &log))
+        }
+        Outcome::Failed { error, log } => {
+            log::warn!("the last update failed in its helper");
+            Status::InstallFailed(with_log(error, &log))
+        }
+        Outcome::NotClosed => {
+            log::warn!("the last update didn't run: the app didn't close in time");
+            Status::InstallFailed(tlf!("{app} didn't close in time, so nothing was installed.", app))
+        }
+        Outcome::StillOld { version, running, log } => {
+            log::warn!("the last update reported success but {running} still runs");
+            Status::InstallFailed(with_log(tlf!("the installer finished, but this copy is still {running}, not {version}.", running, version), &log))
+        }
+    };
+    rt.status_override = Some(status);
 }
 
 /// Whether the check result dialog shows this frame. It answers Help ▸ Check for Updates until the
@@ -355,6 +633,17 @@ fn sync_check_dialog(rt: &mut Runtime) {
 pub(crate) fn exiting(app: &mut FilmcraftApp) {
     #[cfg(not(target_arch = "wasm32"))]
     app.updates_rt.updater.start_pending_update();
+    // A verified Download and Install starts its helper, which waits for this process to end.
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(job) = app.updates_rt.helper.take() {
+        match crate::updates_install::start_helper(&job) {
+            Ok(()) => log::info!("the update helper started; it installs {} once the app has closed", job.version),
+            Err(e) => {
+                log::warn!("the update helper couldn't start: {e}");
+                crate::updates_install::record_failure(&job, &e);
+            }
+        }
+    }
     #[cfg(target_arch = "wasm32")]
     let _ = app;
 }
@@ -497,6 +786,69 @@ mod tests {
             })
             .collect();
         assert_eq!(opened, [Some(url.to_string())]);
+    }
+
+    /// A copy that installs releases itself offers Download and Install in the prompt. With unsaved work,
+    /// picking it asks for a save first and downloads nothing.
+    #[test]
+    #[cfg(not(target_arch = "wasm32"))]
+    fn download_and_install_asks_for_a_save_first() {
+        use crate::updates_install::{Installable, Kind};
+        let _english = crate::i18n::English::hold();
+        let ctx = egui::Context::default();
+        let mut app = FilmcraftApp::new(filmcraft_engine::Session::default(), &ctx);
+        app.session.execute("file.openDemoProject", serde_json::json!({})).unwrap();
+        app.session.execute("sequence.addTracks", serde_json::json!({"video": 1})).unwrap();
+        assert!(app.session.is_dirty());
+        app.updates_rt.installable = Some(Some(Installable { kind: Kind::Portable, exe: std::path::PathBuf::from("app.exe"), scope: None }));
+        let repo = crate::UPDATE_APP.repo;
+        let tag = format!("{}v99.0.0", crate::release_feed::TAG_PREFIX);
+        let asset =
+            |name: String| craft::update::Asset { url: format!("https://github.com/{repo}/releases/download/{tag}/{name}"), name, size: 10, sha256: None };
+        offer_and_wait(
+            &mut app.updates_rt.updater,
+            craft::update::Release {
+                tag: tag.clone(),
+                version: craft::update::parse_version("99.0.0"),
+                html_url: format!("https://github.com/{repo}/releases/tag/{tag}"),
+                assets: vec![asset(format!("{}-99.0.0-windows-x64-portable.zip", ntm_brand::editor::EXE)), asset("SHA256SUMS.txt".into())],
+                ..Default::default()
+            },
+        );
+        crate::framework::install_headless(&ctx);
+        ctx.global_style_mut(|style| style.animation_time = 0.0);
+        fn texts(shape: &egui::Shape, out: &mut Vec<(String, egui::Pos2)>) {
+            match shape {
+                egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| texts(shape, out)),
+                egui::Shape::Text(t) => out.push((t.galley.text().to_owned(), t.pos + t.galley.rect.center().to_vec2())),
+                _ => {}
+            }
+        }
+        let frame = |app: &mut FilmcraftApp, events| {
+            crate::framework::before_input(&ctx, app);
+            let mut output = ctx.run_ui(
+                egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 700.0))), events, ..Default::default() },
+                |ui| show(app, ui),
+            );
+            output.textures_delta.clear();
+            let mut shown = Vec::new();
+            output.shapes.iter().for_each(|clipped| texts(&clipped.shape, &mut shown));
+            shown
+        };
+        frame(&mut app, vec![]);
+        let shown = frame(&mut app, vec![]);
+        let at = shown.iter().find(|(text, _)| text == "Download and Install").map(|(_, at)| *at).unwrap_or_else(|| panic!("the button: {shown:?}"));
+        assert!(!shown.iter().any(|(text, _)| text == "Download"), "the plain Download is renamed: {shown:?}");
+        frame(&mut app, vec![egui::Event::PointerMoved(at)]);
+        frame(&mut app, vec![egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE }]);
+        frame(&mut app, vec![egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE }]);
+        let mut shown = Vec::new();
+        for _ in 0..3 {
+            shown = frame(&mut app, vec![]);
+        }
+        assert!(matches!(app.updates_rt.install, Some(Install::SaveFirst)), "no download starts over unsaved work");
+        assert!(shown.iter().any(|(text, _)| text.contains("Save or close your open work first")), "{shown:?}");
+        assert!(app.updates_rt.helper.is_none());
     }
 
     /// Every status but Idle opens the result dialog by itself; Idle keeps it open only while a

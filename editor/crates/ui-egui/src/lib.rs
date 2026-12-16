@@ -93,6 +93,8 @@ pub mod sequence_tabs;
 mod shuttle;
 pub mod source_playback;
 pub mod state;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) mod updates_install;
 pub mod updates_ui;
 mod value_edit;
 pub mod widgets;

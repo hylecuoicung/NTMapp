@@ -75,6 +75,9 @@ rustix = { version = "1", default-features = false, features = ["std", "time"] }
 # the same clocks on Windows (GetThreadTimes / GetProcessTimes behind a safe API; MIT OR Apache-2.0)
 [target.'cfg(windows)'.dependencies]
 cpu-time = "1"
+# Download and Install reads which Windows Installer context the running copy is in (App Paths and the
+# uninstall records); the same crate and version craft-update reads them with (MIT).
+winreg = "0.55"
 
 [target.'cfg(all(not(target_arch = "wasm32"), any(not(unix), target_vendor = "apple", target_os = "android")))'.dependencies]
 # Read the preferred tags before matching regional Chinese aliases.
