@@ -32,6 +32,9 @@ pub(crate) const PORTABLE_SUFFIX: &str = "-windows-x64-portable.zip";
 const PORTABLE_MARKER: &str = filmcraft_engine::autosave::PORTABLE_MARKER;
 /// The portable copy's own data folder, beside its exe: the update never touches it.
 const DATA_FOLDER: &str = "data";
+/// What craft-update's download says when the file fails its checksum twice (it deletes the file).
+const CRAFT_MISMATCH: &str = "the download doesn't match its published checksum, so it wasn't installed";
+
 /// The largest `SHA256SUMS.txt` read.
 const MAX_SUMS: usize = 1 << 20;
 /// How long the helper waits for the app to end before it gives up, in seconds.
@@ -80,11 +83,11 @@ pub(crate) fn pick_asset<'a>(release: &'a Release, kind: Kind, stem: &str) -> Op
 /// `repo`'s release `release.tag` for their names. Any other link (another repository, another release,
 /// another host, an extra path) refuses the update.
 pub(crate) fn checked_links<'a>(repo: &str, release: &'a Release, asset: &Asset) -> Result<&'a Asset, String> {
-    let sums = release.sums_asset().ok_or("the release has no SHA256SUMS.txt, so its download can't be checked")?;
+    let sums = release.sums_asset().ok_or_else(|| not_listed(&asset.name))?;
     for a in [asset, sums] {
         let expected = craft::update::release::expected_download_url(repo, &release.tag, &a.name);
         if !expected.is_some_and(|expected| craft::update::release::same_download_url(&a.url, &expected)) {
-            return Err(format!("the download link of {} isn't the one its release publishes", a.name));
+            return Err(tlf!("The download link of {file} is not this app's release download, so it was not used.", file = a.name));
         }
     }
     Ok(sums)
@@ -92,21 +95,32 @@ pub(crate) fn checked_links<'a>(repo: &str, release: &'a Release, asset: &Asset)
 
 /// The checksum `SHA256SUMS.txt` (`sums`) lists for `name`. A missing line refuses the file.
 pub(crate) fn expected_sha(sums: &str, name: &str) -> Result<String, String> {
-    craft::update::release::parse_sha256sums(sums)
-        .into_iter()
-        .find(|(_, listed)| listed == name)
-        .map(|(sha, _)| sha)
-        .ok_or_else(|| format!("SHA256SUMS.txt has no checksum for {name}, so it isn't installed"))
+    craft::update::release::parse_sha256sums(sums).into_iter().find(|(_, listed)| listed == name).map(|(sha, _)| sha).ok_or_else(|| not_listed(name))
+}
+
+/// The refusal of a `file` that `SHA256SUMS.txt` doesn't list (or that has no list at all).
+fn not_listed(file: &str) -> String {
+    tlf!("SHA256SUMS.txt does not list {file}, so it was not installed.", file)
+}
+
+/// The refusal of a `file` that doesn't match its published checksum; it was deleted.
+fn mismatch(file: &str) -> String {
+    tlf!("{file} does not match its published checksum, so it was deleted and not installed.", file)
+}
+
+/// A download error (`why`) other than the checks above, as the failure dialog says it.
+pub(crate) fn download_failed(why: &str) -> String {
+    tlf!("The download failed: {why}", why)
 }
 
 /// Checks the downloaded `file` against `sha`. A file that doesn't match is deleted.
 pub(crate) fn verify_file(file: &Path, sha: &str) -> Result<(), String> {
-    let actual = craft::update::http::sha256_file(file)?;
+    let actual = craft::update::http::sha256_file(file).map_err(|why| download_failed(&why))?;
     if actual.eq_ignore_ascii_case(sha) {
         return Ok(());
     }
     let _ = std::fs::remove_file(file);
-    Err("the download doesn't match its published checksum, so it isn't installed".into())
+    Err(mismatch(&file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()))
 }
 
 /// The Windows Installer context of the MSI copy at `exe`, or why it can't be told. `app_paths` holds each
@@ -141,12 +155,21 @@ pub(crate) fn resolve_scope(
 /// Whether two Windows paths name the same file: without regard to case or to the `\\?\` prefix, and
 /// with `/` read as `\`.
 fn same_windows_path(a: &Path, b: &Path) -> bool {
-    fn plain(p: &Path) -> String {
-        let text = p.to_string_lossy().replace('/', "\\");
-        let text = text.trim().trim_matches('"');
-        text.strip_prefix(r"\\?\").unwrap_or(text).to_lowercase()
-    }
-    plain(a) == plain(b)
+    plain_windows_path(a) == plain_windows_path(b)
+}
+
+/// Whether `path` is `dir` or inside it, read as Windows paths.
+fn inside_windows_path(path: &Path, dir: &Path) -> bool {
+    let (path, dir) = (plain_windows_path(path), plain_windows_path(dir));
+    let dir = dir.trim_end_matches('\\');
+    path == dir || path.strip_prefix(dir).is_some_and(|rest| rest.starts_with('\\'))
+}
+
+/// `p` as Windows compares it: backslashes, no quotes or `\\?\` prefix, any case.
+fn plain_windows_path(p: &Path) -> String {
+    let text = p.to_string_lossy().replace('/', "\\");
+    let text = text.trim().trim_matches('"');
+    text.strip_prefix(r"\\?\").unwrap_or(text).to_lowercase()
 }
 
 /// What the helper does once the app has ended.
@@ -463,11 +486,13 @@ pub(crate) fn record_failure(job: &HelperJob, error: &str) {
     let _ = std::fs::write(job.result_file(), text);
 }
 
-/// Starts the helper for `job`. It runs on after the app has ended.
+/// Starts the helper for `job`. It runs on after the app has ended. The error says why, as the next start
+/// tells it.
 pub(crate) fn start_helper(job: &HelperJob) -> Result<(), String> {
-    let script = helper_script(job, &format!("{}.exe", ntm_brand::editor::EXE))?;
+    let not_started = |why: String| tlf!("The installer could not be started: {why}", why);
+    let script = helper_script(job, &format!("{}.exe", ntm_brand::editor::EXE)).map_err(not_started)?;
     let _ = std::fs::remove_file(job.result_file());
-    spawn_powershell(&powershell_arguments(&script))
+    spawn_powershell(&powershell_arguments(&script)).map_err(not_started)
 }
 
 #[cfg(windows)]
@@ -490,14 +515,27 @@ pub(crate) struct Plan {
     pub copy: Installable,
 }
 
+/// Why a release can't be installed from the app.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Refusal {
+    /// The release has no package this copy can install: the browser link is kept, as before.
+    NoPackage(String),
+    /// The package or its checksum list can't be trusted: the failure dialog says why.
+    Refused(String),
+}
+
 /// The plan for installing `release` in `copy`: its package for the copy's kind, with both links checked
-/// against this app's repository. An error keeps the browser link.
-pub(crate) fn plan(release: &Release, copy: &Installable) -> Result<Plan, String> {
-    let asset = pick_asset(release, copy.kind, ntm_brand::editor::EXE).ok_or("the release has no package for this kind of installation")?;
+/// against this app's repository.
+pub(crate) fn plan(release: &Release, copy: &Installable) -> Result<Plan, Refusal> {
+    let stem = ntm_brand::editor::EXE;
+    let no_package = |file: &str| Refusal::NoPackage(tlf!("The release has no {file} for this copy.", file));
+    let expected = format!("{stem}-{}{}", release.version_label(), copy.kind.suffix());
+    let asset = pick_asset(release, copy.kind, stem).ok_or_else(|| no_package(&expected))?;
+    // A package of unknown size can't be checked while it downloads.
     if asset.size == 0 {
-        return Err("the release doesn't say how big its package is".into());
+        return Err(no_package(&asset.name));
     }
-    let sums = checked_links(crate::UPDATE_APP.repo, release, asset)?;
+    let sums = checked_links(crate::UPDATE_APP.repo, release, asset).map_err(Refusal::Refused)?;
     Ok(Plan { asset: asset.clone(), sums: sums.clone(), version: release.version_label(), copy: copy.clone() })
 }
 
@@ -514,8 +552,14 @@ pub(crate) struct Progress {
 /// verified file's path. `stop` cancels it; `progress` hears how far it is. A file that doesn't match its
 /// checksum is deleted and never returned.
 pub(crate) fn download(plan: &Plan, work: &Path, stop: &craft::update::Stop, progress: &mut dyn FnMut(Progress)) -> Result<PathBuf, String> {
-    let http = craft::update::Http::new(&format!("{}/Update", crate::UPDATE_APP.name))?;
-    let sums = http.get_bytes(&plan.sums.url, MAX_SUMS)?.ok_or("the release's SHA256SUMS.txt is missing")?;
+    // Pausing and cancelling pass through as they are: the dialog tells them apart.
+    let failed = |why: String| match why.as_str() {
+        craft::update::protocol::PAUSED | craft::update::protocol::CANCELLED => why,
+        CRAFT_MISMATCH => mismatch(&plan.asset.name),
+        _ => download_failed(&why),
+    };
+    let http = craft::update::Http::new(&format!("{}/Update", crate::UPDATE_APP.name)).map_err(failed)?;
+    let sums = http.get_bytes(&plan.sums.url, MAX_SUMS).map_err(failed)?.ok_or_else(|| not_listed(&plan.asset.name))?;
     let sha = expected_sha(&String::from_utf8_lossy(&sums), &plan.asset.name)?;
     stop.check()?;
     let dest = work.join(&plan.asset.name);
@@ -524,18 +568,24 @@ pub(crate) fn download(plan: &Plan, work: &Path, stop: &craft::update::Stop, pro
             craft::update::http::Transfer::Bytes { done, total } => Progress { done, total, reconnecting: false },
             craft::update::http::Transfer::Reconnecting { done, total } => Progress { done, total, reconnecting: true },
         })
-    })?;
+    })
+    .map_err(failed)?;
     verify_file(&dest, &sha)?;
     Ok(dest)
 }
 
-/// The helper job for a verified `package` of `plan`, for this process.
-pub(crate) fn helper_job(plan: &Plan, package: PathBuf, work: PathBuf) -> Option<HelperJob> {
-    Some(HelperJob {
+/// The helper job for a verified `package` of `plan`, for this process. Refused when the copy's folder
+/// can't be told, or when `work` is inside it: the install would replace the files it runs from.
+pub(crate) fn helper_job(plan: &Plan, package: PathBuf, work: PathBuf) -> Result<HelperJob, String> {
+    let install_dir = plan.copy.exe.parent().filter(|dir| !dir.as_os_str().is_empty()).ok_or_else(|| tl!("The app's folder couldn't be found.").to_owned())?;
+    if inside_windows_path(&work, install_dir) {
+        return Err(tl!("The temporary folder is inside the program folder, so the update was not installed.").to_owned());
+    }
+    Ok(HelperJob {
         pid: std::process::id(),
         kind: plan.copy.kind,
         package,
-        install_dir: plan.copy.exe.parent()?.to_path_buf(),
+        install_dir: install_dir.to_path_buf(),
         exe: plan.copy.exe.clone(),
         scope: plan.copy.scope,
         work,
@@ -684,9 +734,30 @@ mod tests {
         let p = plan(&r, &copy).unwrap();
         assert_eq!(p.asset.name, format!("{stem}-0.30.0-windows-x64.msi"));
         assert_eq!(p.version, "0.30.0");
-        assert!(plan(&r, &Installable { kind: Kind::Portable, scope: None, ..copy.clone() }).is_err(), "no portable package");
+        // no package for the copy keeps the browser link; a package that can't be trusted is refused
+        assert!(matches!(plan(&r, &Installable { kind: Kind::Portable, scope: None, ..copy.clone() }), Err(Refusal::NoPackage(_))), "no portable package");
+        let mut foreign = r.clone();
+        foreign.assets[1].url = "https://evil.example/SHA256SUMS.txt".into();
+        assert!(matches!(plan(&foreign, &copy), Err(Refusal::Refused(_))));
         r.assets[0].size = 0;
         assert!(plan(&r, &copy).is_err(), "a package of unknown size");
+    }
+
+    #[test]
+    fn the_update_is_never_handed_to_a_helper_working_inside_the_program_folder() {
+        let r = release();
+        let asset = pick_asset(&r, Kind::Portable, "pixeldigital-editor").unwrap().clone();
+        // `/` so the folder is read the same on the host running the test
+        let exe = PathBuf::from("C:/Program Files/Pixel Digital Editor/pixeldigital-editor.exe");
+        let copy = Installable { kind: Kind::Portable, exe, scope: None };
+        let p = Plan { asset, sums: Asset::default(), version: "0.30.0".into(), copy };
+        let job = |work: &str| helper_job(&p, PathBuf::from(r"C:\x.zip"), PathBuf::from(work));
+        assert!(job(r"C:\Users\Lan\AppData\Local\Temp\pixeldigital-editor-update").is_ok());
+        assert!(job(r"C:\Program Files\Pixel Digital Editor Old\update").is_ok(), "a neighbouring folder is apart");
+        assert!(job(r"C:\Program Files\Pixel Digital Editor\tmp\pixeldigital-editor-update").is_err());
+        assert!(job(r"c:/program files/pixel digital editor/TMP").is_err(), "Windows paths ignore case and slash");
+        let nowhere = Plan { copy: Installable { exe: PathBuf::from("pixeldigital-editor.exe"), ..p.copy.clone() }, ..p.clone() };
+        assert!(helper_job(&nowhere, PathBuf::from("x.zip"), PathBuf::from("work")).is_err(), "no folder to install into");
     }
 
     #[test]

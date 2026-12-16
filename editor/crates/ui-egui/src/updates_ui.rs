@@ -354,9 +354,13 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
                         let copy = app.updates_rt.installable.clone().flatten();
                         match copy.map(|copy| crate::updates_install::plan(&release, &copy)) {
                             Some(Ok(plan)) => start_install(&mut app.updates_rt, ctx, plan, download_url(&release), clean),
-                            Some(Err(reason)) => {
+                            Some(Err(crate::updates_install::Refusal::NoPackage(reason))) => {
                                 log::warn!("the update can't be installed from the app ({reason}); it downloads in the browser");
                                 crate::links::open(app, ctx, &download_url(&release));
+                            }
+                            Some(Err(crate::updates_install::Refusal::Refused(reason))) => {
+                                log::warn!("the update can't be installed from the app: {reason}");
+                                app.updates_rt.install = Some(Install::Failed { reason, fallback: download_url(&release) });
                             }
                             None => crate::links::open(app, ctx, &download_url(&release)),
                         }
@@ -410,7 +414,7 @@ fn start_install(rt: &mut Runtime, ctx: &egui::Context, plan: crate::updates_ins
     let spawned = std::thread::Builder::new().name("update-download".into()).spawn(move || {
         let fetch = || {
             let work = crate::updates_install::work_dir();
-            std::fs::create_dir_all(&work).map_err(|e| format!("couldn't make a folder for the download ({e})"))?;
+            std::fs::create_dir_all(&work).map_err(|e| crate::updates_install::download_failed(&e.to_string()))?;
             let file = crate::updates_install::download(&thread_plan, &work, &thread_stop, &mut |now| {
                 if let Ok(mut shown) = thread_progress.lock() {
                     *shown = now;
@@ -419,13 +423,16 @@ fn start_install(rt: &mut Runtime, ctx: &egui::Context, plan: crate::updates_ins
             })?;
             Ok((file, work))
         };
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(fetch)).unwrap_or_else(|_| Err("the download failed unexpectedly".into()));
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(fetch)).unwrap_or_else(|panic| {
+            let why = panic.downcast_ref::<&str>().map(|s| s.to_string()).or_else(|| panic.downcast_ref::<String>().cloned()).unwrap_or_default();
+            Err(crate::updates_install::download_failed(&why))
+        });
         let _ = tx.send(result);
         repaint.request_repaint();
     });
     rt.install = Some(match spawned {
         Ok(_) => Install::Downloading(Box::new(Download { plan, fallback, stop, progress, done, cancelling: false })),
-        Err(e) => Install::Failed { reason: format!("couldn't start the download ({e})"), fallback },
+        Err(e) => Install::Failed { reason: crate::updates_install::download_failed(&e.to_string()), fallback },
     });
 }
 
@@ -449,13 +456,13 @@ fn install_dialog(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     let next = match state {
         Install::Downloading(mut d) => match d.done.try_recv() {
             Ok(Ok((file, work))) if !d.cancelling => match crate::updates_install::helper_job(&d.plan, file, work) {
-                Some(job) if clean => {
+                Ok(job) if clean => {
                     rt.helper = Some(job);
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                     Some(Install::Closing)
                 }
-                Some(_) => Some(Install::SaveFirst),
-                None => Some(Install::Failed { reason: "the app's folder couldn't be found".into(), fallback: d.fallback }),
+                Ok(_) => Some(Install::SaveFirst),
+                Err(reason) => Some(Install::Failed { reason, fallback: d.fallback }),
             },
             Ok(Err(reason)) if !d.cancelling => {
                 let reason = if reason == craft::update::protocol::PAUSED {
@@ -466,8 +473,8 @@ fn install_dialog(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
                 Some(Install::Failed { reason, fallback: d.fallback })
             }
             Ok(_) => None,
-            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                Some(Install::Failed { reason: "the download stopped unexpectedly".into(), fallback: d.fallback })
+            Err(e @ std::sync::mpsc::TryRecvError::Disconnected) => {
+                Some(Install::Failed { reason: crate::updates_install::download_failed(&e.to_string()), fallback: d.fallback })
             }
             Err(std::sync::mpsc::TryRecvError::Empty) => {
                 let now = d.progress.lock().map(|p| *p).unwrap_or_default();
@@ -482,6 +489,9 @@ fn install_dialog(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
                 } else {
                     tl!("It is checked against the release's checksums before anything is installed.").to_owned()
                 };
+                // A copy installed for everyone needs an administrator's yes from Windows before it installs.
+                let everyone =
+                    d.plan.copy.kind == crate::updates_install::Kind::Msi && d.plan.copy.scope == Some(craft::update::msi_context::MsiScope::PerMachine);
                 let answer = if d.cancelling {
                     FooterButton::new(tl!("Cancelling…"), DialogRole::Cancel).key("stopping").enabled(false)
                 } else {
@@ -495,6 +505,11 @@ fn install_dialog(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
                         Progress::new(fraction).sizing(Sizing::FillWidth).automation_key("updateInstall.progress").label(reading.clone()).show(ui);
                         Text::new(reading.clone()).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
                         Text::new(status.clone()).shade(Shade::Muted).show(ui);
+                        if everyone {
+                            Text::new(tl!("Windows will ask for permission, because the app is installed for everyone.").to_owned())
+                                .shade(Shade::Muted)
+                                .show(ui);
+                        }
                     })
                     .answers([answer])
                     .show(ui);
