@@ -4,7 +4,8 @@
 //! since it holds more than one app and brand. The build is not code-signed, so the updater's
 //! prompt offers Download, not Update and Restart; Download opens this copy's package of the
 //! release ([`download_url`]: the installer, or the portable zip) instead of the release page. On Windows, an
-//! installed or portable copy downloads, checks and installs it from the app instead ([`crate::update_install`]).
+//! installed or portable copy offers Download and Install instead, which downloads, checks and installs it from the
+//! app ([`crate::update_install`]).
 
 use serde_json::Value;
 
@@ -134,6 +135,8 @@ pub(crate) fn show(app: &mut PhotocraftApp, ctx: &egui::Context) {
         }
         None => return,
     };
+    let prompt_open = app.updates_rt.updater.as_ref().is_some_and(|u| u.prompt_open());
+    crate::update_install::note_prompt(&mut app.updates_rt.install, prompt_open);
     match action {
         Action::None => {}
         Action::OpenUrl(url) => {
@@ -188,6 +191,19 @@ pub(crate) fn show(app: &mut PhotocraftApp, ctx: &egui::Context) {
     } else if let Some(id) = app.updates_rt.result_dialog.take() {
         dialogs.cancel_by_id(ctx, id);
     }
+}
+
+/// NTMapp: the words the dialog host runs with, so the update prompt's Download reads Download and Install where
+/// this copy installs the update itself ([`crate::update_install::prompt_words`]). `None` changes nothing.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn prompt_words(app: &PhotocraftApp) -> Option<craft::i18n::WordRows> {
+    crate::update_install::prompt_words(&app.updates_rt.install)
+}
+
+/// The web build has no updater.
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn prompt_words(_app: &PhotocraftApp) -> Option<craft::i18n::WordRows> {
+    None
 }
 
 /// The updater's installation progress or error line, for `ui.inspect`.

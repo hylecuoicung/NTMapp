@@ -1,8 +1,8 @@
 //! NTMapp: Download and Install for the fork's unsigned Windows builds.
 //!
 //! craft-update installs an update itself only for a code-signed copy, so the update prompt of this unsigned build
-//! offers Download. On Windows, when this copy is an installed MSI or the portable zip, Download opens the window
-//! here instead of the browser: it downloads this copy's package of the offered release into the temporary folder,
+//! offers Download. On Windows, when this copy is an installed MSI or the portable zip, the prompt's button reads
+//! Download and Install ([`prompt_words`]) and opens the window here instead of the browser: it downloads this copy's package of the offered release into the temporary folder,
 //! checks it against the release's `SHA256SUMS.txt`, starts a hidden PowerShell helper and closes the app. The helper
 //! waits for the app to exit, runs `msiexec` in the installed copy's own context (or unpacks the portable zip over
 //! the program folder, keeping the settings folder), writes what happened to a result file and starts the app again.
@@ -48,6 +48,8 @@ const RESULT_FILE: &str = "result.json";
 const PORTABLE_DATA_DIR: &str = "PhotoCraftData";
 /// How long the helper waits for the app to exit before it gives up, in seconds.
 const EXIT_WAIT_SECONDS: u32 = 600;
+/// The helper's message when the app did not exit in time ([`script`], [`report`]).
+const NOT_CLOSED: &str = "the app did not close";
 
 /// How this copy is installed, when this updater can replace it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -317,7 +319,7 @@ pub(crate) fn script(h: &Helper) -> Result<String, String> {
          }}\n\
          try {{\n\
          \x20 $app = Get-Process -Id {pid} -ErrorAction SilentlyContinue\n\
-         \x20 if ($app -and -not $app.WaitForExit({wait_ms})) {{ Write-Result $false -1 'the app did not close'; exit 1 }}\n\
+         \x20 if ($app -and -not $app.WaitForExit({wait_ms})) {{ Write-Result $false -1 {not_closed}; exit 1 }}\n\
          {body}\
          }} catch {{\n\
          \x20 Write-Result $false -1 $_.Exception.Message\n\
@@ -333,6 +335,7 @@ pub(crate) fn script(h: &Helper) -> Result<String, String> {
         log = ps_literal(&log),
         pid = h.pid,
         wait_ms = u64::from(EXIT_WAIT_SECONDS) * 1000,
+        not_closed = ps_literal(NOT_CLOSED),
         body = indent(&body),
     ))
 }
@@ -379,42 +382,50 @@ pub(crate) fn take_outcome(path: &Path) -> Option<Outcome> {
     serde_json::from_str(text.trim_start_matches('\u{feff}')).ok()
 }
 
-/// What the next start says about `outcome`, run as version `running`: a notice's title and lines (English keys)
-/// with the values to fill in, and whether it is a failure.
-pub(crate) fn report(outcome: &Outcome, running: &str) -> (&'static str, Vec<&'static str>, Vec<(String, String)>, bool) {
-    let args = vec![
-        ("version".to_owned(), outcome.version.clone()),
-        ("running".to_owned(), running.to_owned()),
-        ("code".to_owned(), outcome.code.to_string()),
-        ("message".to_owned(), outcome.message.clone()),
-        ("log".to_owned(), outcome.log.clone()),
-    ];
+/// What the next start says about `outcome`, run as version `running`: a notice's title (an English key, translated
+/// when shown) with the values to fill in (already translated), and whether it is a failure. The words are craft's update result words, as the Editor shows
+/// them: `{app} updated to {version}.` and `The update could not be installed: {reason}`.
+pub(crate) fn report(outcome: &Outcome, running: &str) -> (&'static str, Vec<(String, String)>, bool) {
+    let app = ntm_brand::photo::PRODUCT;
     let installed = craft::update::parse_version(&outcome.version);
     let same = installed.is_some() && installed == craft::update::parse_version(running);
     if outcome.ok && same {
-        let restart = matches!(outcome.code, 1641 | 3010);
-        let lines = if restart { vec!["Restart Windows to finish the update."] } else { Vec::new() };
-        return ("Updated to {version}.", lines, args, false);
+        let version = if matches!(outcome.code, 1641 | 3010) {
+            crate::i18n::fmt(tl!("{version} (restart Windows to finish)"), &[("version", &outcome.version)])
+        } else {
+            outcome.version.clone()
+        };
+        return ("{app} updated to {version}.", vec![("app".to_owned(), app.to_owned()), ("version".to_owned(), version)], false);
     }
-    let line = if outcome.ok {
-        "The installer finished, but this copy is still version {running}. Details are in {log}."
+    let (reason, log) = if outcome.ok {
+        (
+            crate::i18n::fmt(
+                tl!("the installer finished, but this copy is still {running}, not {version}."),
+                &[("running", running), ("version", &outcome.version)],
+            ),
+            true,
+        )
+    } else if outcome.message == NOT_CLOSED {
+        (crate::i18n::fmt(tl!("{app} didn't close in time, so nothing was installed."), &[("app", app)]), false)
     } else if outcome.kind == "msi" && outcome.code >= 0 {
-        "Windows Installer stopped with code {code}. Details are in {log}."
+        (crate::i18n::fmt(tl!("the installer stopped with code {code}."), &[("code", &outcome.code.to_string())]), true)
     } else {
-        "{message}. Details are in {log}."
+        (outcome.message.clone(), true)
     };
-    ("The update to {version} did not install.", vec![line], args, true)
+    let reason =
+        if log && !outcome.log.is_empty() { format!("{reason} {}", crate::i18n::fmt(tl!("The log is at {log}"), &[("log", &outcome.log)])) } else { reason };
+    ("The update could not be installed: {reason}", vec![("reason".to_owned(), reason)], true)
 }
 
 /// At start, once: says how the update the helper ran ended, when it ran one. A failure stays until dismissed.
 pub(crate) fn report_outcome(app: &mut PhotocraftApp) {
     let Some(outcome) = take_outcome(&work_dir().join(RESULT_FILE)) else { return };
-    let (title, lines, args, failed) = report(&outcome, photocraft_engine::build_info::VERSION);
+    let (title, args, failed) = report(&outcome, photocraft_engine::build_info::VERSION);
     let id = app.ui.alloc_id();
     app.ui.notices.push(crate::notices::Notice {
         id,
         title: title.into(),
-        lines: lines.into_iter().map(str::to_owned).collect(),
+        lines: Vec::new(),
         tone: if failed { crate::notices::Tone::Bad } else { crate::notices::Tone::Good },
         dismiss_pref: None,
         args,
@@ -581,9 +592,19 @@ fn download(package: &Package, tag: &str, stop: &Stop, report: &mut dyn FnMut(Pr
             craft::update::http::Transfer::Reconnecting { done, total } => Progress::Reconnecting { done, total },
         })
     })
-    .map_err(failed)?;
+    .map_err(download_error)?;
     verify(&dest, &sha).map_err(|r| r.text())?;
     Ok(dest)
+}
+
+/// What the window says when the package's download ends in `error`: a connection that stayed down pauses it
+/// (craft keeps the part already downloaded).
+pub(crate) fn download_error(error: String) -> String {
+    if error == craft::update::protocol::PAUSED {
+        tl!("The connection was lost. Try again later; the part already downloaded is kept.").to_owned()
+    } else {
+        crate::i18n::fmt(tl!("The download failed: {why}"), &[("why", &error)])
+    }
 }
 
 /// Starts the helper ([`script`]) without waiting for it.
@@ -598,17 +619,26 @@ fn spawn_helper(helper: &Helper) -> Result<(), String> {
     craft::update::process::spawn_detached(cmd)
 }
 
-/// One Download and Install, from the prompt's Download to the app closing.
+/// Where one Download and Install stands.
+enum Phase {
+    /// Unsaved work holds it back; nothing was downloaded.
+    SaveFirst,
+    /// The package is downloading; `cancelling` once Cancel was picked.
+    Downloading { download: Download, cancelling: bool },
+    /// The helper started and the app was asked to close.
+    Closing,
+    /// It cannot be installed from here, for this reason.
+    Failed(String),
+}
+
+/// One Download and Install, from the prompt's button to the app closing.
 pub(crate) struct Job {
     release: Release,
     kind: InstallKind,
-    package: Package,
+    /// This copy's package; `None` when the release's links were refused.
+    package: Option<Package>,
     window: craft::ui::dialog::DialogId,
-    download: Option<Download>,
-    /// What the window shows instead of the download, once it failed.
-    failed: Option<String>,
-    /// The helper started and the app was asked to close.
-    closing: bool,
+    phase: Phase,
 }
 
 /// The update installer's state in the app.
@@ -617,38 +647,110 @@ pub(crate) struct State {
     job: Option<Job>,
     /// The last update's result file was read.
     reported: bool,
+    /// How this copy is installed, read once when the first update prompt shows (`None` until then).
+    kind: Option<Option<InstallKind>>,
+    /// The updater's prompt is open.
+    prompt_open: bool,
 }
 
-/// The prompt's Download of `release`: opens the update window and returns `true` when this copy installs updates
-/// from here, else `false` (the caller opens the browser).
+/// Each pass of the updater: whether its prompt is open and, the first time it is, how this copy is installed.
+pub(crate) fn note_prompt(state: &mut State, prompt_open: bool) {
+    state.prompt_open = prompt_open;
+    if prompt_open && state.kind.is_none() {
+        state.kind = Some(current_kind());
+    }
+}
+
+/// The words the update prompt shows with: its Download reads Download and Install where this copy installs the
+/// update itself, as in the Editor; only while the prompt is open. `None` keeps craft's words.
+pub(crate) fn prompt_words(state: &State) -> Option<craft::i18n::WordRows> {
+    if !state.prompt_open {
+        return None;
+    }
+    state.kind.flatten()?;
+    Some(craft::i18n::WordRows::new().row(craft::i18n::Word::keyed("updateDialog.download", "Download"), tl!("Download and Install")))
+}
+
+/// What Download and Install of a release does first.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Opening {
+    /// The release has no file for this copy: the browser, as before.
+    Browser,
+    /// The release's links were refused; the window says why.
+    Failed(String),
+    /// Unsaved work: the window asks for a save first.
+    SaveFirst(Package),
+    /// Download this package.
+    Download(Package),
+}
+
+/// What Download and Install of `release` does first for a copy installed as `kind`, with or without unsaved work.
+pub(crate) fn opening(release: &Release, kind: InstallKind, unsaved: bool) -> Opening {
+    match package_for(release, kind, crate::UPDATE_APP.repo, ntm_brand::photo::EXE) {
+        Err(Refusal::NoPackage(_)) => Opening::Browser,
+        Err(refusal) => Opening::Failed(refusal.text()),
+        Ok(package) if unsaved => Opening::SaveFirst(package),
+        Ok(package) => Opening::Download(package),
+    }
+}
+
+/// The prompt's Download and Install of `release`: opens the window and returns `true` when this copy installs
+/// updates from here, else `false` (the caller opens the browser).
 pub(crate) fn offer(app: &mut PhotocraftApp, state: &mut State, release: &Release) -> bool {
-    let Some(kind) = current_kind() else { return false };
+    let kind = *state.kind.get_or_insert_with(current_kind);
+    let Some(kind) = kind else { return false };
     offer_as(app, state, release, kind)
 }
 
 /// [`offer`] for a copy installed as `kind`.
 pub(crate) fn offer_as(app: &mut PhotocraftApp, state: &mut State, release: &Release, kind: InstallKind) -> bool {
-    let (package, failed) = match package_for(release, kind, crate::UPDATE_APP.repo, ntm_brand::photo::EXE) {
-        Ok(package) => (package, None),
-        // A release without this copy's file goes to the browser, as before.
-        Err(Refusal::NoPackage(_)) => return false,
-        Err(refusal) => (Package { asset: Asset::default(), sums: Asset::default() }, Some(refusal.text())),
+    let (package, phase) = match opening(release, kind, app.has_unsaved_work()) {
+        Opening::Browser => return false,
+        Opening::Failed(why) => (None, Phase::Failed(why)),
+        Opening::SaveFirst(package) => (Some(package), Phase::SaveFirst),
+        Opening::Download(package) => {
+            let download = start_download(package.clone(), release.tag.clone());
+            (Some(package), Phase::Downloading { download, cancelling: false })
+        }
     };
-    let view = match &failed {
-        Some(why) => dialog::View::Failed(why.clone()),
-        None => confirm_view(app, release, kind),
-    };
-    let window = app.framework.dialogs.open(dialog::InstallDialog::new(view));
-    state.job = Some(Job { release: release.clone(), kind, package, window, download: None, failed, closing: false });
+    if let Some(old) = state.job.take() {
+        if let Phase::Downloading { download, .. } = &old.phase {
+            download.cancel();
+        }
+        app.framework.dialogs.close_by_id(old.window);
+    }
+    let window = app.framework.dialogs.open(dialog::InstallDialog::new(view(release, kind, package.as_ref(), &phase)));
+    state.job = Some(Job { release: release.clone(), kind, package, window, phase });
     true
 }
 
-fn confirm_view(app: &PhotocraftApp, release: &Release, kind: InstallKind) -> dialog::View {
-    dialog::View::Confirm { version: release.version_label(), unsaved: app.has_unsaved_work(), elevates: kind == InstallKind::Msi(MsiScope::PerMachine) }
+/// What the window shows for an update of `release` to a copy installed as `kind`, at `phase`.
+fn view(release: &Release, kind: InstallKind, package: Option<&Package>, phase: &Phase) -> dialog::View {
+    match phase {
+        Phase::SaveFirst => dialog::View::SaveFirst,
+        Phase::Downloading { download, cancelling } => {
+            let size = package.map_or(0, |p| p.asset.size);
+            let (done, total, reconnecting) = match download.progress() {
+                Progress::Bytes { done, total } => (done, total, false),
+                Progress::Reconnecting { done, total } => (done, total, true),
+                _ => (0, 0, false),
+            };
+            dialog::View::Downloading {
+                version: release.version_label(),
+                done,
+                total: if total > 0 { total } else { size },
+                reconnecting,
+                cancelling: *cancelling,
+                elevates: kind == InstallKind::Msi(MsiScope::PerMachine),
+            }
+        }
+        Phase::Closing => dialog::View::Closing,
+        Phase::Failed(why) => dialog::View::Failed(why.clone()),
+    }
 }
 
 /// Each pass, before the dialog host runs: answers the window, follows the download and, once the package is
-/// checked, starts the helper and closes the app. A cancelled window cancels the download.
+/// checked, starts the helper and closes the app. Closing the window during the download cancels it.
 pub(crate) fn pump(app: &mut PhotocraftApp, state: &mut State, ctx: &egui::Context) {
     if !state.reported {
         state.reported = true;
@@ -657,62 +759,69 @@ pub(crate) fn pump(app: &mut PhotocraftApp, state: &mut State, ctx: &egui::Conte
     let Some(job) = state.job.as_mut() else { return };
     let window = job.window;
     if let Some(answer) = app.framework.dialogs.take_by_id::<dialog::InstallDialog>(window) {
-        if let Some(download) = &job.download {
+        if let Phase::Downloading { download, .. } = &job.phase {
             download.cancel();
         }
         if answer.ok() == Some(dialog::Choice::Browser) {
-            let page = craft::update::release::safe_release_html_url(crate::UPDATE_APP.repo, &job.release.html_url);
-            let url =
-                if job.failed.is_none() && job.package.asset.url.starts_with("https://") { job.package.asset.url.clone() } else { page.unwrap_or_default() };
-            if !url.is_empty() {
+            let url = match &job.package {
+                Some(package) if package.asset.url.starts_with("https://") => Some(package.asset.url.clone()),
+                _ => craft::update::release::safe_release_html_url(crate::UPDATE_APP.repo, &job.release.html_url),
+            };
+            if let Some(url) = url {
                 let _ = crate::links::open(app, ctx, &url);
             }
         }
         state.job = None;
         return;
     }
-    if job.closing {
+    let cancel = app.framework.dialogs.get_mut_by_id::<dialog::InstallDialog>(window).is_some_and(dialog::InstallDialog::take_cancel);
+    let mut finished = false;
+    if let Phase::Downloading { download, cancelling } = &mut job.phase {
+        if cancel && !*cancelling {
+            download.cancel();
+            *cancelling = true;
+        }
+        let progress = download.progress();
+        let next = match progress {
+            // A cancelled download closes the window, whatever it came to.
+            Progress::Cancelled | Progress::Done(_) | Progress::Failed(_) if *cancelling => {
+                finished = true;
+                None
+            }
+            Progress::Failed(why) => Some(Phase::Failed(why)),
+            Progress::Done(_) if app.has_unsaved_work() => Some(Phase::SaveFirst),
+            Progress::Done(path) => Some(match install(app, job.kind, &job.release, path) {
+                Ok(()) => {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    Phase::Closing
+                }
+                Err(why) => Phase::Failed(why),
+            }),
+            _ => None,
+        };
+        if let Some(next) = next {
+            job.phase = next;
+        }
+    }
+    if finished {
+        app.framework.dialogs.cancel_by_id(ctx, window);
+        let _ = app.framework.dialogs.take_by_id::<dialog::InstallDialog>(window);
+        state.job = None;
         return;
     }
-    let requested = app.framework.dialogs.get_mut_by_id::<dialog::InstallDialog>(window).is_some_and(dialog::InstallDialog::take_request);
-    if requested && job.download.is_none() && job.failed.is_none() && !app.has_unsaved_work() {
-        job.download = Some(start_download(job.package.clone(), job.release.tag.clone()));
-    }
-    let view = match (&job.failed, &job.download) {
-        (Some(why), _) => dialog::View::Failed(why.clone()),
-        (None, None) => confirm_view(app, &job.release, job.kind),
-        (None, Some(download)) => match download.progress() {
-            Progress::Starting => dialog::View::Downloading { done: 0, total: job.package.asset.size, reconnecting: false },
-            Progress::Bytes { done, total } => dialog::View::Downloading { done, total, reconnecting: false },
-            Progress::Reconnecting { done, total } => dialog::View::Downloading { done, total, reconnecting: true },
-            Progress::Cancelled => dialog::View::Downloading { done: 0, total: 0, reconnecting: false },
-            Progress::Failed(why) => {
-                job.failed = Some(why.clone());
-                dialog::View::Failed(why)
-            }
-            Progress::Done(path) => match install(app, job, path) {
-                Ok(()) => {
-                    job.closing = true;
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                    dialog::View::Starting
-                }
-                Err(why) => {
-                    job.failed = Some(why.clone());
-                    dialog::View::Failed(why)
-                }
-            },
-        },
-    };
+    let view = view(&job.release, job.kind, job.package.as_ref(), &job.phase);
     if let Some(dialog) = app.framework.dialogs.get_mut_by_id::<dialog::InstallDialog>(window) {
         dialog.set_view(view);
     }
-    ctx.request_repaint_after(std::time::Duration::from_millis(200));
+    if matches!(job.phase, Phase::Downloading { .. }) {
+        ctx.request_repaint_after(std::time::Duration::from_millis(200));
+    }
 }
 
-/// Starts the helper for the checked package at `path`, unless work is unsaved.
-fn install(app: &PhotocraftApp, job: &Job, path: PathBuf) -> Result<(), String> {
+/// Starts the helper for the checked package at `path` of `release`, unless work is unsaved.
+fn install(app: &PhotocraftApp, kind: InstallKind, release: &Release, path: PathBuf) -> Result<(), String> {
     if app.has_unsaved_work() {
-        return Err(tl!("Save or close the documents with unsaved changes, then choose Help ▸ Check for Updates again.").to_owned());
+        return Err(tl!("Save or close your open work first; the update restarts the app.").to_owned());
     }
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let dir = exe.parent().map(Path::to_path_buf).unwrap_or_default();
@@ -720,10 +829,10 @@ fn install(app: &PhotocraftApp, job: &Job, path: PathBuf) -> Result<(), String> 
     if work.starts_with(&dir) {
         return Err(tl!("The temporary folder is inside the program folder, so the update was not installed.").to_owned());
     }
-    let step = match job.kind {
+    let step = match kind {
         InstallKind::Msi(scope) => Step::Msi { msi: path, scope },
         InstallKind::Portable => Step::Portable { zip: path, dir },
     };
-    let helper = Helper { pid: std::process::id(), exe, version: job.release.version_label(), work, step };
+    let helper = Helper { pid: std::process::id(), exe, version: release.version_label(), work, step };
     spawn_helper(&helper).map_err(|why| crate::i18n::fmt(tl!("The installer could not be started: {why}"), &[("why", &why)]))
 }

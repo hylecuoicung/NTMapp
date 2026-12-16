@@ -672,7 +672,15 @@ pub fn run(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     raw_options_ui::poll(app);
     alerts::feed_restored_warning(app, ui.ctx());
     find_replace_ui::show(app, ui.ctx());
-    app.framework.dialogs.run(ui);
+    // NTMapp: the update prompt's Download reads Download and Install where this copy installs the update itself.
+    match crate::updates_ui::prompt_words(app) {
+        Some(words) => craft::ui::runtime::env::with_env(
+            ui,
+            |set| set.words = Some(craft::ui::runtime::env::WordsOverride::Overlay(words)),
+            |ui| app.framework.dialogs.run(ui),
+        ),
+        None => app.framework.dialogs.run(ui),
+    }
     take_results(app, &ui.ctx().clone());
 }
 

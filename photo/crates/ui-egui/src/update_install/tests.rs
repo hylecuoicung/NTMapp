@@ -166,21 +166,31 @@ fn the_result_file_is_read_once_and_reported_plainly() {
     assert_eq!(take_outcome(&path), None);
     assert_eq!(outcome.log, log);
 
-    let (title, lines, args, failed) = report(&outcome, "99.0.0");
+    let arg = |args: &[(String, String)], key: &str| args.iter().find(|(k, _)| k == key).map(|(_, v)| v.clone()).unwrap_or_default();
+    let (title, args, failed) = report(&outcome, "99.0.0");
     assert!(failed);
-    assert_eq!(title, "The update to {version} did not install.");
-    assert_eq!(lines, ["Windows Installer stopped with code {code}. Details are in {log}."]);
-    assert!(args.contains(&("code".into(), "1603".into())) && args.contains(&("log".into(), log.into())));
+    assert_eq!(title, "The update could not be installed: {reason}");
+    let reason = arg(&args, "reason");
+    assert!(reason.contains("1603") && reason.ends_with(log), "the code, then where the log is: {reason}");
 
     let ok = |code| Outcome { version: "99.1.0".into(), kind: "msi".into(), ok: true, code, message: String::new(), log: log.into() };
-    assert_eq!(report(&ok(0), "99.1.0").0, "Updated to {version}.");
-    assert!(!report(&ok(0), "99.1.0").3);
-    assert_eq!(report(&ok(3010), "99.1.0").1, ["Restart Windows to finish the update."], "a restart-needed install says so");
-    let (_, lines, _, failed) = report(&ok(0), "99.0.0");
+    let (title, args, failed) = report(&ok(0), "99.1.0");
+    assert!(!failed);
+    assert_eq!(title, "{app} updated to {version}.");
+    assert_eq!(arg(&args, "version"), "99.1.0");
+    assert_eq!(arg(&args, "app"), ntm_brand::photo::PRODUCT);
+    let restart = arg(&report(&ok(3010), "99.1.0").1, "version");
+    assert!(restart.starts_with("99.1.0") && restart.contains("restart Windows"), "a restart-needed install says so: {restart}");
+    let (_, args, failed) = report(&ok(0), "99.0.0");
     assert!(failed, "an install that left the old version is no success");
-    assert_eq!(lines, ["The installer finished, but this copy is still version {running}. Details are in {log}."]);
+    let reason = arg(&args, "reason");
+    assert!(reason.contains("99.0.0") && reason.contains("99.1.0") && reason.ends_with(log), "{reason}");
     let portable = Outcome { kind: "portable".into(), ok: false, code: -1, message: "the zip has no ntmdigital-photo.exe at its root".into(), ..ok(0) };
-    assert_eq!(report(&portable, "99.0.0").1, ["{message}. Details are in {log}."]);
+    let reason = arg(&report(&portable, "99.0.0").1, "reason");
+    assert!(reason.starts_with(&portable.message) && reason.ends_with(log), "the helper's own words, then the log: {reason}");
+    let stuck = Outcome { message: NOT_CLOSED.into(), ..portable.clone() };
+    let reason = arg(&report(&stuck, "99.0.0").1, "reason");
+    assert!(reason.contains(ntm_brand::photo::PRODUCT) && !reason.contains(log), "nothing ran, so no log is named: {reason}");
 
     std::fs::write(&path, "not json").unwrap();
     assert_eq!(take_outcome(&path), None);
@@ -188,30 +198,48 @@ fn the_result_file_is_read_once_and_reported_plainly() {
 }
 
 #[test]
-fn download_opens_the_install_window_only_with_this_copys_file() {
-    let mut app = crate::PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
-    let mut state = State::default();
+fn download_and_install_downloads_only_this_copys_file_and_only_with_the_work_saved() {
     let mut r = release();
     r.assets.iter_mut().for_each(|a| a.name = a.name.replace("ntmdigital-photo", ntm_brand::photo::EXE));
     r.assets.iter_mut().for_each(|a| a.url = format!("https://github.com/{}/releases/download/{TAG}/{}", crate::UPDATE_APP.repo, a.name));
-    assert!(offer_as(&mut app, &mut state, &r, InstallKind::Portable));
-    let job = state.job.as_ref().expect("a job");
-    let view = app.framework.dialogs.get_by_id::<dialog::InstallDialog>(job.window).and_then(|d| d.json_fields()).unwrap();
-    assert_eq!(view["state"], "confirm");
-    assert_eq!(view["unsaved"], false);
+    let zip = format!("{}-99.1.0{PORTABLE_SUFFIX}", ntm_brand::photo::EXE);
+    assert!(matches!(opening(&r, InstallKind::Portable, false), Opening::Download(p) if p.asset.name == zip));
+    assert!(matches!(opening(&r, InstallKind::Portable, true), Opening::SaveFirst(_)), "unsaved work downloads nothing");
+    let mut bare = r.clone();
+    bare.assets.clear();
+    assert_eq!(opening(&bare, InstallKind::Portable, false), Opening::Browser, "no file for this copy: the browser, as before");
 
     let mut foreign = r.clone();
     foreign.assets.iter_mut().for_each(|a| a.url = a.url.replace(crate::UPDATE_APP.repo, "someone/else"));
+    assert!(matches!(opening(&foreign, InstallKind::Portable, false), Opening::Failed(_)));
     let mut app = crate::PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     let mut state = State::default();
     assert!(offer_as(&mut app, &mut state, &foreign, InstallKind::Portable), "a foreign link is refused in the window");
     let window = state.job.as_ref().unwrap().window;
     let view = app.framework.dialogs.get_by_id::<dialog::InstallDialog>(window).and_then(|d| d.json_fields()).unwrap();
     assert_eq!(view["state"], "failed");
+    assert!(!offer_as(&mut app, &mut state, &bare, InstallKind::Portable));
+}
 
-    let mut bare = r.clone();
-    bare.assets.clear();
+#[test]
+fn the_prompt_says_download_and_install_only_where_this_copy_installs_it() {
     let mut state = State::default();
-    assert!(!offer_as(&mut app, &mut state, &bare, InstallKind::Portable), "no file for this copy: the browser, as before");
-    assert!(state.job.is_none());
+    note_prompt(&mut state, false);
+    assert!(prompt_words(&state).is_none());
+    state.kind = Some(Some(InstallKind::Portable));
+    assert!(prompt_words(&state).is_none(), "not while the prompt is closed");
+    note_prompt(&mut state, true);
+    let words = prompt_words(&state).expect("an installable copy renames the button");
+    assert_eq!(words.text(craft::i18n::Word::keyed("updateDialog.download", "Download")), Some("Download and Install"));
+    state.kind = Some(None);
+    assert!(prompt_words(&state).is_none(), "a copy that can't install keeps Download");
+}
+
+#[test]
+fn a_download_that_pauses_for_good_says_the_part_is_kept() {
+    let paused = download_error(craft::update::protocol::PAUSED.into());
+    let other = download_error("timed out".into());
+    assert_ne!(paused, other);
+    assert!(paused.contains("kept") && !paused.contains(craft::update::protocol::PAUSED));
+    assert!(other.contains("timed out"));
 }
