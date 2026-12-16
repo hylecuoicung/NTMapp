@@ -81,6 +81,9 @@ pub mod texel_guard;
 pub mod theme;
 pub mod tone;
 pub(crate) mod tool_memory;
+// NTMapp: Download and Install for the unsigned Windows builds.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) mod update_install;
 pub mod updates_ui;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod warm;

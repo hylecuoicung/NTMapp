@@ -3,7 +3,8 @@
 //! NTMapp: releases are looked up in this fork's repository by tag prefix ([`crate::release_feed`]),
 //! since it holds more than one app and brand. The build is not code-signed, so the updater's
 //! prompt offers Download, not Update and Restart; Download opens this copy's package of the
-//! release ([`download_url`]: the installer, or the portable zip) instead of the release page.
+//! release ([`download_url`]: the installer, or the portable zip) instead of the release page. On Windows, an
+//! installed or portable copy downloads, checks and installs it from the app instead ([`crate::update_install`]).
 
 use serde_json::Value;
 
@@ -20,6 +21,9 @@ pub(crate) struct Runtime {
     /// The last update's outcome opened the result window; it opens once, so closing it with `ui.set` stays closed.
     #[cfg(not(target_arch = "wasm32"))]
     outcome_announced: bool,
+    /// NTMapp: Download and Install of the offered release (Windows).
+    #[cfg(not(target_arch = "wasm32"))]
+    install: crate::update_install::State,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -38,6 +42,8 @@ impl Default for Runtime {
             result_dialog: None,
             #[cfg(not(target_arch = "wasm32"))]
             outcome_announced: false,
+            #[cfg(not(target_arch = "wasm32"))]
+            install: Default::default(),
         }
     }
 }
@@ -131,16 +137,26 @@ pub(crate) fn show(app: &mut PhotocraftApp, ctx: &egui::Context) {
     match action {
         Action::None => {}
         Action::OpenUrl(url) => {
-            // Download of the release the prompt offered: its package, not its page.
-            let offered = app.updates_rt.updater.as_ref().and_then(|u| u.available()).filter(|r| r.html_url == url);
-            let url = offered.map_or(url.clone(), |r| download_url(r, cfg!(windows), is_portable()));
-            let _ = crate::links::open(app, ctx, &url);
+            // Download of the release the prompt offered: installed from the app where this copy can be (Windows),
+            // else its package in the browser, not its page.
+            let offered = app.updates_rt.updater.as_ref().and_then(|u| u.available()).filter(|r| r.html_url == url).cloned();
+            let mut install = std::mem::take(&mut app.updates_rt.install);
+            let installs = offered.as_ref().is_some_and(|r| crate::update_install::offer(app, &mut install, r));
+            app.updates_rt.install = install;
+            if !installs {
+                let url = offered.as_ref().map_or(url.clone(), |r| download_url(r, cfg!(windows), is_portable()));
+                let _ = crate::links::open(app, ctx, &url);
+            }
         }
         // The guarded close path asks about unsaved work and waits for saves; the restart helper
         // relaunches once the process exits.
         Action::Close => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
         _ => {}
     }
+
+    let mut install = std::mem::take(&mut app.updates_rt.install);
+    crate::update_install::pump(app, &mut install, ctx);
+    app.updates_rt.install = install;
 
     // A cancelled result (the dialog withdrawn below) answers nothing.
     if let Some(choice) = app.framework.dialogs.take::<UpdateCheckDialog>().and_then(|result| result.ok()) {

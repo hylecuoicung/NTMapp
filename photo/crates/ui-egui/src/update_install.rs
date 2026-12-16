@@ -1,0 +1,729 @@
+//! NTMapp: Download and Install for the fork's unsigned Windows builds.
+//!
+//! craft-update installs an update itself only for a code-signed copy, so the update prompt of this unsigned build
+//! offers Download. On Windows, when this copy is an installed MSI or the portable zip, Download opens the window
+//! here instead of the browser: it downloads this copy's package of the offered release into the temporary folder,
+//! checks it against the release's `SHA256SUMS.txt`, starts a hidden PowerShell helper and closes the app. The helper
+//! waits for the app to exit, runs `msiexec` in the installed copy's own context (or unpacks the portable zip over
+//! the program folder, keeping the settings folder), writes what happened to a result file and starts the app again.
+//! The next start reads the result file and says plainly whether the update installed ([`report_outcome`]).
+//!
+//! Anything else (a cargo build, a copy whose Windows Installer context cannot be confirmed, other systems) keeps
+//! the browser link of [`crate::updates_ui`].
+//!
+//! Why PowerShell: it ships with every supported Windows, waits on a process id, runs `msiexec` and reads its exit
+//! code, and unpacks a zip with no code of ours and no `unsafe`. `-EncodedCommand` carries the script as UTF-16, so
+//! paths with spaces and Vietnamese letters pass untouched, and the script is built here, by plain functions the
+//! Linux tests check ([`script`], [`msiexec_arguments`], [`ps_literal`]). A helper mode of the app's own exe would
+//! have to be copied out of the folder it replaces and would duplicate what PowerShell already does.
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+
+use base64::Engine as _;
+use craft::update::msi_context::{MsiScope, scope_arguments};
+use craft::update::release::{expected_download_url, parse_sha256sums, same_download_url};
+use craft::update::{Asset, Release, Stop};
+use serde::Deserialize;
+
+use crate::PhotocraftApp;
+
+pub(crate) mod dialog;
+#[cfg(test)]
+mod tests;
+
+/// The installer's file name ends with this: `ntmdigital-photo-0.24.7-windows-x64.msi`.
+pub(crate) const MSI_SUFFIX: &str = "-windows-x64.msi";
+/// The portable copy's: `ntmdigital-photo-0.24.7-windows-x64-portable.zip`.
+pub(crate) const PORTABLE_SUFFIX: &str = "-windows-x64-portable.zip";
+/// The checksum list every release carries (`.github/workflows/photo-release.yml`).
+const SUMS: &str = "SHA256SUMS.txt";
+/// The largest checksum list read.
+const MAX_SUMS: usize = 1 << 20;
+/// What the helper writes once it is done, in [`work_dir`].
+const RESULT_FILE: &str = "result.json";
+/// The portable copy's settings folder beside the exe (`photocraft_automation::app_dirs::PORTABLE_DATA_DIR`): never
+/// written by an update.
+const PORTABLE_DATA_DIR: &str = "PhotoCraftData";
+/// How long the helper waits for the app to exit before it gives up, in seconds.
+const EXIT_WAIT_SECONDS: u32 = 600;
+
+/// How this copy is installed, when this updater can replace it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum InstallKind {
+    /// Installed by its MSI in this Windows Installer context.
+    Msi(MsiScope),
+    /// The portable zip: `portable.txt` beside the exe.
+    Portable,
+}
+
+impl InstallKind {
+    /// The end of the release file this kind installs from.
+    pub(crate) fn suffix(self) -> &'static str {
+        match self {
+            InstallKind::Msi(_) => MSI_SUFFIX,
+            InstallKind::Portable => PORTABLE_SUFFIX,
+        }
+    }
+}
+
+/// How a copy is installed: never one inside a cargo build tree, the portable copy when `portable.txt` sits beside
+/// the exe, else an MSI copy when its context is confirmed (`msi_scope`, asked only then). `None` keeps the browser.
+pub(crate) fn install_kind(cargo_tree: bool, portable: bool, msi_scope: impl FnOnce() -> Option<MsiScope>) -> Option<InstallKind> {
+    if cargo_tree {
+        return None;
+    }
+    if portable {
+        return Some(InstallKind::Portable);
+    }
+    msi_scope().map(InstallKind::Msi)
+}
+
+/// Whether `dir` lies in a cargo build tree: under a `target` folder beside a `Cargo.toml`.
+pub(crate) fn is_cargo_tree(dir: &Path) -> bool {
+    dir.ancestors().any(|a| a.file_name().is_some_and(|n| n == "target") && a.parent().is_some_and(|p| p.join("Cargo.toml").is_file()))
+}
+
+/// The Windows Installer context of this MSI copy, or `None` when it is not confirmed; it is never guessed.
+///
+/// - `app_paths`: the contexts whose `App Paths` entry for the exe (written by the MSI to HKMU: HKLM for everyone,
+///   HKCU for this account) names the running exe. Exactly one must.
+/// - `codes`: the product codes of the uninstall records named after the product. Exactly one must be.
+/// - `probe`: Windows Installer's own registration of that product (`msi_context::probe`). It must agree with the
+///   `App Paths` context; only when the lookup cannot run at all does the `App Paths` context stand, as
+///   `msi_context::update_scope` keeps the uninstall record's.
+#[cfg(any(windows, test))]
+pub(crate) fn decide_scope(
+    app_paths: &[MsiScope],
+    codes: &[String],
+    probe: impl FnOnce(&str) -> Result<MsiScope, craft::update::msi_context::ProbeError>,
+) -> Option<MsiScope> {
+    let first = *app_paths.first()?;
+    if app_paths.iter().any(|s| *s != first) {
+        return None;
+    }
+    let mut valid: Vec<&String> = codes.iter().filter(|c| craft::update::msi_context::valid_product_code(c)).collect();
+    valid.sort_by_key(|c| c.to_ascii_uppercase());
+    valid.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
+    let [code] = valid.as_slice() else { return None };
+    match probe(code) {
+        Ok(scope) => (scope == first).then_some(scope),
+        Err(craft::update::msi_context::ProbeError::Unavailable(reason)) => {
+            log::warn!("Windows Installer context lookup could not run ({reason}); keeping the App Paths context");
+            Some(first)
+        }
+        Err(_) => None,
+    }
+}
+
+/// Why a release cannot be installed from here. Each says what the user sees ([`Refusal::text`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Refusal {
+    /// The release has no file for this copy (named).
+    NoPackage(String),
+    /// The file's link is not this repository's download of this release and file.
+    ForeignLink(String),
+    /// `SHA256SUMS.txt` does not list the file, or lists it twice with different checksums.
+    NotListed(String),
+    /// The downloaded file does not match its published checksum; it was deleted.
+    Mismatch(String),
+}
+
+impl Refusal {
+    /// What the update window says.
+    pub(crate) fn text(&self) -> String {
+        let (line, file) = match self {
+            Refusal::NoPackage(file) => (tl!("The release has no {file} for this copy."), file),
+            Refusal::ForeignLink(file) => (tl!("The download link of {file} is not this app's release download, so it was not used."), file),
+            Refusal::NotListed(file) => (tl!("SHA256SUMS.txt does not list {file}, so it was not installed."), file),
+            Refusal::Mismatch(file) => (tl!("{file} does not match its published checksum, so it was deleted and not installed."), file),
+        };
+        crate::i18n::fmt(line, &[("file", file)])
+    }
+}
+
+/// The two release files an update reads: this copy's package and the checksum list.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Package {
+    pub asset: Asset,
+    pub sums: Asset,
+}
+
+/// Whether `asset`'s link is exactly `https://github.com/<repo>/releases/download/<tag>/<name>`.
+fn own_link(asset: &Asset, repo: &str, tag: &str) -> bool {
+    expected_download_url(repo, tag, &asset.name).is_some_and(|expected| same_download_url(&asset.url, &expected))
+}
+
+/// This copy's package of `release` (`<stem>-<version><suffix>`) and its `SHA256SUMS.txt`, both linked to this
+/// repository's download of this very release.
+pub(crate) fn package_for(release: &Release, kind: InstallKind, repo: &str, stem: &str) -> Result<Package, Refusal> {
+    let name = format!("{stem}-{}{}", release.version_label(), kind.suffix());
+    let asset = release.assets.iter().find(|a| a.name == name).ok_or_else(|| Refusal::NoPackage(name.clone()))?;
+    if !own_link(asset, repo, &release.tag) {
+        return Err(Refusal::ForeignLink(name));
+    }
+    let sums = release.sums_asset().ok_or_else(|| Refusal::NotListed(name.clone()))?;
+    if !own_link(sums, repo, &release.tag) {
+        return Err(Refusal::ForeignLink(SUMS.into()));
+    }
+    Ok(Package { asset: asset.clone(), sums: sums.clone() })
+}
+
+/// The checksum `SHA256SUMS.txt` (`text`) publishes for `name`.
+pub(crate) fn published_sha(text: &str, name: &str) -> Result<String, Refusal> {
+    parse_sha256sums(text).into_iter().find(|(_, n)| n == name).map(|(hash, _)| hash).ok_or_else(|| Refusal::NotListed(name.into()))
+}
+
+/// Checks the downloaded `path` against `sha256`; a file that does not match is deleted.
+pub(crate) fn verify(path: &Path, sha256: &str) -> Result<(), Refusal> {
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    match craft::update::http::sha256_file(path) {
+        Ok(hash) if hash.eq_ignore_ascii_case(sha256) => Ok(()),
+        _ => {
+            let _ = std::fs::remove_file(path);
+            Err(Refusal::Mismatch(name))
+        }
+    }
+}
+
+/// Where downloads, the helper's logs and its result file go: the temporary folder, never the program folder.
+pub(crate) fn work_dir() -> PathBuf {
+    std::env::temp_dir().join(format!("{}-update", ntm_brand::photo::FOLDER))
+}
+
+/// What the helper does after the app exits.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Step {
+    /// `msiexec /i <msi>` in `scope`.
+    Msi { msi: PathBuf, scope: MsiScope },
+    /// Unpack `zip` and copy it over `dir`, the folder of the exe.
+    Portable { zip: PathBuf, dir: PathBuf },
+}
+
+/// Everything the helper script needs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Helper {
+    /// The app's process, which the helper waits for.
+    pub pid: u32,
+    /// The exe started again afterwards.
+    pub exe: PathBuf,
+    /// The version being installed, for the result file.
+    pub version: String,
+    /// [`work_dir`].
+    pub work: PathBuf,
+    pub step: Step,
+}
+
+/// `s` as a PowerShell single-quoted string: every quote PowerShell reads as one (the ASCII one and the typographic
+/// U+2018 to U+201B) is doubled, and nothing inside is expanded.
+pub(crate) fn ps_literal(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('\'');
+    for c in s.chars() {
+        if matches!(c, '\'' | '\u{2018}' | '\u{2019}' | '\u{201A}' | '\u{201B}') {
+            out.push(c);
+        }
+        out.push(c);
+    }
+    out.push('\'');
+    out
+}
+
+/// `path` as text, or an error for a path that is not valid Unicode (it could not be written into the script).
+fn text(path: &Path) -> Result<&str, String> {
+    path.to_str().ok_or_else(|| format!("{} is not valid Unicode", path.to_string_lossy()))
+}
+
+/// `msiexec`'s argument line: install `msi` quietly with a progress bar, no restart, in `scope`, with a verbose log.
+/// One line, as `Start-Process -ArgumentList` passes it: the two paths in double quotes (a Windows path holds none).
+pub(crate) fn msiexec_arguments(msi: &Path, scope: MsiScope, log: &Path) -> Result<String, String> {
+    let (msi, log) = (text(msi)?, text(log)?);
+    if msi.contains('"') || log.contains('"') {
+        return Err("a path holds a double quote".into());
+    }
+    Ok(format!("/i \"{msi}\" /passive /norestart {} /l*v \"{log}\"", scope_arguments(scope).join(" ")))
+}
+
+/// The helper's log: the transcript of the script.
+pub(crate) fn helper_log(work: &Path) -> PathBuf {
+    work.join("helper.log")
+}
+
+/// `msiexec`'s verbose log.
+pub(crate) fn msi_log(work: &Path) -> PathBuf {
+    work.join("msiexec.log")
+}
+
+/// The helper's PowerShell script. It waits for the app, installs, writes [`RESULT_FILE`] (UTF-8 JSON: `version`,
+/// `kind`, `ok`, `code`, `message`, `log`) and starts the exe again when it is there. `msiexec`'s 0, 1641 and 3010
+/// are success (the last two want Windows restarted).
+pub(crate) fn script(h: &Helper) -> Result<String, String> {
+    let work = text(&h.work)?;
+    let result = text(&h.work.join(RESULT_FILE))?.to_owned();
+    let exe = text(&h.exe)?;
+    let transcript = text(&helper_log(&h.work))?.to_owned();
+    let (kind, log, body) = match &h.step {
+        Step::Msi { msi, scope } => {
+            let log = msi_log(&h.work);
+            let arguments = msiexec_arguments(msi, *scope, &log)?;
+            let body = format!(
+                "$p = Start-Process -FilePath $msiexec -ArgumentList {args} -Wait -PassThru\n\
+                 $code = $p.ExitCode\n\
+                 $ok = ($code -eq 0) -or ($code -eq 1641) -or ($code -eq 3010)\n\
+                 Write-Result $ok $code ''\n",
+                args = ps_literal(&arguments),
+            );
+            ("msi", text(&log)?.to_owned(), body)
+        }
+        Step::Portable { zip, dir } => {
+            // Split by hand: the script is for Windows, whichever system builds it (the tests).
+            let exe_name = exe.rsplit(['\\', '/']).next().unwrap_or_default().to_owned();
+            let staging = text(&h.work.join("staging"))?.to_owned();
+            let body = format!(
+                "$staging = {staging}\n\
+                 $dest = {dest}\n\
+                 if (Test-Path -LiteralPath $staging) {{ Remove-Item -LiteralPath $staging -Recurse -Force }}\n\
+                 Expand-Archive -LiteralPath {zip} -DestinationPath $staging -Force\n\
+                 if (-not (Test-Path -LiteralPath ([IO.Path]::Combine($staging, {exe_name})))) {{ throw ('the zip has no ' + {exe_name} + ' at its root') }}\n\
+                 $root = (Get-Item -LiteralPath $staging).FullName.TrimEnd('\\') + '\\'\n\
+                 Get-ChildItem -LiteralPath $staging -Recurse -File -Force | ForEach-Object {{\n\
+                 \x20 $rel = $_.FullName.Substring($root.Length)\n\
+                 \x20 if ($rel.Split('\\')[0] -ieq {data}) {{ return }}\n\
+                 \x20 $target = [IO.Path]::Combine($dest, $rel)\n\
+                 \x20 [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($target))\n\
+                 \x20 [IO.File]::Copy($_.FullName, $target, $true)\n\
+                 }}\n\
+                 Write-Result $true 0 ''\n",
+                staging = ps_literal(&staging),
+                dest = ps_literal(text(dir)?),
+                zip = ps_literal(text(zip)?),
+                exe_name = ps_literal(&exe_name),
+                data = ps_literal(PORTABLE_DATA_DIR),
+            );
+            ("portable", transcript.clone(), body)
+        }
+    };
+    Ok(format!(
+        "$ErrorActionPreference = 'Stop'\n\
+         [void][IO.Directory]::CreateDirectory({work})\n\
+         try {{ Start-Transcript -LiteralPath {transcript} -Force | Out-Null }} catch {{ }}\n\
+         $result = {result}\n\
+         $exe = {exe}\n\
+         $msiexec = [IO.Path]::Combine($env:SystemRoot, 'System32', 'msiexec.exe')\n\
+         function Write-Result($ok, $code, $message) {{\n\
+         \x20 $json = [ordered]@{{ version = {version}; kind = {kind}; ok = [bool]$ok; code = [int64]$code; message = [string]$message; log = {log} }} | ConvertTo-Json -Compress\n\
+         \x20 [IO.File]::WriteAllText($result, $json, (New-Object Text.UTF8Encoding $false))\n\
+         }}\n\
+         try {{\n\
+         \x20 $app = Get-Process -Id {pid} -ErrorAction SilentlyContinue\n\
+         \x20 if ($app -and -not $app.WaitForExit({wait_ms})) {{ Write-Result $false -1 'the app did not close'; exit 1 }}\n\
+         {body}\
+         }} catch {{\n\
+         \x20 Write-Result $false -1 $_.Exception.Message\n\
+         }}\n\
+         try {{ Stop-Transcript | Out-Null }} catch {{ }}\n\
+         if (Test-Path -LiteralPath $exe) {{ Start-Process -FilePath $exe }}\n",
+        work = ps_literal(work),
+        transcript = ps_literal(&transcript),
+        result = ps_literal(&result),
+        exe = ps_literal(exe),
+        version = ps_literal(&h.version),
+        kind = ps_literal(kind),
+        log = ps_literal(&log),
+        pid = h.pid,
+        wait_ms = u64::from(EXIT_WAIT_SECONDS) * 1000,
+        body = indent(&body),
+    ))
+}
+
+/// `body` indented one step inside the script's `try`.
+fn indent(body: &str) -> String {
+    body.lines().map(|line| format!("  {line}\n")).collect()
+}
+
+/// `script` as `-EncodedCommand` takes it: base64 of its UTF-16LE.
+pub(crate) fn encoded(script: &str) -> String {
+    let bytes: Vec<u8> = script.encode_utf16().flat_map(u16::to_le_bytes).collect();
+    base64::engine::general_purpose::STANDARD.encode(bytes)
+}
+
+/// PowerShell's arguments for the helper: no profile, no prompts, no window, the script encoded.
+pub(crate) fn powershell_arguments(script: &str) -> Vec<String> {
+    ["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-ExecutionPolicy", "Bypass", "-EncodedCommand"]
+        .into_iter()
+        .map(str::to_owned)
+        .chain([encoded(script)])
+        .collect()
+}
+
+/// What the helper wrote ([`script`]).
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+pub(crate) struct Outcome {
+    pub version: String,
+    pub kind: String,
+    pub ok: bool,
+    pub code: i64,
+    #[serde(default)]
+    pub message: String,
+    #[serde(default)]
+    pub log: String,
+}
+
+/// The result file at `path`, read and then deleted so it is reported once. `None` when there is none or it is
+/// unreadable.
+pub(crate) fn take_outcome(path: &Path) -> Option<Outcome> {
+    let bytes = std::fs::read(path).ok()?;
+    let _ = std::fs::remove_file(path);
+    let text = String::from_utf8_lossy(&bytes);
+    serde_json::from_str(text.trim_start_matches('\u{feff}')).ok()
+}
+
+/// What the next start says about `outcome`, run as version `running`: a notice's title and lines (English keys)
+/// with the values to fill in, and whether it is a failure.
+pub(crate) fn report(outcome: &Outcome, running: &str) -> (&'static str, Vec<&'static str>, Vec<(String, String)>, bool) {
+    let args = vec![
+        ("version".to_owned(), outcome.version.clone()),
+        ("running".to_owned(), running.to_owned()),
+        ("code".to_owned(), outcome.code.to_string()),
+        ("message".to_owned(), outcome.message.clone()),
+        ("log".to_owned(), outcome.log.clone()),
+    ];
+    let installed = craft::update::parse_version(&outcome.version);
+    let same = installed.is_some() && installed == craft::update::parse_version(running);
+    if outcome.ok && same {
+        let restart = matches!(outcome.code, 1641 | 3010);
+        let lines = if restart { vec!["Restart Windows to finish the update."] } else { Vec::new() };
+        return ("Updated to {version}.", lines, args, false);
+    }
+    let line = if outcome.ok {
+        "The installer finished, but this copy is still version {running}. Details are in {log}."
+    } else if outcome.kind == "msi" && outcome.code >= 0 {
+        "Windows Installer stopped with code {code}. Details are in {log}."
+    } else {
+        "{message}. Details are in {log}."
+    };
+    ("The update to {version} did not install.", vec![line], args, true)
+}
+
+/// At start, once: says how the update the helper ran ended, when it ran one. A failure stays until dismissed.
+pub(crate) fn report_outcome(app: &mut PhotocraftApp) {
+    let Some(outcome) = take_outcome(&work_dir().join(RESULT_FILE)) else { return };
+    let (title, lines, args, failed) = report(&outcome, photocraft_engine::build_info::VERSION);
+    let id = app.ui.alloc_id();
+    app.ui.notices.push(crate::notices::Notice {
+        id,
+        title: title.into(),
+        lines: lines.into_iter().map(str::to_owned).collect(),
+        tone: if failed { crate::notices::Tone::Bad } else { crate::notices::Tone::Good },
+        dismiss_pref: None,
+        args,
+        sticky: failed,
+    });
+}
+
+/// How the running copy is installed (Windows; `None` elsewhere).
+fn current_kind() -> Option<InstallKind> {
+    if !cfg!(windows) {
+        return None;
+    }
+    let exe = std::env::current_exe().ok()?;
+    let dir = exe.parent()?;
+    install_kind(is_cargo_tree(dir), dir.join("portable.txt").is_file(), || msi_scope(&exe))
+}
+
+#[cfg(windows)]
+fn msi_scope(exe: &Path) -> Option<MsiScope> {
+    windows::msi_scope(exe)
+}
+
+#[cfg(not(windows))]
+fn msi_scope(_exe: &Path) -> Option<MsiScope> {
+    None
+}
+
+/// The registry reads of [`decide_scope`].
+#[cfg(windows)]
+mod windows {
+    use std::path::{Path, PathBuf};
+
+    use craft::update::msi_context::MsiScope;
+    use winsafe::{HKEY, RegistryValue, co};
+
+    const UNINSTALL: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall";
+
+    /// The hives the MSI writes to with HKMU, each with its context.
+    fn hives() -> [(HKEY, co::KEY, MsiScope); 3] {
+        [
+            (HKEY::LOCAL_MACHINE, co::KEY::READ | co::KEY::WOW64_64KEY, MsiScope::PerMachine),
+            (HKEY::LOCAL_MACHINE, co::KEY::READ | co::KEY::WOW64_32KEY, MsiScope::PerMachine),
+            (HKEY::CURRENT_USER, co::KEY::READ, MsiScope::PerUser),
+        ]
+    }
+
+    fn string(value: RegistryValue) -> Option<String> {
+        match value {
+            RegistryValue::Sz(s) | RegistryValue::ExpandSz(s) => Some(s),
+            _ => None,
+        }
+    }
+
+    fn same_file(a: &Path, b: &Path) -> bool {
+        match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+            (Ok(a), Ok(b)) => a.as_os_str().eq_ignore_ascii_case(b.as_os_str()),
+            _ => false,
+        }
+    }
+
+    pub(super) fn msi_scope(exe: &Path) -> Option<MsiScope> {
+        let app_paths_key = format!(r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\{}.exe", ntm_brand::photo::EXE);
+        let mut app_paths = Vec::new();
+        let mut codes = Vec::new();
+        for (hive, access, scope) in hives() {
+            if let Ok(key) = hive.RegOpenKeyEx(Some(&app_paths_key), co::REG_OPTION::default(), access)
+                && let Some(target) = key.RegQueryValueEx(None).ok().and_then(string)
+                && same_file(&PathBuf::from(target.trim().trim_matches('"')), exe)
+            {
+                app_paths.push(scope);
+            }
+            let Ok(root) = hive.RegOpenKeyEx(Some(UNINSTALL), co::REG_OPTION::default(), access) else { continue };
+            let Ok(names) = root.RegEnumKeyEx() else { continue };
+            for name in names.flatten().take(4096) {
+                let Ok(entry) = root.RegOpenKeyEx(Some(&name), co::REG_OPTION::default(), access) else { continue };
+                if entry.RegQueryValueEx(Some("DisplayName")).ok().and_then(string).is_some_and(|n| n == ntm_brand::photo::PRODUCT) {
+                    codes.push(name);
+                }
+            }
+        }
+        super::decide_scope(&app_paths, &codes, craft::update::msi_context::probe)
+    }
+}
+
+/// A download in progress, read by the window each pass.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Progress {
+    /// Reading the checksum list.
+    Starting,
+    Bytes {
+        done: u64,
+        total: u64,
+    },
+    Reconnecting {
+        done: u64,
+        total: u64,
+    },
+    /// Downloaded and checked.
+    Done(PathBuf),
+    Failed(String),
+    Cancelled,
+}
+
+/// A running download: its stop switch and what it reports.
+struct Download {
+    stop: Arc<Stop>,
+    cancelled: Arc<AtomicBool>,
+    progress: Arc<Mutex<Progress>>,
+}
+
+impl Download {
+    fn progress(&self) -> Progress {
+        self.progress.lock().map(|p| p.clone()).unwrap_or(Progress::Failed(String::new()))
+    }
+
+    fn cancel(&self) {
+        self.cancelled.store(true, Ordering::SeqCst);
+        self.stop.cancel();
+    }
+}
+
+/// Downloads `package` of the release tagged `tag` on a thread: the checksum list, then the package into
+/// `<work>/downloads/<tag>/`, checked against the list.
+fn start_download(package: Package, tag: String) -> Download {
+    let stop = Arc::new(Stop::default());
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let progress = Arc::new(Mutex::new(Progress::Starting));
+    let set = {
+        let progress = progress.clone();
+        move |p: Progress| {
+            if let Ok(mut slot) = progress.lock() {
+                *slot = p;
+            }
+        }
+    };
+    let (thread_stop, thread_cancelled) = (stop.clone(), cancelled.clone());
+    let spawned = std::thread::Builder::new().name("update-download".into()).spawn({
+        let set = set.clone();
+        move || {
+            let outcome = download(&package, &tag, &thread_stop, &mut |p| set(p));
+            set(match outcome {
+                _ if thread_cancelled.load(Ordering::SeqCst) => Progress::Cancelled,
+                Ok(path) => Progress::Done(path),
+                Err(why) => Progress::Failed(why),
+            });
+        }
+    });
+    if let Err(e) = spawned {
+        set(Progress::Failed(crate::i18n::fmt(tl!("The download failed: {why}"), &[("why", &e.to_string())])));
+    }
+    Download { stop, cancelled, progress }
+}
+
+/// The download itself ([`start_download`]).
+fn download(package: &Package, tag: &str, stop: &Stop, report: &mut dyn FnMut(Progress)) -> Result<PathBuf, String> {
+    let failed = |why: String| crate::i18n::fmt(tl!("The download failed: {why}"), &[("why", &why)]);
+    let http = craft::update::Http::new(&format!("{}/Update", ntm_brand::photo::FOLDER)).map_err(failed)?;
+    let sums = http.get_bytes(&package.sums.url, MAX_SUMS).map_err(failed)?.ok_or_else(|| Refusal::NotListed(package.asset.name.clone()).text())?;
+    let sha = published_sha(&String::from_utf8_lossy(&sums), &package.asset.name).map_err(|r| r.text())?;
+    let dest = work_dir().join("downloads").join(tag).join(&package.asset.name);
+    http.download(&package.asset.url, &dest, package.asset.size, &sha, stop, &mut |t| {
+        report(match t {
+            craft::update::http::Transfer::Bytes { done, total } => Progress::Bytes { done, total },
+            craft::update::http::Transfer::Reconnecting { done, total } => Progress::Reconnecting { done, total },
+        })
+    })
+    .map_err(failed)?;
+    verify(&dest, &sha).map_err(|r| r.text())?;
+    Ok(dest)
+}
+
+/// Starts the helper ([`script`]) without waiting for it.
+fn spawn_helper(helper: &Helper) -> Result<(), String> {
+    let script = script(helper)?;
+    let powershell = std::env::var_os("SystemRoot")
+        .map(|root| PathBuf::from(root).join(r"System32\WindowsPowerShell\v1.0\powershell.exe"))
+        .filter(|p| p.is_file())
+        .unwrap_or_else(|| PathBuf::from("powershell.exe"));
+    let mut cmd = craft::update::process::command(powershell);
+    cmd.args(powershell_arguments(&script));
+    craft::update::process::spawn_detached(cmd)
+}
+
+/// One Download and Install, from the prompt's Download to the app closing.
+pub(crate) struct Job {
+    release: Release,
+    kind: InstallKind,
+    package: Package,
+    window: craft::ui::dialog::DialogId,
+    download: Option<Download>,
+    /// What the window shows instead of the download, once it failed.
+    failed: Option<String>,
+    /// The helper started and the app was asked to close.
+    closing: bool,
+}
+
+/// The update installer's state in the app.
+#[derive(Default)]
+pub(crate) struct State {
+    job: Option<Job>,
+    /// The last update's result file was read.
+    reported: bool,
+}
+
+/// The prompt's Download of `release`: opens the update window and returns `true` when this copy installs updates
+/// from here, else `false` (the caller opens the browser).
+pub(crate) fn offer(app: &mut PhotocraftApp, state: &mut State, release: &Release) -> bool {
+    let Some(kind) = current_kind() else { return false };
+    offer_as(app, state, release, kind)
+}
+
+/// [`offer`] for a copy installed as `kind`.
+pub(crate) fn offer_as(app: &mut PhotocraftApp, state: &mut State, release: &Release, kind: InstallKind) -> bool {
+    let (package, failed) = match package_for(release, kind, crate::UPDATE_APP.repo, ntm_brand::photo::EXE) {
+        Ok(package) => (package, None),
+        // A release without this copy's file goes to the browser, as before.
+        Err(Refusal::NoPackage(_)) => return false,
+        Err(refusal) => (Package { asset: Asset::default(), sums: Asset::default() }, Some(refusal.text())),
+    };
+    let view = match &failed {
+        Some(why) => dialog::View::Failed(why.clone()),
+        None => confirm_view(app, release, kind),
+    };
+    let window = app.framework.dialogs.open(dialog::InstallDialog::new(view));
+    state.job = Some(Job { release: release.clone(), kind, package, window, download: None, failed, closing: false });
+    true
+}
+
+fn confirm_view(app: &PhotocraftApp, release: &Release, kind: InstallKind) -> dialog::View {
+    dialog::View::Confirm { version: release.version_label(), unsaved: app.has_unsaved_work(), elevates: kind == InstallKind::Msi(MsiScope::PerMachine) }
+}
+
+/// Each pass, before the dialog host runs: answers the window, follows the download and, once the package is
+/// checked, starts the helper and closes the app. A cancelled window cancels the download.
+pub(crate) fn pump(app: &mut PhotocraftApp, state: &mut State, ctx: &egui::Context) {
+    if !state.reported {
+        state.reported = true;
+        report_outcome(app);
+    }
+    let Some(job) = state.job.as_mut() else { return };
+    let window = job.window;
+    if let Some(answer) = app.framework.dialogs.take_by_id::<dialog::InstallDialog>(window) {
+        if let Some(download) = &job.download {
+            download.cancel();
+        }
+        if answer.ok() == Some(dialog::Choice::Browser) {
+            let page = craft::update::release::safe_release_html_url(crate::UPDATE_APP.repo, &job.release.html_url);
+            let url =
+                if job.failed.is_none() && job.package.asset.url.starts_with("https://") { job.package.asset.url.clone() } else { page.unwrap_or_default() };
+            if !url.is_empty() {
+                let _ = crate::links::open(app, ctx, &url);
+            }
+        }
+        state.job = None;
+        return;
+    }
+    if job.closing {
+        return;
+    }
+    let requested = app.framework.dialogs.get_mut_by_id::<dialog::InstallDialog>(window).is_some_and(dialog::InstallDialog::take_request);
+    if requested && job.download.is_none() && job.failed.is_none() && !app.has_unsaved_work() {
+        job.download = Some(start_download(job.package.clone(), job.release.tag.clone()));
+    }
+    let view = match (&job.failed, &job.download) {
+        (Some(why), _) => dialog::View::Failed(why.clone()),
+        (None, None) => confirm_view(app, &job.release, job.kind),
+        (None, Some(download)) => match download.progress() {
+            Progress::Starting => dialog::View::Downloading { done: 0, total: job.package.asset.size, reconnecting: false },
+            Progress::Bytes { done, total } => dialog::View::Downloading { done, total, reconnecting: false },
+            Progress::Reconnecting { done, total } => dialog::View::Downloading { done, total, reconnecting: true },
+            Progress::Cancelled => dialog::View::Downloading { done: 0, total: 0, reconnecting: false },
+            Progress::Failed(why) => {
+                job.failed = Some(why.clone());
+                dialog::View::Failed(why)
+            }
+            Progress::Done(path) => match install(app, job, path) {
+                Ok(()) => {
+                    job.closing = true;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    dialog::View::Starting
+                }
+                Err(why) => {
+                    job.failed = Some(why.clone());
+                    dialog::View::Failed(why)
+                }
+            },
+        },
+    };
+    if let Some(dialog) = app.framework.dialogs.get_mut_by_id::<dialog::InstallDialog>(window) {
+        dialog.set_view(view);
+    }
+    ctx.request_repaint_after(std::time::Duration::from_millis(200));
+}
+
+/// Starts the helper for the checked package at `path`, unless work is unsaved.
+fn install(app: &PhotocraftApp, job: &Job, path: PathBuf) -> Result<(), String> {
+    if app.has_unsaved_work() {
+        return Err(tl!("Save or close the documents with unsaved changes, then choose Help ▸ Check for Updates again.").to_owned());
+    }
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let dir = exe.parent().map(Path::to_path_buf).unwrap_or_default();
+    let work = work_dir();
+    if work.starts_with(&dir) {
+        return Err(tl!("The temporary folder is inside the program folder, so the update was not installed.").to_owned());
+    }
+    let step = match job.kind {
+        InstallKind::Msi(scope) => Step::Msi { msi: path, scope },
+        InstallKind::Portable => Step::Portable { zip: path, dir },
+    };
+    let helper = Helper { pid: std::process::id(), exe, version: job.release.version_label(), work, step };
+    spawn_helper(&helper).map_err(|why| crate::i18n::fmt(tl!("The installer could not be started: {why}"), &[("why", &why)]))
+}
