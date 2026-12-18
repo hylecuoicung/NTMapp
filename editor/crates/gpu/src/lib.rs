@@ -90,9 +90,9 @@ pub struct GpuCompositor {
     /// Staging buffer of [`render_export_rgba8_prepared`](Self::render_export_rgba8_prepared).
     output_readback_buf: Option<(wgpu::Buffer, u64)>,
     uploads: HashMap<(usize, u32, u32), Uploaded>,
-    /// Recycled plane textures `(texture, view)` keyed by `(w, h, format)` so steady playback
-    /// reuses GPU allocations via `queue.write_texture` instead of creating/destroying 90–180/s.
-    plane_pool: HashMap<(u32, u32, wgpu::TextureFormat), Vec<(wgpu::Texture, wgpu::TextureView)>>,
+    /// Recycled plane textures `(clock when pooled, texture, view)` keyed by `(w, h, format)` so steady
+    /// playback reuses GPU allocations via `queue.write_texture` instead of creating/destroying 90–180/s.
+    plane_pool: HashMap<(u32, u32, wgpu::TextureFormat), Vec<(u64, wgpu::Texture, wgpu::TextureView)>>,
     plane_pool_len: usize,
     clock: u64,
     dummy: wgpu::TextureView,
@@ -619,10 +619,10 @@ impl GpuCompositor {
         owned: &mut Vec<(u32, u32, wgpu::TextureFormat, wgpu::Texture, wgpu::TextureView)>,
     ) -> wgpu::TextureView {
         let (t, v) = if let Some(list) = self.plane_pool.get_mut(&(w, h, format))
-            && let Some(pair) = list.pop()
+            && let Some((_, t, v)) = list.pop()
         {
             self.plane_pool_len = self.plane_pool_len.saturating_sub(1);
-            pair
+            (t, v)
         } else {
             let t = self.device.create_texture(&wgpu::TextureDescriptor {
                 label: Some("filmcraft-plane"),
@@ -806,6 +806,16 @@ impl GpuCompositor {
     /// Keep the most recent uploads (enough for several stacked layers + playback lookahead).
     fn evict_uploads(&mut self) {
         const MAX_POOLED_PLANES: usize = 48;
+        // A pooled plane no upload has taken for this many uploads is freed. A size that stopped arriving
+        // (another sequence, another playback resolution) would otherwise keep its textures for good, and
+        // a pool full of them takes no plane of the size in use.
+        const POOLED_PLANE_LIFE: u64 = 96;
+        let clock = self.clock;
+        self.plane_pool.retain(|_, list| {
+            list.retain(|(pooled, ..)| clock.saturating_sub(*pooled) < POOLED_PLANE_LIFE);
+            !list.is_empty()
+        });
+        self.plane_pool_len = self.plane_pool.values().map(Vec::len).sum();
         if self.uploads.len() > 24 {
             let mut v: Vec<(u64, (usize, u32, u32))> = self.uploads.iter().map(|(k, u)| (u.last_used, *k)).collect();
             v.sort_unstable();
@@ -815,7 +825,7 @@ impl GpuCompositor {
                 {
                     for (pw, ph, fmt, tex, view) in evicted.owned_planes {
                         if self.plane_pool_len < MAX_POOLED_PLANES {
-                            self.plane_pool.entry((pw, ph, fmt)).or_default().push((tex, view));
+                            self.plane_pool.entry((pw, ph, fmt)).or_default().push((clock, tex, view));
                             self.plane_pool_len += 1;
                         }
                     }

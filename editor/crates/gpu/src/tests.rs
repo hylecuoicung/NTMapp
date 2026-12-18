@@ -381,6 +381,28 @@ fn upload_cache_keeps_buffers_alive() {
     assert!(Arc::strong_count(&px) > 1, "cached upload must own its pixel buffer");
 }
 
+/// Pooled plane textures of a size that stopped arriving are freed, and the size in use is still pooled:
+/// a pool full of an earlier sequence's planes would hold their memory for good and take no others.
+#[test]
+fn pooled_planes_of_a_size_no_longer_uploaded_are_freed() {
+    let Some((dev, q)) = device() else {
+        eprintln!("no GPU adapter; skipping");
+        return;
+    };
+    let mut c = GpuCompositor::new(&dev, &q);
+    // more frames of one size than the upload cache keeps, then a long run of another size whose
+    // planes (luma and chroma) share no dimensions with the first
+    for _ in 0..30 {
+        c.upload(&yuv_frame(16, 8), None);
+    }
+    for _ in 0..200 {
+        c.upload(&yuv_frame(64, 32), None);
+    }
+    let earlier = c.plane_pool.keys().filter(|(w, ..)| *w <= 16).count();
+    assert_eq!(earlier, 0, "planes of the size no longer uploaded stay pooled");
+    assert!(c.plane_pool.keys().any(|(w, ..)| *w > 16), "planes of the size in use are not pooled");
+}
+
 /// The WGSL tetrahedral LUT matches `Lut3d::apply` on the CPU.
 #[test]
 fn gpu_lut_matches_cpu_tetrahedral() {
