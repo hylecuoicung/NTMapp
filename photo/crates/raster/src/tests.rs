@@ -1576,3 +1576,26 @@ fn a_solid_selection_proof_is_not_inferred_for_other_surfaces() {
     surface.fill_rect(Rect::EMPTY, &[1.0]);
     assert_eq!(surface.known_solid_selection(), None);
 }
+
+/// Surfaces share their tile map until one of them changes it: a clone (an undo snapshot, a
+/// duplicated document or layer) keeps every tile when the original adds, removes or swaps tiles.
+#[test]
+fn a_clone_keeps_its_tiles_when_the_original_adds_removes_or_swaps_them() {
+    let mut a = Surface::new(PixelFormat::RGBA8);
+    a.fill_rect(Rect::new(0, 0, 2 * TILE_SIZE, TILE_SIZE), &[0.2, 0.4, 0.6, 1.0]);
+    let snapshot = a.clone();
+    let area = Rect::new(-TILE_SIZE, -TILE_SIZE, 3 * TILE_SIZE, 2 * TILE_SIZE);
+    let before = snapshot.to_interleaved(area);
+    let tiles_before = snapshot.tile_count();
+
+    let taken = a.take_tiles(Rect::new(0, 0, TILE_SIZE, TILE_SIZE));
+    a.write_pixel(-1, -1, &[1.0; 4]);
+    let green = a.solid_tile(&[0.0, 1.0, 0.0, 1.0]);
+    a.put_tiles(taken.into_iter().map(|(c, _)| (c, green.clone())));
+    a.fill_rect(Rect::new(TILE_SIZE, 0, 2 * TILE_SIZE, TILE_SIZE), &[0.0; 4]);
+    a.prune();
+
+    assert_ne!(a.to_interleaved(area), before, "the original changed");
+    assert_eq!(snapshot.to_interleaved(area), before, "the clone's pixels did not");
+    assert_eq!(snapshot.tile_count(), tiles_before, "nor its tiles");
+}
