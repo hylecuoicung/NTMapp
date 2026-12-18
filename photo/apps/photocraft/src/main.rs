@@ -497,6 +497,18 @@ fn prepare_launch() -> Option<Vec<std::ffi::OsString>> {
 #[global_allocator]
 static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
+/// Leave 1–2 CPU threads for the UI, pen input, and GPU submission threads so background
+/// Rayon filters/compositing don't starve interactive frame pacing.
+fn reserve_ui_threads() {
+    let cores = std::thread::available_parallelism().map(std::num::NonZeroUsize::get).unwrap_or(1);
+    if cores >= 4 {
+        let workers = if cores >= 6 { cores - 2 } else { cores - 1 };
+        if let Err(e) = rayon::ThreadPoolBuilder::new().num_threads(workers).build_global() {
+            log::warn!("the background thread pool keeps its default size: {e}");
+        }
+    }
+}
+
 fn main() -> eframe::Result {
     let Some(arguments) = prepare_launch() else { return Ok(()) };
 
@@ -519,6 +531,9 @@ fn main() -> eframe::Result {
         return Ok(());
     }
 
+    // Before the start-up threads below: the first Rayon call builds the global pool, and a later
+    // `build_global` would then do nothing.
+    reserve_ui_threads();
     // The system font scan can take seconds (minutes on some Macs): run it off the UI thread.
     photocraft_ui_egui::type_tool::warm_fonts();
     // `--help` and `--version` print to standard output and exit 0. A usage error (an unknown
@@ -656,13 +671,6 @@ fn main() -> eframe::Result {
     #[cfg(target_os = "windows")]
     {
         options.wgpu_options.surface.desired_maximum_frame_latency = Some(1);
-    }
-    // Leave 1–2 CPU threads for the UI, pen input, and GPU submission threads so background
-    // Rayon filters/compositing don't starve interactive frame pacing.
-    let cores = std::thread::available_parallelism().map(std::num::NonZeroUsize::get).unwrap_or(1);
-    if cores >= 4 {
-        let workers = if cores >= 6 { cores - 2 } else { cores - 1 };
-        let _ = rayon::ThreadPoolBuilder::new().num_threads(workers).build_global();
     }
     // Testers' present mode and frame latency overrides (#1343), after the preference.
     let present = presentation::Overrides::from_args_or_env(present_mode, frame_latency);
