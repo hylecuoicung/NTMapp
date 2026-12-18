@@ -9,10 +9,12 @@
 
 /// The relative priority of background job threads within the default class: the lowest
 /// (`QOS_MIN_RELATIVE_PRIORITY`).
+#[cfg(target_os = "macos")]
 const RELATIVE_PRIORITY: i32 = -15;
 
 /// Lower the calling thread below the default class's other threads. A thread the system refuses
 /// stays as it was, and the error says why.
+#[cfg(target_os = "macos")]
 pub fn lower_current_thread() -> std::io::Result<()> {
     // SAFETY: `pthread_set_qos_class_self_np` changes only the calling thread's own scheduling
     // class; it takes two plain integers and has no memory-safety preconditions.
@@ -20,7 +22,18 @@ pub fn lower_current_thread() -> std::io::Result<()> {
     if r == 0 { Ok(()) } else { Err(std::io::Error::from_raw_os_error(r)) }
 }
 
-#[cfg(test)]
+/// Lower the calling thread below normal scheduling priority on Windows so heavy background
+/// export, preview, and proxy threads do not starve the UI and audio threads.
+#[cfg(target_os = "windows")]
+pub fn lower_current_thread() -> std::io::Result<()> {
+    use windows::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL};
+    // SAFETY: `GetCurrentThread` returns a valid pseudo-handle for the calling thread;
+    // `SetThreadPriority` only adjusts the calling thread's scheduling priority.
+    unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL) }
+        .map_err(|e| std::io::Error::from_raw_os_error(e.code().0))
+}
+
+#[cfg(all(test, target_os = "macos"))]
 mod tests {
     use super::*;
 

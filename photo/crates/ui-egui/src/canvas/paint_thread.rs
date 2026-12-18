@@ -6,8 +6,8 @@
 //! Each step is the stroke's own copy of the document, as when it painted on the UI thread, so the
 //! canvas shows and refreshes it the same way (`LiveStroke::since`).
 
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
-use std::thread::JoinHandle;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError, mpsc};
 use std::time::Duration;
 use web_time::Instant;
 
@@ -133,11 +133,62 @@ impl Shared {
     }
 }
 
+/// Persistent reusable worker pool for live strokes so rapid sketching/hatching does not pay
+/// Windows `CreateThread` + DLL_THREAD_ATTACH overhead on every single pointer-down.
+#[cfg(not(target_arch = "wasm32"))]
+fn idle_workers() -> &'static Mutex<Vec<mpsc::Sender<(Arc<Shared>, Arc<AtomicBool>)>>> {
+    static POOL: OnceLock<Mutex<Vec<mpsc::Sender<(Arc<Shared>, Arc<AtomicBool>)>>>> = OnceLock::new();
+    POOL.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+struct MarkDone(Arc<AtomicBool>);
+impl Drop for MarkDone {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn dispatch_worker(shared: Arc<Shared>) -> Option<Arc<AtomicBool>> {
+    let alive = Arc::new(AtomicBool::new(true));
+    let mut job = (shared, alive.clone());
+    loop {
+        let tx = idle_workers().lock().unwrap_or_else(PoisonError::into_inner).pop();
+        let Some(tx) = tx else { break };
+        match tx.send(job) {
+            Ok(()) => return Some(alive),
+            Err(mpsc::SendError(returned)) => job = returned,
+        }
+    }
+    let (tx, rx) = mpsc::channel::<(Arc<Shared>, Arc<AtomicBool>)>();
+    if tx.send(job).is_err() {
+        return None;
+    }
+    std::thread::Builder::new()
+        .name("live stroke".into())
+        .spawn(move || {
+            while let Ok((worker, flag)) = rx.recv() {
+                let _done = MarkDone(flag);
+                worker.run();
+                drop(worker);
+                drop(_done);
+                let mut pool = idle_workers().lock().unwrap_or_else(PoisonError::into_inner);
+                if pool.len() < 2 {
+                    pool.push(tx.clone());
+                } else {
+                    break;
+                }
+            }
+        })
+        .ok()?;
+    Some(alive)
+}
+
 /// A live stroke painting on its own thread (or inline, where there are no threads: the web).
 pub(super) struct PaintThread {
     shared: Arc<Shared>,
-    /// `None`: painting inline, in `push`.
-    thread: Option<JoinHandle<()>>,
+    /// `None`: painting inline, in `push`. `Some(flag)`: `true` while the worker is running this stroke.
+    worker_alive: Option<Arc<AtomicBool>>,
     shown: Shown,
 }
 
@@ -157,14 +208,15 @@ impl PaintThread {
             panic_next: false,
         };
         let shared = Arc::new(Shared { state: Mutex::new(state), changed: Condvar::new() });
-        let thread = if cfg!(target_arch = "wasm32") {
-            None
-        } else {
-            let worker = shared.clone();
-            // Without a thread (the system refused one) the stroke paints inline, as it used to.
-            std::thread::Builder::new().name("live stroke".into()).spawn(move || worker.run()).ok()
-        };
-        Self { shared, thread, shown }
+        #[cfg(target_arch = "wasm32")]
+        let worker_alive = None;
+        #[cfg(not(target_arch = "wasm32"))]
+        let worker_alive = dispatch_worker(shared.clone());
+        Self { shared, worker_alive, shown }
+    }
+
+    fn is_worker_running(&self) -> bool {
+        self.worker_alive.as_ref().is_some_and(|flag| flag.load(Ordering::Acquire))
     }
 
     /// Hand points over to be painted (none after a failed step).
@@ -179,7 +231,7 @@ impl PaintThread {
             }
             st.pending.extend(pts);
         }
-        if self.thread.is_some() {
+        if self.worker_alive.is_some() {
             self.shared.changed.notify_all();
         } else {
             self.shared.paint_pending();
@@ -201,7 +253,7 @@ impl PaintThread {
     /// (A step can finish just after a frame's wait ran out; the next frame must collect it.)
     pub(super) fn busy(&self) -> bool {
         let st = self.shared.lock();
-        !st.steps.is_empty() || (!st.idle() && self.thread.as_ref().is_some_and(|t| !t.is_finished()))
+        !st.steps.is_empty() || (!st.idle() && self.is_worker_running())
     }
 
     pub(super) fn shown(&self) -> &Shown {
@@ -251,7 +303,7 @@ impl PaintThread {
         let deadline = Instant::now().checked_add(wait);
         let mut st = self.shared.lock();
         // A stopped thread (inline painting never waits) has nothing more to give.
-        while !st.idle() && self.thread.as_ref().is_some_and(|t| !t.is_finished()) {
+        while !st.idle() && self.is_worker_running() {
             let left = deadline.map_or(Duration::MAX, |d| d.saturating_duration_since(Instant::now()));
             if left.is_zero() {
                 break;
@@ -292,7 +344,7 @@ mod tests {
 
         // Never waiting, so the thread merges points that arrive while it paints into one step.
         let mut thread = PaintThread::start(begin());
-        assert!(thread.thread.is_some(), "a thread of its own");
+        assert!(thread.worker_alive.is_some(), "a thread of its own");
         let mut steps = Vec::new();
         for chunk in pts.chunks(3) {
             thread.push(chunk.to_vec());

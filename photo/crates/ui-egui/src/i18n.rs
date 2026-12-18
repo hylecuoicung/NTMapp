@@ -481,7 +481,11 @@ pub fn tr_ctx<'a>(lang: Lang, context: &str, s: &'a str) -> &'a str {
 /// Each distinct string is rebranded once and kept for the life of the process (a few at most), so
 /// the result borrows for as long as `text` does.
 fn branded(text: &str) -> &str {
-    if ntm_brand::IS_DEFAULT || !(text.contains(ntm_brand::source::PHOTO_PRODUCT) || text.contains(ntm_brand::source::EDITOR_PRODUCT)) {
+    if ntm_brand::IS_DEFAULT
+        || !(text.contains(ntm_brand::source::PHOTO_PRODUCT)
+            || text.contains(ntm_brand::source::EDITOR_PRODUCT)
+            || text.contains(ntm_brand::source::COMPANY))
+    {
         return text;
     }
     static SEEN: OnceLock<std::sync::Mutex<HashMap<String, &'static str>>> = OnceLock::new();

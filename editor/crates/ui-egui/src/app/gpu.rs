@@ -87,13 +87,24 @@ impl FilmcraftApp {
         };
         let g = self.gpu.as_mut()?;
         g.last_ms = t0.elapsed().as_secs_f32() * 1000.0;
-        let mut renderer = g.render_state.renderer.write();
+        // `GpuCompositor::target` reuses the same output `wgpu::Texture` + `TextureView` whenever
+        // `size` is unchanged, so only acquire `renderer.write()` on initial registration or resize.
         let id = match g.texture {
+            Some(id) if g.size == size => id,
             Some(id) => {
-                renderer.update_egui_texture_from_wgpu_texture(&g.render_state.device, &view, eframe::wgpu::FilterMode::Linear, id);
+                g.render_state.renderer.write().update_egui_texture_from_wgpu_texture(
+                    &g.render_state.device,
+                    &view,
+                    eframe::wgpu::FilterMode::Linear,
+                    id,
+                );
                 id
             }
-            None => renderer.register_native_texture(&g.render_state.device, &view, eframe::wgpu::FilterMode::Linear),
+            None => g.render_state.renderer.write().register_native_texture(
+                &g.render_state.device,
+                &view,
+                eframe::wgpu::FilterMode::Linear,
+            ),
         };
         g.texture = Some(id);
         g.last_key = Some(key);

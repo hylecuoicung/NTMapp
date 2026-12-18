@@ -379,8 +379,11 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
             let next = if primary { hovered } else { hovered.or(app.hover_doc) };
             if app.hover_doc != next {
                 app.hover_doc = next;
-                // The Info panel may have already drawn earlier in this frame.
-                ctx.request_repaint();
+                // Only request a follow-up repaint when the Info panel is actually visible and may
+                // have drawn earlier in this frame; avoids doubling frame rate on every 1px hover.
+                if crate::panels::panel_docking::is_front(app, "info") {
+                    ctx.request_repaint();
+                }
             }
         }
         pasteboards(app, ui, body.rect, idx, border, label.clone());

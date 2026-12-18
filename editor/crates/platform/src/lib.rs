@@ -42,12 +42,13 @@ pub mod hardware_encode;
 pub mod hybrid;
 #[cfg(target_os = "windows")]
 pub mod media_foundation;
+#[cfg_attr(target_os = "windows", allow(unsafe_code))]
 pub mod memory;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub mod nvdec;
 #[cfg(any(target_os = "windows", all(target_os = "linux", target_pointer_width = "64")))]
 pub mod nvenc;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 #[allow(unsafe_code)]
 pub mod thread_priority;
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
@@ -134,6 +135,11 @@ pub fn register() -> Availability {
         ENCODERS.call_once(|| {
             filmcraft_export::register_encoder(nvenc::export::factory);
             filmcraft_export::register_encoder(amf::export::factory);
+            filmcraft_export::register_background_thread_start(|| {
+                if let Err(e) = thread_priority::lower_current_thread() {
+                    log::debug!("could not lower a background thread's priority: {e}");
+                }
+            });
         });
         filmcraft_codecs::register_video_decoder(media_foundation_factory);
         filmcraft_codecs::hw::set_hw_backend("Media Foundation");

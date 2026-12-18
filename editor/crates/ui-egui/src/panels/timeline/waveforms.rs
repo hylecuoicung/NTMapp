@@ -66,12 +66,83 @@ impl<K: Clone + Eq + std::hash::Hash + Send + 'static, R: Send + 'static> Lane<K
 }
 
 /// One cached peak list with the largest peak in it, found once when the list arrives: scanning the whole list per clip
-/// per frame cost more than drawing. `identity` is the media source the list was scanned from (None for a nested
-/// sequence's mix, whose `made_from` content key binds it instead).
+/// per frame cost more than drawing. Two coarse mipmap levels (`mip16`, `mip256`) keep zoomed-out painting `O(pixel_width)`
+/// instead of scanning hundreds of thousands of samples per clip per frame. `identity` is the media source the list was
+/// scanned from (None for a nested sequence's mix, whose `made_from` content key binds it instead).
 pub(super) struct Peaks {
     list: Arc<Vec<(f32, f32)>>,
+    /// Max absolute amplitude over each 16-entry block of `list`.
+    mip16: Arc<Vec<f32>>,
+    /// Max absolute amplitude over each 16-entry block of `mip16` (= 256 entries of `list`).
+    mip256: Arc<Vec<f32>>,
     max: f32,
     identity: Option<ScanIdentity>,
+}
+
+impl Peaks {
+    fn from_list(list: Vec<(f32, f32)>, identity: Option<ScanIdentity>) -> Self {
+        let mut mip16 = Vec::with_capacity(list.len().div_ceil(16));
+        for chunk in list.chunks(16) {
+            let m = chunk.iter().fold(0f32, |acc, &(a, b)| acc.max(a.abs()).max(b.abs()));
+            mip16.push(m);
+        }
+        let mut mip256 = Vec::with_capacity(mip16.len().div_ceil(16));
+        let mut max = 0f32;
+        for chunk in mip16.chunks(16) {
+            let m = chunk.iter().copied().fold(0f32, f32::max);
+            max = max.max(m);
+            mip256.push(m);
+        }
+        Self { list: Arc::new(list), mip16: Arc::new(mip16), mip256: Arc::new(mip256), max, identity }
+    }
+
+    /// Exact maximum absolute amplitude in `list[s0..s1]`, using coarse mipmaps for wide ranges.
+    #[inline]
+    fn range_max(&self, s0: usize, s1: usize) -> f32 {
+        let end = s1.min(self.list.len());
+        if s0 >= end {
+            return 0.0;
+        }
+        let span = end - s0;
+        let scan_base = |a: usize, b: usize| -> f32 {
+            self.list[a..b].iter().fold(0f32, |m, &(lo, hi)| m.max(lo.abs()).max(hi.abs()))
+        };
+        if span < 32 {
+            return scan_base(s0, end);
+        }
+        if span >= 512 {
+            let b0 = s0.div_ceil(256);
+            let b1 = end / 256;
+            if b0 < b1 {
+                let mut m = self.mip256[b0..b1].iter().copied().fold(0f32, f32::max);
+                m = m.max(self.range_max_mip16(s0, b0 * 256));
+                m = m.max(self.range_max_mip16(b1 * 256, end));
+                return m;
+            }
+        }
+        self.range_max_mip16(s0, end)
+    }
+
+    #[inline]
+    fn range_max_mip16(&self, s0: usize, end: usize) -> f32 {
+        if s0 >= end {
+            return 0.0;
+        }
+        let b0 = s0.div_ceil(16);
+        let b1 = end / 16;
+        if b0 < b1 {
+            let mut m = self.mip16[b0..b1].iter().copied().fold(0f32, f32::max);
+            for &(lo, hi) in &self.list[s0..b0 * 16] {
+                m = m.max(lo.abs()).max(hi.abs());
+            }
+            for &(lo, hi) in &self.list[b1 * 16..end] {
+                m = m.max(lo.abs()).max(hi.abs());
+            }
+            m
+        } else {
+            self.list[s0..end].iter().fold(0f32, |m, &(lo, hi)| m.max(lo.abs()).max(hi.abs()))
+        }
+    }
 }
 
 /// What a peak job made. `from` is the content key of a nested sequence's sound the list was mixed from.
@@ -369,8 +440,7 @@ fn take(
     };
     failed.remove(&key);
     partial.remove(&key);
-    let max = made.list.iter().fold(0f32, |m, (a, b)| m.max(a.abs()).max(b.abs()));
-    shown.insert(key, Peaks { list: Arc::new(made.list), max, identity: made.identity });
+    shown.insert(key, Peaks::from_list(made.list, made.identity));
     if let Some(from) = made.from {
         made_from.insert(key.0, from);
     }
@@ -401,10 +471,7 @@ pub(super) fn paint(cx: &ContentPainterCx<'_>, face: &ClipFace, visible: Rect, i
         let t1 = it.start + Tick((it.duration.0 as f64 * f1 as f64) as i64);
         let s0 = (it.source_time_at(t0).seconds() * SAMPLE_RATE / SAMPLES_PER_PEAK) as usize;
         let s1 = ((it.source_time_at(t1).seconds() * SAMPLE_RATE / SAMPLES_PER_PEAK) as usize).max(s0 + 1);
-        let mut m = 0f32;
-        for (a, b) in peaks.list.iter().skip(s0).take(s1 - s0) {
-            m = m.max(a.abs()).max(b.abs());
-        }
+        let mut m = peaks.range_max(s0, s1);
         m *= volume(t0);
         let h = if dynamic {
             let db = 20.0 * (m * gain).max(1e-5).log10();

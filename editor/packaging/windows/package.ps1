@@ -93,10 +93,12 @@ if (-not $SkipBuild) {
 }
 
 if (-not $SkipBuild) {
-  # Static CRT: no VC++ redistributable needed. Scoped to the target so host build scripts and
-  # proc-macros are unaffected.
+  # Static CRT: no VC++ redistributable needed. On x64, target x86-64-v3 (AVX2 + FMA, supported
+  # since Haswell/Ryzen) for faster software codecs, effects, and UI. Scoped to the target so host
+  # build scripts and proc-macros are unaffected.
   $flagVar = 'CARGO_TARGET_' + ($Target.ToUpper() -replace '-', '_') + '_RUSTFLAGS'
-  [Environment]::SetEnvironmentVariable($flagVar, '-C target-feature=+crt-static')
+  $rustFlags = if ($Arch -eq 'x64') { '-C target-feature=+crt-static -C target-cpu=x86-64-v3' } else { '-C target-feature=+crt-static' }
+  [Environment]::SetEnvironmentVariable($flagVar, $rustFlags)
   # Fail the build (rather than warn) if the icon/VERSIONINFO can't be embedded.
   $env:FILMCRAFT_REQUIRE_WINRES = '1'
   # Official packages include Kokoro natural voices (downloaded on first use). #2318 #3773

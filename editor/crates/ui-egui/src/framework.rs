@@ -217,9 +217,45 @@ pub fn before_input(ctx: &Context, app: &mut FilmcraftApp) {
             }
             Err(error) => app.ui.status = error.to_string(),
         }
-        let states = menus::command_states(app);
-        if *app.command_states != states {
-            app.command_states.edit(|held| *held = states);
+        let skip_command_states = {
+            #[cfg(test)]
+            {
+                let _ = &mut app.command_states_playback_cache;
+                false
+            }
+            #[cfg(not(test))]
+            {
+                use std::hash::{Hash, Hasher};
+                if app.playback.playing && !app.dock_frame_input && app.fired.is_empty() {
+                    let mut h = std::collections::hash_map::DefaultHasher::new();
+                    std::sync::Arc::as_ptr(&app.session.project).hash(&mut h);
+                    app.session.state.active_sequence.hash(&mut h);
+                    app.session.state.selection.len().hash(&mut h);
+                    app.ui.focused.hash(&mut h);
+                    app.session.shortcuts.revision().hash(&mut h);
+                    app.project_open().hash(&mut h);
+                    let key = h.finish();
+                    let now = app.now();
+                    if let Some((last_key, last_at)) = app.command_states_playback_cache
+                        && last_key == key
+                        && (now - last_at).abs() < 0.1
+                    {
+                        true
+                    } else {
+                        app.command_states_playback_cache = Some((key, now));
+                        false
+                    }
+                } else {
+                    app.command_states_playback_cache = None;
+                    false
+                }
+            }
+        };
+        if !skip_command_states {
+            let states = menus::command_states(app);
+            if *app.command_states != states {
+                app.command_states.edit(|held| *held = states);
+            }
         }
         let commands = commands.states(&app.command_states).overrides(app.session.shortcuts.overrides_for_current()).paste_reads_clipboard(true);
         let mut root = appearance::app_root_env(app, &system).scale(Scale::new(ctx.zoom_factor()));

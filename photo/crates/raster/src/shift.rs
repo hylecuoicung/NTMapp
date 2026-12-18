@@ -274,7 +274,7 @@ impl TranslateSteps {
                 }
             } else if let Some(dc) = self.targets.as_mut().and_then(Iterator::next) {
                 if let Some((c, t)) = self.builder.build(&self.src, dc) {
-                    self.out.tiles.insert(c, t);
+                    self.out.tiles_mut().insert(c, t);
                 }
                 self.built += 1;
             } else {

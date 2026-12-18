@@ -78,6 +78,8 @@ pub struct Compositor {
     suffix: suffix::Suffix,
     /// Effect temporaries (R32F, region sized) and the frame they were last used.
     temps: Vec<(Tex, u64)>,
+    /// Cached adjustment LUT textures `(texture, view, last_frame)` keyed by `(rows.len(), hash)`.
+    lut_cache: HashMap<(usize, u64), (wgpu::Texture, wgpu::TextureView, u64)>,
     patterns: HashMap<String, CachedPattern>,
     /// How the document being encoded takes its patterns' colours: they paint in it
     /// (`photocraft_compose::pattern::pattern_rgba`).

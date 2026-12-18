@@ -61,15 +61,42 @@ pub(crate) fn levels(app: &FilmcraftApp, strip: u64) -> &[ChannelLevel] {
 /// (consecutive, non-overlapping blocks, so gating and integration are correct). Seeks reset it.
 pub(crate) fn feed_loudness(app: &mut FilmcraftApp) {
     if !app.playback.playing {
+        app.session.previews.live.set_wants_loudness(false);
         return;
     }
     // Nobody reads the loudness while the Audio Meters panel is not in front: skip the re-mix on the UI
     // thread, and drop the meter so its next reading starts fresh instead of integrating across the gap (#5807).
     if !app.ui.dock.is_visible(PanelKind::AudioMeters) {
+        app.session.previews.live.set_wants_loudness(false);
         app.loudness = None;
         return;
     }
+    app.session.previews.live.set_wants_loudness(true);
     let Some(seq) = app.session.active_sequence() else { return };
+    // When desktop playback is driven by the background audio-mix thread, consume the stereo blocks
+    // it already mixed instead of decoding and mixing the sequence a second time on the UI thread.
+    if app.playback.audio_clock {
+        let blocks = app.session.previews.live.take_loudness_blocks();
+        for (block_sr, start, left, right) in blocks {
+            let block_sr = i64::from(block_sr.max(1));
+            let len = left.len().min(right.len()) as i64;
+            if len == 0 {
+                continue;
+            }
+            let fresh = match &app.loudness {
+                Some((_, next)) => start < *next || start - *next > block_sr,
+                None => true,
+            };
+            if fresh {
+                app.loudness = Some((filmcraft_audio_dsp::LoudnessMeter::new(block_sr as f64, 2), start));
+            }
+            if let Some((m, n)) = app.loudness.as_mut() {
+                m.process(&[&left[..len as usize], &right[..len as usize]]);
+                *n = start + len;
+            }
+        }
+        return;
+    }
     let sr = seq.settings.sample_rate as i64;
     let now = app.session.playhead().to_units_floor(sr);
     let fresh = match &app.loudness {

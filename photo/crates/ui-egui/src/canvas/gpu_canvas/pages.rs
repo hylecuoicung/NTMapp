@@ -170,7 +170,7 @@ impl GpuCanvas {
         if let Some(i) = replaced {
             d.tiles.remove(i);
         }
-        let tile = Tile { rect, texture, levels: vec![view], bind_group, _uniform: uniform, page: Some((page, factor)) };
+        let tile = Tile { rect, texture, levels: vec![view], mip_bgs: Vec::new(), bind_group, _uniform: uniform, page: Some((page, factor)) };
         // Coarser pages first: where pages of two zooms overlap, the finer one is drawn on top.
         let at = d.tiles.iter().position(|t| t.page.is_some_and(|(_, f)| f < factor)).unwrap_or(d.tiles.len());
         d.tiles.insert(at, tile);

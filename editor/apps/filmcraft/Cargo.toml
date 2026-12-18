@@ -65,6 +65,8 @@ winresource = "0.1"
 # process_identity.rs: the explicit AppUserModelID a nightly install needs for its own taskbar
 # identity, separate from stable (MIT).
 winsafe = { version = "0.0.29", features = ["user", "shell"] }
+# Replace the Windows system heap (HeapAlloc), which contends across UI, decode, and render threads.
+mimalloc = { version = "0.1", default-features = false }
 
 # GhostBSD ships a PulseAudio server.
 [target.'cfg(target_os = "freebsd")'.dependencies]

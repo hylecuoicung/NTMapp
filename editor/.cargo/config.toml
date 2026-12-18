@@ -1,2 +1,6 @@
 [alias]
 xtask = "run --quiet --package xtask --"
+
+# Delay-load opengl32.dll on Windows MSVC so DX12/Vulkan runs don't pay ~60 ms exit overhead.
+[target.'cfg(all(windows, target_env = "msvc"))']
+rustflags = ["-Clink-arg=/DELAYLOAD:opengl32.dll", "-Clink-arg=delayimp.lib"]

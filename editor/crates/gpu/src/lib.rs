@@ -56,6 +56,8 @@ const ACCUM_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 struct Uploaded {
     /// Y, Cb, Cr (or the RGBA texture) and the alpha plane (the dummy texture when there is none).
     views: [wgpu::TextureView; 4],
+    /// Pooled textures owned by this entry, returned to `GpuCompositor::plane_pool` on eviction.
+    owned_planes: Vec<(u32, u32, wgpu::TextureFormat, wgpu::Texture, wgpu::TextureView)>,
     kind: u32,
     code_scale: f32,
     /// Multiplier from the alpha texture's sample to alpha 0..1; 0 when the frame has no alpha plane.
@@ -88,6 +90,10 @@ pub struct GpuCompositor {
     /// Staging buffer of [`render_export_rgba8_prepared`](Self::render_export_rgba8_prepared).
     output_readback_buf: Option<(wgpu::Buffer, u64)>,
     uploads: HashMap<(usize, u32, u32), Uploaded>,
+    /// Recycled plane textures `(texture, view)` keyed by `(w, h, format)` so steady playback
+    /// reuses GPU allocations via `queue.write_texture` instead of creating/destroying 90–180/s.
+    plane_pool: HashMap<(u32, u32, wgpu::TextureFormat), Vec<(wgpu::Texture, wgpu::TextureView)>>,
+    plane_pool_len: usize,
     clock: u64,
     dummy: wgpu::TextureView,
     /// The effect stage (None on devices without compute shaders or storage textures: layers
@@ -549,6 +555,8 @@ impl GpuCompositor {
             accum_readback_buf: None,
             output_readback_buf: None,
             uploads: HashMap::new(),
+            plane_pool: HashMap::new(),
+            plane_pool_len: 0,
             clock: 0,
             dummy,
             fx,
@@ -601,17 +609,34 @@ impl GpuCompositor {
         v
     }
 
-    fn plane_texture(&mut self, w: u32, h: u32, format: wgpu::TextureFormat, bytes: &[u8], bpp: u32) -> wgpu::TextureView {
-        let t = self.device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("filmcraft-plane"),
-            size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-            view_formats: &[],
-        });
+    fn plane_texture(
+        &mut self,
+        w: u32,
+        h: u32,
+        format: wgpu::TextureFormat,
+        bytes: &[u8],
+        bpp: u32,
+        owned: &mut Vec<(u32, u32, wgpu::TextureFormat, wgpu::Texture, wgpu::TextureView)>,
+    ) -> wgpu::TextureView {
+        let (t, v) = if let Some(list) = self.plane_pool.get_mut(&(w, h, format))
+            && let Some(pair) = list.pop()
+        {
+            self.plane_pool_len = self.plane_pool_len.saturating_sub(1);
+            pair
+        } else {
+            let t = self.device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("filmcraft-plane"),
+                size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
+            });
+            let v = t.create_view(&Default::default());
+            (t, v)
+        };
         self.queue.write_texture(
             wgpu::TexelCopyTextureInfo { texture: &t, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
             bytes,
@@ -620,7 +645,9 @@ impl GpuCompositor {
         );
         self.plane_uploads += 1;
         self.uploaded_bytes += bytes.len() as u64;
-        t.create_view(&Default::default())
+        let out = v.clone();
+        owned.push((w, h, format, t, v));
+        out
     }
 
     /// Completed compositor readbacks and their unpadded GPU payload in bytes.
@@ -654,12 +681,14 @@ impl GpuCompositor {
         let (w, h) = (f.width, f.height);
         let d0 = self.dummy.clone();
         let dummy = || d0.clone();
+        let mut owned_planes = Vec::new();
         let up = match &f.data {
             PixelData::Nv12(surface) => {
                 let textures = surface.textures().downcast_ref::<Nv12Textures>().filter(|v| v.device == self.device);
                 if let Some(v) = textures {
                     Uploaded {
                         views: [v.y.clone(), v.uv.clone(), dummy(), dummy()],
+                        owned_planes,
                         kind: 3,
                         code_scale: 255.0,
                         alpha_scale: 0.0,
@@ -675,9 +704,10 @@ impl GpuCompositor {
                 }
             }
             PixelData::Rgba8(d) => {
-                let v = self.plane_texture(w, h, wgpu::TextureFormat::Rgba8UnormSrgb, d, 4);
+                let v = self.plane_texture(w, h, wgpu::TextureFormat::Rgba8UnormSrgb, d, 4, &mut owned_planes);
                 Uploaded {
                     views: [v, dummy(), dummy(), dummy()],
+                    owned_planes,
                     kind: 0,
                     code_scale: 1.0,
                     alpha_scale: 0.0,
@@ -695,9 +725,10 @@ impl GpuCompositor {
                         &owned
                     }
                 };
-                let v = self.plane_texture(w, h, wgpu::TextureFormat::Rgba16Float, half, 8);
+                let v = self.plane_texture(w, h, wgpu::TextureFormat::Rgba16Float, half, 8, &mut owned_planes);
                 Uploaded {
                     views: [v, dummy(), dummy(), dummy()],
+                    owned_planes,
                     kind: 1,
                     code_scale: 1.0,
                     alpha_scale: 0.0,
@@ -709,13 +740,14 @@ impl GpuCompositor {
             PixelData::Yuv8 { planes, chroma, alpha } => {
                 let (sx, sy) = chroma.shifts();
                 let (cw, ch) = (w.div_ceil(1 << sx), h.div_ceil(1 << sy));
-                let y = self.plane_texture(w, h, wgpu::TextureFormat::R8Unorm, &planes[0], 1);
-                let u = self.plane_texture(cw, ch, wgpu::TextureFormat::R8Unorm, &planes[1], 1);
-                let v = self.plane_texture(cw, ch, wgpu::TextureFormat::R8Unorm, &planes[2], 1);
-                let a = alpha.as_ref().map(|a| self.plane_texture(w, h, wgpu::TextureFormat::R8Unorm, a, 1));
+                let y = self.plane_texture(w, h, wgpu::TextureFormat::R8Unorm, &planes[0], 1, &mut owned_planes);
+                let u = self.plane_texture(cw, ch, wgpu::TextureFormat::R8Unorm, &planes[1], 1, &mut owned_planes);
+                let v = self.plane_texture(cw, ch, wgpu::TextureFormat::R8Unorm, &planes[2], 1, &mut owned_planes);
+                let a = alpha.as_ref().map(|a| self.plane_texture(w, h, wgpu::TextureFormat::R8Unorm, a, 1, &mut owned_planes));
                 let alpha_scale = if a.is_some() { 1.0 } else { 0.0 };
                 Uploaded {
                     views: [y, u, v, a.unwrap_or_else(dummy)],
+                    owned_planes,
                     kind: 2,
                     code_scale: 255.0,
                     alpha_scale,
@@ -731,11 +763,10 @@ impl GpuCompositor {
                 // (full-resolution alpha plane: its codes span 0..2^bits - 1, hence its scale)
                 let (y, u, v, a, code_scale, alpha_scale) = if prep.is_none() && self.raw16 {
                     // the codes as they are: R16Unorm samples are code / 65535
-                    let plane = |s: &mut Self, w, h, p: &[u16]| s.plane_texture(w, h, wgpu::TextureFormat::R16Unorm, bytemuck::cast_slice(p), 2);
-                    let y = plane(self, w, h, &planes[0]);
-                    let u = plane(self, cw, ch, &planes[1]);
-                    let v = plane(self, cw, ch, &planes[2]);
-                    let a = alpha.as_ref().map(|a| plane(self, w, h, a));
+                    let y = self.plane_texture(w, h, wgpu::TextureFormat::R16Unorm, bytemuck::cast_slice(&planes[0]), 2, &mut owned_planes);
+                    let u = self.plane_texture(cw, ch, wgpu::TextureFormat::R16Unorm, bytemuck::cast_slice(&planes[1]), 2, &mut owned_planes);
+                    let v = self.plane_texture(cw, ch, wgpu::TextureFormat::R16Unorm, bytemuck::cast_slice(&planes[2]), 2, &mut owned_planes);
+                    let a = alpha.as_ref().map(|a| self.plane_texture(w, h, wgpu::TextureFormat::R16Unorm, bytemuck::cast_slice(a), 2, &mut owned_planes));
                     (y, u, v, a, 65535.0, 65535.0 / (scale - 1.0))
                 } else {
                     let owned;
@@ -746,16 +777,17 @@ impl GpuCompositor {
                             &owned
                         }
                     };
-                    let y = self.plane_texture(w, h, wgpu::TextureFormat::R16Float, &p.planes[0], 2);
-                    let u = self.plane_texture(cw, ch, wgpu::TextureFormat::R16Float, &p.planes[1], 2);
-                    let v = self.plane_texture(cw, ch, wgpu::TextureFormat::R16Float, &p.planes[2], 2);
-                    let a = alpha.as_ref().and_then(|_| p.planes.get(3)).map(|b| self.plane_texture(w, h, wgpu::TextureFormat::R16Float, b, 2));
+                    let y = self.plane_texture(w, h, wgpu::TextureFormat::R16Float, &p.planes[0], 2, &mut owned_planes);
+                    let u = self.plane_texture(cw, ch, wgpu::TextureFormat::R16Float, &p.planes[1], 2, &mut owned_planes);
+                    let v = self.plane_texture(cw, ch, wgpu::TextureFormat::R16Float, &p.planes[2], 2, &mut owned_planes);
+                    let a = alpha.as_ref().and_then(|_| p.planes.get(3)).map(|b| self.plane_texture(w, h, wgpu::TextureFormat::R16Float, b, 2, &mut owned_planes));
                     (y, u, v, a, scale, scale / (scale - 1.0))
                 };
                 let alpha_scale = if a.is_some() { alpha_scale } else { 0.0 };
                 let _ = Chroma::C420;
                 Uploaded {
                     views: [y, u, v, a.unwrap_or_else(dummy)],
+                    owned_planes,
                     kind: 2,
                     code_scale,
                     alpha_scale,
@@ -772,11 +804,21 @@ impl GpuCompositor {
 
     /// Keep the most recent uploads (enough for several stacked layers + playback lookahead).
     fn evict_uploads(&mut self) {
+        const MAX_POOLED_PLANES: usize = 48;
         if self.uploads.len() > 24 {
             let mut v: Vec<(u64, (usize, u32, u32))> = self.uploads.iter().map(|(k, u)| (u.last_used, *k)).collect();
             v.sort_unstable();
             for (_, k) in v.into_iter().take(self.uploads.len() - 24) {
-                self.uploads.remove(&k);
+                if let Some(evicted) = self.uploads.remove(&k)
+                    && self.clock.saturating_sub(evicted.last_used) >= 2
+                {
+                    for (pw, ph, fmt, tex, view) in evicted.owned_planes {
+                        if self.plane_pool_len < MAX_POOLED_PLANES {
+                            self.plane_pool.entry((pw, ph, fmt)).or_default().push((tex, view));
+                            self.plane_pool_len += 1;
+                        }
+                    }
+                }
             }
         }
     }

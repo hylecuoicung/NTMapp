@@ -90,6 +90,11 @@ fn playback_mix_with_sources(
             });
             filmcraft_frame::AudioBuffer { sample_rate: sr, channels }
         };
+        if update_sources && previews.live.wants_loudness() && !mix.channels.is_empty() {
+            let left = mix.channels[0].clone();
+            let right = mix.channels[1.min(mix.channels.len() - 1)].clone();
+            previews.live.post_loudness_block(sr, cursor, left, right);
+        }
         if layout == Layout::Surround51 {
             buf.fill(0.0);
             for (i, frame) in buf.chunks_mut(ch).enumerate() {

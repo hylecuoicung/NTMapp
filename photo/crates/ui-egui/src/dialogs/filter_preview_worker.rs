@@ -4,7 +4,7 @@
 //! once the dialog's values have settled, a preview still running for older ones is cancelled
 //! ([`Worker::supersede`]) so a slow one (Gaussian Blur at 1000 px) doesn't hold up the last.
 
-use std::sync::mpsc::{Receiver, TryRecvError};
+use std::sync::mpsc::{Receiver, Sender, SyncSender, TryRecvError};
 
 use photocraft_engine::jobs::JobCtx;
 
@@ -27,9 +27,14 @@ struct Running {
     job: JobCtx,
 }
 
+type Task = (JobCtx, egui::Context, SyncSender<Result<Computed, String>>, Box<dyn FnOnce(&JobCtx) -> Computed + Send + 'static>);
+
 #[derive(Default)]
 pub(crate) struct Worker {
     running: Option<Running>,
+    /// Persistent background worker channel: reused across slider drags to avoid Windows
+    /// `CreateThread` overhead on every filter step.
+    thread_tx: Option<Sender<Task>>,
     /// The dialog's latest request and when it was first seen (ms).
     latest: Option<(FilterPreviewKey, f64)>,
 }
@@ -37,6 +42,25 @@ pub(crate) struct Worker {
 impl Worker {
     pub fn busy(&self) -> bool {
         self.running.is_some()
+    }
+
+    fn ensure_thread(&mut self) -> Result<&Sender<Task>, String> {
+        if self.thread_tx.is_none() {
+            let (task_tx, task_rx) = std::sync::mpsc::channel::<Task>();
+            std::thread::Builder::new()
+                .name("filter-preview".into())
+                .spawn(move || {
+                    while let Ok((work, ctx, tx, compute)) = task_rx.recv() {
+                        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| compute(&work)))
+                            .map_err(|_| "Filter preview failed".to_string());
+                        let _ = tx.send(result);
+                        ctx.request_repaint();
+                    }
+                })
+                .map_err(|e| format!("Could not start filter preview: {e}"))?;
+            self.thread_tx = Some(task_tx);
+        }
+        self.thread_tx.as_ref().ok_or_else(|| "Filter preview worker unavailable".to_string())
     }
 
     /// Never wait for a previous computation and never spawn a second concurrent preview.
@@ -47,15 +71,14 @@ impl Worker {
         }
         let (tx, rx) = std::sync::mpsc::sync_channel(1);
         let job = JobCtx::new();
-        let work = job.clone();
-        std::thread::Builder::new()
-            .name("filter-preview".into())
-            .spawn(move || {
-                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| compute(&work))).map_err(|_| "Filter preview failed".to_string());
-                let _ = tx.send(result);
-                ctx.request_repaint();
-            })
-            .map_err(|e| format!("Could not start filter preview: {e}"))?;
+        let task: Task = (job.clone(), ctx, tx, Box::new(compute));
+        if let Err(std::sync::mpsc::SendError(task)) = self.ensure_thread()?.send(task) {
+            // Worker exited unexpectedly: respawn once and retry.
+            self.thread_tx = None;
+            self.ensure_thread()?
+                .send(task)
+                .map_err(|_| "Filter preview worker disconnected".to_string())?;
+        }
         self.running = Some(Running { key, rx, job });
         Ok(true)
     }

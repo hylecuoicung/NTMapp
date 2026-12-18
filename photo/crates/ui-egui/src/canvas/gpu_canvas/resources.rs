@@ -24,6 +24,9 @@ pub(super) struct Resources {
     /// Build each mip level in a scratch texture and draw it back instead of rendering into
     /// the level directly (see [`separate_mip_targets`]).
     pub(super) separate_mip_targets: bool,
+    /// Pooled scratch mip targets `(texture, view, copy_bind_group)` keyed by `(w, h, format)`
+    /// for `separate_mip_targets` (Intel DX12), avoiding 12+ GPU allocations per brush dab.
+    pub(super) mip_scratch: std::sync::Mutex<HashMap<(u32, u32, wgpu::TextureFormat), (wgpu::Texture, wgpu::TextureView, wgpu::BindGroup)>>,
     /// The wgpu layer compositor (created on first use).
     pub(super) compositor: Option<photocraft_gpu::Compositor>,
     /// Why the wgpu compositor couldn't be created (then the CPU compositor is used).
@@ -167,6 +170,8 @@ pub(super) struct Tile {
     pub(super) rect: [u32; 4],
     pub(super) texture: wgpu::Texture,
     pub(super) levels: Vec<wgpu::TextureView>,
+    /// Pre-built `mip_bgl` bind groups sampling `levels[l]` (for mip generation into `levels[l + 1]`).
+    pub(super) mip_bgs: Vec<wgpu::BindGroup>,
     pub(super) bind_group: wgpu::BindGroup,
     pub(super) _uniform: wgpu::Buffer,
     /// A viewport page ([`GpuCanvas::upload_page`]): its id and reduction factor (document
@@ -368,6 +373,7 @@ impl Resources {
             views: HashMap::new(),
             out_linear: target.is_srgb(),
             separate_mip_targets: false,
+            mip_scratch: std::sync::Mutex::new(HashMap::new()),
             compositor: None,
             compositor_failed: None,
             health: photocraft_gpu::DeviceHealth::new(),

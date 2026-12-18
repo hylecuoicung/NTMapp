@@ -67,6 +67,8 @@ pub(crate) struct FxStage {
     /// Draws a layer's source into a working texture (`composite.wgsl` `fs`, no blending).
     source: wgpu::RenderPipeline,
     pool: HashMap<(u32, u32), Vec<Target>>,
+    /// Cached Bokeh Blur kernel textures keyed by content hash so steady frames never re-upload.
+    kernel_cache: HashMap<u64, wgpu::TextureView>,
     used: HashSet<(u32, u32)>,
     /// Open [`begin_frame`](Self::begin_frame)s.
     frames: u32,
@@ -404,7 +406,17 @@ impl FxStage {
             multiview_mask: None,
             cache: None,
         });
-        Self { px: compute("fx_px"), run: compute("fx_run"), bgl, source, pool: HashMap::new(), used: HashSet::new(), frames: 0, created: 0 }
+        Self {
+            px: compute("fx_px"),
+            run: compute("fx_run"),
+            bgl,
+            source,
+            pool: HashMap::new(),
+            kernel_cache: HashMap::new(),
+            used: HashSet::new(),
+            frames: 0,
+            created: 0,
+        }
     }
 
     /// Start a frame: pooled textures of sizes no layer uses by [`end_frame`](Self::end_frame)
@@ -492,26 +504,49 @@ impl FxStage {
             }
             let keep = if s.unsharp_blur || s.combine { orig } else { None };
             let dst = (0..n).find(|k| *k != cur && Some(*k) != keep)?;
-            let kernel = (!s.kernel.is_empty()).then(|| kernel_texture(device, queue, &s.kernel));
+            let kernel = (!s.kernel.is_empty()).then(|| {
+                use std::hash::{Hash, Hasher};
+                let mut h = std::collections::hash_map::DefaultHasher::new();
+                s.kernel.len().hash(&mut h);
+                for &(dx, dy, wt) in &s.kernel {
+                    dx.hash(&mut h);
+                    dy.hash(&mut h);
+                    wt.to_bits().hash(&mut h);
+                }
+                let key = h.finish();
+                if let Some(view) = self.kernel_cache.get(&key) {
+                    view.clone()
+                } else {
+                    if self.kernel_cache.len() >= 32 {
+                        self.kernel_cache.clear();
+                    }
+                    let view = kernel_texture(device, queue, &s.kernel);
+                    self.kernel_cache.insert(key, view.clone());
+                    view
+                }
+            });
             let aux = match (s.combine, orig, &kernel) {
                 (true, Some(o), _) => views.get(o)?,
                 (_, _, Some(k)) => k,
                 _ => dummy,
             };
-            let mut bytes = Vec::with_capacity(128);
+            let mut bytes = [0u8; 128];
+            let mut off = 0usize;
             for v in [s.code, w, h, 0].iter().chain(&s.i1) {
-                bytes.extend_from_slice(&v.to_le_bytes());
+                bytes[off..off + 4].copy_from_slice(&v.to_le_bytes());
+                off += 4;
             }
             for v in &s.p {
-                bytes.extend_from_slice(&v.to_le_bytes());
+                bytes[off..off + 4].copy_from_slice(&v.to_le_bytes());
+                off += 4;
             }
             let buf = device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("fx-u"),
-                size: bytes.len() as u64,
+                size: off as u64,
                 usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             });
-            queue.write_buffer(&buf, 0, &bytes);
+            queue.write_buffer(&buf, 0, &bytes[..off]);
             let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("fx"),
                 layout: &self.bgl,

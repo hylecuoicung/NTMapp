@@ -175,6 +175,10 @@ pub struct GpuCanvas {
     /// The CPU compositor's composite of the lowest root layers, for the redraws the wgpu
     /// compositor leaves to it (#6533): an edit high in the stack then composites from it up.
     cpu_prefix: std::sync::Arc<photocraft_compose::PrefixCache>,
+    /// Last live key set passed to [`Self::retain`]: skips `renderer.write()` on steady frames.
+    last_retained: std::sync::Arc<std::sync::Mutex<Option<Vec<u64>>>>,
+    /// Whether a GPU composite may have a pending timing query to drain in [`Self::take_gpu_timing`].
+    timing_pending: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 /// Whether `regenerate_mips` builds each level in a scratch texture and draws it back: on
@@ -257,6 +261,8 @@ impl GpuCanvas {
             compositor_build: Default::default(),
             compositor_completion: Default::default(),
             cpu_prefix: Default::default(),
+            last_retained: Default::default(),
+            timing_pending: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
         }
     }
 
@@ -574,8 +580,15 @@ impl GpuCanvas {
     /// the only thing that collects them, so the last refresh before the app goes idle would
     /// never be reported. The frame loop calls this so it is.
     pub fn take_gpu_timing(&self) -> Option<photocraft_gpu::GpuTiming> {
+        if !self.timing_pending.load(Ordering::Acquire) {
+            return None;
+        }
         let mut r = self.rs.renderer.write();
-        r.callback_resources.get_mut::<Resources>()?.compositor.as_mut()?.take_gpu_timing()
+        let out = r.callback_resources.get_mut::<Resources>()?.compositor.as_mut()?.take_gpu_timing();
+        if out.is_some() {
+            self.timing_pending.store(false, Ordering::Release);
+        }
+        out
     }
 
     /// GPU bytes the wgpu compositor holds: resident layer pages and caches (effect maps and
@@ -862,6 +875,7 @@ impl GpuCanvas {
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             #[cfg(test)]
             test_hooks::panic_in_refresh();
+            self.timing_pending.store(true, Ordering::Release);
             comp.render(device, queue, doc, region, |enc, out| {
                 for t in &d.tiles {
                     let [tx, ty, tw, th] = t.rect.map(|v| v as i32);
@@ -870,7 +884,11 @@ impl GpuCanvas {
                         continue;
                     }
                     let offset = [out.rect.x0 - tx, out.rect.y0 - ty, i32::from(encode_srgb), keep_hdr];
-                    let ubuf = init_buffer(device, "pc_encode", &offset.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>(), wgpu::BufferUsages::UNIFORM);
+                    let mut ubytes = [0u8; 16];
+                    for (dst, v) in ubytes.chunks_exact_mut(4).zip(offset) {
+                        dst.copy_from_slice(&v.to_le_bytes());
+                    }
+                    let ubuf = init_buffer(device, "pc_encode", &ubytes, wgpu::BufferUsages::UNIFORM);
                     let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
                         label: Some("pc_encode"),
                         layout: bgl,
@@ -1093,6 +1111,13 @@ impl GpuCanvas {
 
     /// Free textures, display LUTs and their signatures for documents not in `live`.
     pub fn retain(&self, live: &[u64]) {
+        {
+            let mut last = self.last_retained.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            if last.as_deref() == Some(live) {
+                return;
+            }
+            *last = Some(live.to_vec());
+        }
         let mut renderer = self.rs.renderer.write();
         let Some(res) = renderer.callback_resources.get_mut::<Resources>() else { return };
         if res.docs.keys().any(|k| !live.contains(k)) {

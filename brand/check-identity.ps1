@@ -29,7 +29,7 @@ if (-not $Repository) { $Repository = $b['REPO'] }
 
 # ---- the newest release of this app under this brand
 $prefix = $b["$($App.ToUpper())_TAG_PREFIX"] + 'v'
-$tags = @(gh release list --repo $Repository --limit 200 --json tagName --jq '.[].tagName')
+$tags = @(gh release list --repo $Repository --limit 1000 --json tagName --jq '.[].tagName')
 if ($LASTEXITCODE -ne 0) { throw "gh release list failed for $Repository." }
 $found = @($tags | ForEach-Object { "$_".Trim() } |
   Where-Object { $_.StartsWith($prefix) -and $_.Substring($prefix.Length) -match '^\d+\.\d+\.\d+$' } |

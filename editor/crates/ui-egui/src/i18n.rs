@@ -116,7 +116,11 @@ impl std::ops::Deref for Translations {
 /// ([`ntm_brand::rebrand`]). Each distinct string is rebranded once and kept for the life of the
 /// process (a few dozen at most), so the result borrows for as long as `text` does.
 fn branded(text: &str) -> &str {
-    if ntm_brand::IS_DEFAULT || !(text.contains(ntm_brand::source::EDITOR_PRODUCT) || text.contains(ntm_brand::source::PHOTO_PRODUCT)) {
+    if ntm_brand::IS_DEFAULT
+        || !(text.contains(ntm_brand::source::EDITOR_PRODUCT)
+            || text.contains(ntm_brand::source::PHOTO_PRODUCT)
+            || text.contains(ntm_brand::source::COMPANY))
+    {
         return text;
     }
     static SEEN: OnceLock<std::sync::Mutex<std::collections::HashMap<String, &'static str>>> = OnceLock::new();

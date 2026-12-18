@@ -31,9 +31,20 @@ impl PhotocraftApp {
     fn cap_frame_rate(&mut self) {
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(min) = self.min_frame_ms.filter(|m| m.is_finite() && *m > 0.0) {
-            let wait = min.min(100.0) - (gpu_canvas::now_ms() - self.last_frame_start_ms);
-            if wait > 0.0 {
-                std::thread::sleep(std::time::Duration::from_secs_f64(wait / 1000.0));
+            let deadline = self.last_frame_start_ms + min.min(100.0);
+            // Windows' default timer tick is 15.6 ms, so `thread::sleep` for 1-4 ms overshoots to
+            // ~15.6 ms (~64 fps). Sleep only while ample margin remains, then yield to hit 240 Hz.
+            let sleep_margin = if cfg!(windows) { 18.0 } else { 2.0 };
+            loop {
+                let wait = deadline - gpu_canvas::now_ms();
+                if wait <= 0.0 {
+                    break;
+                }
+                if wait > sleep_margin {
+                    std::thread::sleep(std::time::Duration::from_secs_f64((wait - sleep_margin) / 1000.0));
+                } else {
+                    std::thread::yield_now();
+                }
             }
         }
         self.last_frame_start_ms = gpu_canvas::now_ms();

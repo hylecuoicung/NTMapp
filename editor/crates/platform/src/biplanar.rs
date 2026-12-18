@@ -64,9 +64,12 @@ pub fn to_frame(src: &Biplanar, g: &Geometry) -> Result<VideoFrame, String> {
             yp.extend_from_slice(row(src.luma, src.stride, oy + y, ox, w)?);
         }
         let (mut u, mut v) = (pool::take_u8(cw * ch), pool::take_u8(cw * ch));
+        // Copy each chroma row once from (often uncached/WC DXVA) staging memory into L1-cached
+        // scratch, then run the two compiler-vectorised strided passes out of cache.
+        let mut line = vec![0u8; cw * 2];
         for y in 0..ch {
-            // two passes over the row: each is a simple strided copy the compiler vectorises
-            let pairs = row(src.chroma, src.chroma_stride, coy + y, cox * 2, cw * 2)?.as_chunks::<2>().0;
+            line.copy_from_slice(row(src.chroma, src.chroma_stride, coy + y, cox * 2, cw * 2)?);
+            let pairs = line.as_chunks::<2>().0;
             u.extend(pairs.iter().map(|p| p[0]));
             v.extend(pairs.iter().map(|p| p[1]));
         }
@@ -74,12 +77,16 @@ pub fn to_frame(src: &Biplanar, g: &Geometry) -> Result<VideoFrame, String> {
     } else {
         let shift = 16 - g.bits;
         let mut yp = pool::take_u16(w * h);
+        let mut luma_line = vec![0u8; w * 2];
         for y in 0..h {
-            yp.extend(row(src.luma, src.stride, oy + y, ox * 2, w * 2)?.as_chunks::<2>().0.iter().map(|b| u16::from_le_bytes([b[0], b[1]]) >> shift));
+            luma_line.copy_from_slice(row(src.luma, src.stride, oy + y, ox * 2, w * 2)?);
+            yp.extend(luma_line.as_chunks::<2>().0.iter().map(|b| u16::from_le_bytes([b[0], b[1]]) >> shift));
         }
         let (mut u, mut v) = (pool::take_u16(cw * ch), pool::take_u16(cw * ch));
+        let mut chroma_line = vec![0u8; cw * 4];
         for y in 0..ch {
-            let quads = row(src.chroma, src.chroma_stride, coy + y, cox * 4, cw * 4)?.as_chunks::<4>().0;
+            chroma_line.copy_from_slice(row(src.chroma, src.chroma_stride, coy + y, cox * 4, cw * 4)?);
+            let quads = chroma_line.as_chunks::<4>().0;
             u.extend(quads.iter().map(|q| u16::from_le_bytes([q[0], q[1]]) >> shift));
             v.extend(quads.iter().map(|q| u16::from_le_bytes([q[2], q[3]]) >> shift));
         }

@@ -65,6 +65,7 @@ impl FilmcraftApp {
             #[cfg(not(target_arch = "wasm32"))]
             file_panels: None,
             menu_bar: Default::default(),
+            menu_cache: None,
             native_menu: None,
             intake: None,
             os_requests: None,
@@ -82,6 +83,7 @@ impl FilmcraftApp {
             theme,
             catalog_cache: None,
             command_states: craft::ui::contract::Tracked::new(Default::default()),
+            command_states_playback_cache: None,
             template_watch: craft::platform::watch::FileWatch::new(craft::host::Wake::new({
                 let ctx = ctx.clone();
                 move || ctx.request_repaint()

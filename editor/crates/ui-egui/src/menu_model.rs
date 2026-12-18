@@ -236,31 +236,86 @@ fn theme_rows() -> Vec<ThemeRow> {
         .collect()
 }
 
+/// Cached structural menu bar (built + keymapped) and the last applied state key so steady frames
+/// (especially 60–144 Hz playback) skip reconstructing 300+ menu items and re-evaluating every item.
+pub(crate) struct MenuCache {
+    structure_key: u64,
+    base: MenuBar,
+    applied_key: Option<(u64, craft::ui::contract::Revision, u64, bool, bool)>,
+}
+
+fn dock_open_mask(app: &FilmcraftApp) -> u64 {
+    let mut mask = 0u64;
+    for (i, p) in PanelKind::ALL.iter().enumerate() {
+        if i < 64 && app.ui.dock.contains(p) {
+            mask |= 1u64 << i;
+        }
+    }
+    mask
+}
+
+fn structure_key(app: &FilmcraftApp) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    menus::catalog_generation(app).hash(&mut h);
+    app.session.prefs.general.interface_language.hash(&mut h);
+    app.session.prefs.general.recent_projects.hash(&mut h);
+    for l in filmcraft_project::Label::ALL {
+        app.session.prefs.labels.name(l).hash(&mut h);
+        app.session.prefs.labels.rgb(l).hash(&mut h);
+    }
+    let shown = app.theme.shown();
+    std::mem::discriminant(&shown.mode).hash(&mut h);
+    shown.theme_dark.hash(&mut h);
+    shown.theme_light.hash(&mut h);
+    app.ui.workspace.hash(&mut h);
+    for w in app.workspaces.builtin.iter().chain(&app.workspaces.saved) {
+        w.name.hash(&mut h);
+    }
+    filmcraft_engine::commands::link_unlinks(&app.session, &app.session.state.selection).hash(&mut h);
+    h.finish()
+}
+
 /// Runs the keymap, command states and text-editing gate into the menu bar, syncs the held
 /// native menu on every OS (creating one on macOS when none is held) and invokes the clicked
 /// rows through `menus::invoke`.
 pub(crate) fn sync(app: &mut FilmcraftApp, ctx: &egui::Context) {
     let field = ctx.text_edit_focused();
     let editing = field || app.ui.gfx_edit.is_some();
-    // The rows read the preferences, the workspaces and the theme client, which carry no revision to key on, so the
-    // bar is laid out and given its keymap and states each pass, and `app.menu_bar` is written (its revision moves)
-    // only when the result differs from what it holds.
-    let mut fresh = Tracked::new(build(app));
-    apply_keymap(&mut fresh, app.session.shortcuts.keymap());
-    let states: std::collections::HashMap<String, (bool, Option<bool>)> =
-        fresh.items().into_iter().map(|it| (it.command.id.clone(), menus::state_of(app, &it.command.id))).collect();
-    apply_state(&mut fresh, |command| {
-        let (mut enabled, checked) = states.get(&command.id).copied().unwrap_or((true, None));
-        // AppKit sends no disabled item's command, so the Edit items a text editor takes stay enabled
-        enabled |= editing && menus::text_keeps_enabled(&command.id, field);
-        let mut state = ItemState::default();
-        state.enabled = enabled;
-        state.checked = checked;
-        state
-    });
-    if *fresh != *app.menu_bar {
-        let built = (*fresh).clone();
-        app.menu_bar.edit(|current| *current = built);
+    let skey = structure_key(app);
+    let dmask = dock_open_mask(app);
+    let applied_key = (skey, app.command_states.revision(), dmask, editing, field);
+    let needs_apply = app.menu_cache.as_ref().is_none_or(|c| c.applied_key != Some(applied_key));
+    if needs_apply {
+        let base_bar = match app.menu_cache.as_ref() {
+            Some(c) if c.structure_key == skey => c.base.clone(),
+            _ => {
+                let mut built = Tracked::new(build(app));
+                apply_keymap(&mut built, app.session.shortcuts.keymap());
+                let bar = (*built).clone();
+                app.menu_cache = Some(MenuCache { structure_key: skey, base: bar.clone(), applied_key: None });
+                bar
+            }
+        };
+        let mut fresh = Tracked::new(base_bar);
+        let states: std::collections::HashMap<String, (bool, Option<bool>)> =
+            fresh.items().into_iter().map(|it| (it.command.id.clone(), menus::state_of(app, &it.command.id))).collect();
+        apply_state(&mut fresh, |command| {
+            let (mut enabled, checked) = states.get(&command.id).copied().unwrap_or((true, None));
+            // AppKit sends no disabled item's command, so the Edit items a text editor takes stay enabled
+            enabled |= editing && menus::text_keeps_enabled(&command.id, field);
+            let mut state = ItemState::default();
+            state.enabled = enabled;
+            state.checked = checked;
+            state
+        });
+        if *fresh != *app.menu_bar {
+            let built = (*fresh).clone();
+            app.menu_bar.edit(|current| *current = built);
+        }
+        if let Some(cache) = app.menu_cache.as_mut() {
+            cache.applied_key = Some(applied_key);
+        }
     }
     let gate = Gate::default().text_editing(editing);
     let generation = menus::catalog_generation(app);

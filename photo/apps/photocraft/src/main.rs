@@ -651,6 +651,19 @@ fn main() -> eframe::Result {
     if prefs.performance.low_latency_drawing {
         options.wgpu_options.surface.present_mode = eframe::wgpu::PresentMode::AutoNoVsync;
     }
+    // On Windows DX12/Vulkan, cap swapchain frame queuing to 1 frame by default so strokes feel
+    // immediate even under VSync; CLI/env `--frame-latency` still overrides this below.
+    #[cfg(target_os = "windows")]
+    {
+        options.wgpu_options.surface.desired_maximum_frame_latency = Some(1);
+    }
+    // Leave 1–2 CPU threads for the UI, pen input, and GPU submission threads so background
+    // Rayon filters/compositing don't starve interactive frame pacing.
+    let cores = std::thread::available_parallelism().map(std::num::NonZeroUsize::get).unwrap_or(1);
+    if cores >= 4 {
+        let workers = if cores >= 6 { cores - 2 } else { cores - 1 };
+        let _ = rayon::ThreadPoolBuilder::new().num_threads(workers).build_global();
+    }
     // Testers' present mode and frame latency overrides (#1343), after the preference.
     let present = presentation::Overrides::from_args_or_env(present_mode, frame_latency);
     options.wgpu_options.surface = present.apply(options.wgpu_options.surface);

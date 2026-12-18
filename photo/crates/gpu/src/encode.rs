@@ -356,11 +356,15 @@ impl Compositor {
     /// Never drops what the current cell uses, nor `keep`. Returns how many pages were dropped
     /// and their bytes.
     fn evict_residents(&mut self, budget: u64, incoming: u64, keep: Option<ResKey>) -> (usize, u64) {
+        let current = self.resident_bytes();
+        if current.saturating_add(incoming) <= budget {
+            return (0, 0);
+        }
         let stamp = self.stamp;
         let pages: Vec<(u64, ResKey, u64)> =
             self.residents.iter().filter(|(k, r)| r.stamp != stamp && Some(**k) != keep).map(|(k, r)| (r.stamp, *k, r.bytes())).collect();
         let (mut n, mut freed) = (0, 0u64);
-        for k in lru_victims(pages, self.resident_bytes(), incoming, budget) {
+        for k in lru_victims(pages, current, incoming, budget) {
             if let Some(r) = self.residents.remove(&k) {
                 n += 1;
                 freed += r.bytes();
@@ -417,6 +421,32 @@ impl Compositor {
         None
     }
 
+    /// Return a cached GPU texture view for an adjustment LUT, uploading only on cache miss.
+    fn lut_view(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, rows: &[[f32; 4096]]) -> wgpu::TextureView {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        for row in rows {
+            for v in row {
+                v.to_bits().hash(&mut h);
+            }
+        }
+        let key = (rows.len(), h.finish());
+        let frame = self.frame;
+        if let Some(entry) = self.lut_cache.get_mut(&key) {
+            entry.2 = frame;
+            return entry.1.clone();
+        }
+        if self.lut_cache.len() >= 64
+            && let Some((&oldest, _)) = self.lut_cache.iter().min_by_key(|(_, (_, _, f))| *f)
+        {
+            self.lut_cache.remove(&oldest);
+        }
+        let (tex, view) = lut_texture(device, queue, rows);
+        let out = view.clone();
+        self.lut_cache.insert(key, (tex, view, frame));
+        out
+    }
+
     /// Per-frame resources of `plan`: the tile area of each pass's surfaces, its LUT and pattern.
     fn frame_res(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, canvas: Rect, plan: &Plan<'_>) -> Result<FrameRes, Unsupported> {
         let grid = tile_grid(canvas);
@@ -426,7 +456,7 @@ impl Compositor {
             .iter()
             .map(|p| (p.tex.as_ref().map_or(Rect::EMPTY, |t| area(t.surface.get())), p.mask.as_ref().map_or(Rect::EMPTY, |m| area(m.surface.get()))))
             .collect();
-        let luts = plan.passes.iter().map(|p| p.lut.as_ref().map(|rows| lut_texture(device, queue, rows))).collect();
+        let luts = plan.passes.iter().map(|p| p.lut.as_ref().map(|rows| self.lut_view(device, queue, rows))).collect();
         let patterns = plan.passes.iter().map(|p| p.pattern.map(|pat| self.pattern_view(device, queue, pat)).transpose()).collect::<Result<_, _>>()?;
         Ok(FrameRes { areas, luts, patterns })
     }

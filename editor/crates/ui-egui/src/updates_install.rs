@@ -220,7 +220,18 @@ fn ps_literal(path: &Path) -> Result<String, String> {
 }
 
 fn ps_quote(text: &str) -> String {
-    format!("'{}'", text.replace('\'', "''"))
+    // PowerShell treats ASCII `'` and typographic single quotes (U+2018..=U+201B) as string
+    // delimiters; doubling each keeps any path literal intact.
+    let mut out = String::with_capacity(text.len() + 2);
+    out.push('\'');
+    for ch in text.chars() {
+        out.push(ch);
+        if matches!(ch, '\'' | '\u{2018}' | '\u{2019}' | '\u{201a}' | '\u{201b}') {
+            out.push(ch);
+        }
+    }
+    out.push('\'');
+    out
 }
 
 /// The `msiexec` command line after the program: install `msi` with basic progress and no restart, in
@@ -297,7 +308,7 @@ pub(crate) fn helper_script(job: &HelperJob, exe_name: &str) -> Result<String, S
                  \x20   if ($dirs.Count -eq 1 -and (Test-Path -LiteralPath (Join-Path $dirs[0].FullName {exe_file}))) {{ $src = $dirs[0].FullName }} else {{ throw 'the archive does not hold the app' }}\n\
                  \x20 }}\n\
                  \x20 $src = (Get-Item -LiteralPath $src).FullName\n\
-                 \x20 $files = @(Get-ChildItem -LiteralPath $src -Recurse -File -Force | ForEach-Object {{ $_.FullName.Substring($src.Length).TrimStart('\\') }} | Where-Object {{ $_ -ne {data} -and -not $_.StartsWith({data} + '\\') }})\n\
+                 \x20 $files = @(Get-ChildItem -LiteralPath $src -Recurse -File -Force | ForEach-Object {{ $_.FullName.Substring($src.Length).TrimStart('\\') }} | Where-Object {{ $_ -ine {data} -and -not $_.StartsWith({data} + '\\', [StringComparison]::OrdinalIgnoreCase) }})\n\
                  \x20 Say ('copying ' + $files.Count + ' files')\n\
                  \x20 $saved = @()\n\
                  \x20 foreach ($rel in $files) {{\n\

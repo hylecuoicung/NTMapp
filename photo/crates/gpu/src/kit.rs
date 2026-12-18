@@ -160,6 +160,6 @@ pub(crate) struct Bound {
 pub(crate) struct FrameRes {
     /// Tile area of each pass's (texture, mask) surface within the canvas tile grid.
     pub(crate) areas: Vec<(Rect, Rect)>,
-    pub(crate) luts: Vec<Option<(wgpu::Texture, wgpu::TextureView)>>,
+    pub(crate) luts: Vec<Option<wgpu::TextureView>>,
     pub(crate) patterns: Vec<Option<wgpu::TextureView>>,
 }

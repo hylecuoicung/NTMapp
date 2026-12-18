@@ -1457,12 +1457,12 @@ fn apply_tiled_with_impl(
         Samples(Vec<f32>),
         Encoded(Vec<u8>),
     }
-    // Cell filters become writeback-bound once their geometry is reused. Encode
-    // on the tile workers; committing the group then only copies native bytes.
+    // Encode float samples to the surface's native format on the Rayon tile workers so committing
+    // each group only copies native bytes instead of converting f32 -> u8/u16 serially on 1 thread,
+    // and return the larger float scratch buffer immediately.
     let finish = |data: Vec<f32>| {
-        if matches!(params, FilterParams::Crystallize { .. } | FilterParams::Pointillize { .. })
-            && let Some(bytes) = pixelate::cells::encode(fmt, &data)
-        {
+        if let Some(bytes) = pixelate::cells::encode(fmt, &data) {
+            photocraft_raster::scratch::give(data);
             TileData::Encoded(bytes)
         } else {
             TileData::Samples(data)

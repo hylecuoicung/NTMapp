@@ -16,7 +16,21 @@ pub fn total_physical_memory() -> Option<u64> {
     None
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(target_os = "windows")]
+fn windows_memory_status() -> Option<windows::Win32::System::SystemInformation::MEMORYSTATUSEX> {
+    use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+    let mut status = MEMORYSTATUSEX { dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
+    // SAFETY: `status` is a valid, writable `MEMORYSTATUSEX` with `dwLength` set to its byte size.
+    unsafe { GlobalMemoryStatusEx(&mut status) }.ok()?;
+    Some(status)
+}
+
+#[cfg(target_os = "windows")]
+pub fn total_physical_memory() -> Option<u64> {
+    windows_memory_status().map(|s| s.ullTotalPhys).filter(|&b| b > 0)
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "windows")))]
 pub fn total_physical_memory() -> Option<u64> {
     None
 }
@@ -33,7 +47,12 @@ pub fn available_physical_memory() -> Option<u64> {
         .map(|kb| kb.saturating_mul(1024))
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(target_os = "windows")]
+pub fn available_physical_memory() -> Option<u64> {
+    windows_memory_status().map(|s| s.ullAvailPhys)
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "windows")))]
 pub fn available_physical_memory() -> Option<u64> {
     None
 }

@@ -89,6 +89,11 @@ pub struct LiveMix {
     meters: Mutex<HashMap<TrackId, Vec<f32>>>,
     /// Peak levels of the recording input (voice-over), per input channel.
     input_meter: Mutex<Vec<f32>>,
+    /// Whether the Audio Meters panel wants live stereo blocks tapped from playback mixing.
+    wants_loudness: AtomicBool,
+    /// Mixed stereo blocks `(sample_rate, start_sample, left, right)` tapped on the audio-mix
+    /// thread so the UI thread does not synchronously re-decode and re-mix audio for loudness.
+    loudness_blocks: Mutex<std::collections::VecDeque<(u32, i64, Vec<f32>, Vec<f32>)>>,
     project: Mutex<Option<Arc<Project>>>,
 }
 
@@ -177,6 +182,32 @@ impl LiveMix {
     /// Input peak levels since the last call (Audio Track Mixer ▸ Meter Input(s) Only).
     pub fn take_input_meter(&self) -> Vec<f32> {
         std::mem::take(&mut *lock(&self.input_meter))
+    }
+    /// Set whether playback mixing should tap stereo blocks for the Audio Meters loudness readout.
+    pub fn set_wants_loudness(&self, on: bool) {
+        self.wants_loudness.store(on, Ordering::Release);
+        if !on {
+            lock(&self.loudness_blocks).clear();
+        }
+    }
+    /// Whether the UI wants stereo blocks tapped from playback mixing.
+    pub fn wants_loudness(&self) -> bool {
+        self.wants_loudness.load(Ordering::Acquire)
+    }
+    /// Push one mixed stereo block from the background audio-mix thread (bounded to 64 blocks).
+    pub fn post_loudness_block(&self, sample_rate: u32, start: i64, left: Vec<f32>, right: Vec<f32>) {
+        if !self.wants_loudness() {
+            return;
+        }
+        let mut g = lock(&self.loudness_blocks);
+        while g.len() >= 64 {
+            g.pop_front();
+        }
+        g.push_back((sample_rate, start, left, right));
+    }
+    /// Drain tapped stereo blocks produced by the background audio-mix thread.
+    pub fn take_loudness_blocks(&self) -> std::collections::VecDeque<(u32, i64, Vec<f32>, Vec<f32>)> {
+        std::mem::take(&mut *lock(&self.loudness_blocks))
     }
     /// Publish the newest project snapshot (playback picks up edits made while it runs).
     pub fn publish_project(&self, p: Arc<Project>) {

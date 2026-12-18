@@ -270,6 +270,8 @@ pub struct FilmcraftApp {
     pub(crate) file_panels: Option<craft::dialogs::service::FilePanels>,
     /// The menu bar the framework draws, rebuilt when the commands change.
     pub(crate) menu_bar: craft::ui::contract::Tracked<craft::menu::MenuBar>,
+    /// Cached structural menu bar and last applied state key so steady frames skip rebuilding.
+    pub(crate) menu_cache: Option<menu_model::MenuCache>,
     /// The native menu on platforms that have one.
     pub native_menu: Option<craft::menu::NativeMenu>,
     /// The intake of OS open requests, set by the web `start` (`None` by default).
@@ -306,6 +308,8 @@ pub struct FilmcraftApp {
     /// The app-scope command states handed to the runtime; rewritten only when they differ, so the
     /// runtime sees one revision while nothing changes.
     pub(crate) command_states: craft::ui::contract::Tracked<craft::ui::runtime::commands::CommandStates>,
+    /// Last playback-throttle fingerprint `(state_key, time_s)` for `menus::command_states`.
+    pub(crate) command_states_playback_cache: Option<(u64, f64)>,
     pub(crate) template_watch: craft::platform::watch::FileWatch<()>,
     pub ui: UiState,
     // Kept for readers not yet migrated: app.hooks; remove when they migrate

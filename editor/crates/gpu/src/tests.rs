@@ -1024,10 +1024,11 @@ fn resident_nv12_matches_planar_yuv_colors() {
     let u = [83, 169];
     let v = [179, 91];
     let nv12 = [u[0], v[0], u[1], v[1]];
+    let mut owned = Vec::new();
     let surface = Arc::new(Surface(Nv12Textures {
         device: device.clone(),
-        y: comp.plane_texture(4, 2, wgpu::TextureFormat::R8Unorm, &y, 1),
-        uv: comp.plane_texture(2, 1, wgpu::TextureFormat::Rg8Unorm, &nv12, 2),
+        y: comp.plane_texture(4, 2, wgpu::TextureFormat::R8Unorm, &y, 1, &mut owned),
+        uv: comp.plane_texture(2, 1, wgpu::TextureFormat::Rg8Unorm, &nv12, 2, &mut owned),
     }));
     for range in [Range::Limited, Range::Full] {
         let draw = |comp: &mut GpuCompositor, data| {

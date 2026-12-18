@@ -282,22 +282,44 @@ pub(crate) fn script(h: &Helper) -> Result<String, String> {
             // Split by hand: the script is for Windows, whichever system builds it (the tests).
             let exe_name = exe.rsplit(['\\', '/']).next().unwrap_or_default().to_owned();
             let staging = text(&h.work.join("staging"))?.to_owned();
+            let backup = text(&h.work.join("backup"))?.to_owned();
             let body = format!(
                 "$staging = {staging}\n\
+                 $backup = {backup}\n\
                  $dest = {dest}\n\
-                 if (Test-Path -LiteralPath $staging) {{ Remove-Item -LiteralPath $staging -Recurse -Force }}\n\
+                 foreach ($dir in @($staging, $backup)) {{ if (Test-Path -LiteralPath $dir) {{ Remove-Item -LiteralPath $dir -Recurse -Force }} }}\n\
                  Expand-Archive -LiteralPath {zip} -DestinationPath $staging -Force\n\
                  if (-not (Test-Path -LiteralPath ([IO.Path]::Combine($staging, {exe_name})))) {{ throw ('the zip has no ' + {exe_name} + ' at its root') }}\n\
                  $root = (Get-Item -LiteralPath $staging).FullName.TrimEnd('\\') + '\\'\n\
-                 Get-ChildItem -LiteralPath $staging -Recurse -File -Force | ForEach-Object {{\n\
-                 \x20 $rel = $_.FullName.Substring($root.Length)\n\
-                 \x20 if ($rel.Split('\\')[0] -ieq {data}) {{ return }}\n\
+                 $files = @(Get-ChildItem -LiteralPath $staging -Recurse -File -Force | ForEach-Object {{ $_.FullName.Substring($root.Length) }} | Where-Object {{ -not ($_.Split('\\')[0] -ieq {data}) }})\n\
+                 $saved = @()\n\
+                 foreach ($rel in $files) {{\n\
                  \x20 $target = [IO.Path]::Combine($dest, $rel)\n\
-                 \x20 [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($target))\n\
-                 \x20 [IO.File]::Copy($_.FullName, $target, $true)\n\
+                 \x20 if (Test-Path -LiteralPath $target) {{\n\
+                 \x20   $keep = [IO.Path]::Combine($backup, $rel)\n\
+                 \x20   [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($keep))\n\
+                 \x20   [IO.File]::Copy($target, $keep, $true)\n\
+                 \x20   $saved += $rel\n\
+                 \x20 }}\n\
+                 }}\n\
+                 try {{\n\
+                 \x20 foreach ($rel in $files) {{\n\
+                 \x20   $srcFile = [IO.Path]::Combine($staging, $rel)\n\
+                 \x20   $target = [IO.Path]::Combine($dest, $rel)\n\
+                 \x20   [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($target))\n\
+                 \x20   for ($try = 1; ; $try++) {{\n\
+                 \x20     try {{ [IO.File]::Copy($srcFile, $target, $true); break }}\n\
+                 \x20     catch {{ if ($try -ge 10) {{ throw }}; Start-Sleep -Milliseconds 500 }}\n\
+                 \x20   }}\n\
+                 \x20 }}\n\
+                 }} catch {{\n\
+                 \x20 $failure = $_\n\
+                 \x20 foreach ($rel in $saved) {{ try {{ [IO.File]::Copy([IO.Path]::Combine($backup, $rel), [IO.Path]::Combine($dest, $rel), $true) }} catch {{ }} }}\n\
+                 \x20 throw $failure\n\
                  }}\n\
                  Write-Result $true 0 ''\n",
                 staging = ps_literal(&staging),
+                backup = ps_literal(&backup),
                 dest = ps_literal(text(dir)?),
                 zip = ps_literal(text(zip)?),
                 exe_name = ps_literal(&exe_name),
@@ -389,8 +411,9 @@ pub(crate) fn report(outcome: &Outcome, running: &str) -> (&'static str, Vec<(St
     let app = ntm_brand::photo::PRODUCT;
     let installed = craft::update::parse_version(&outcome.version);
     let same = installed.is_some() && installed == craft::update::parse_version(running);
-    if outcome.ok && same {
-        let version = if matches!(outcome.code, 1641 | 3010) {
+    let restart = matches!(outcome.code, 1641 | 3010);
+    if outcome.ok && (same || restart) {
+        let version = if restart {
             crate::i18n::fmt(tl!("{version} (restart Windows to finish)"), &[("version", &outcome.version)])
         } else {
             outcome.version.clone()
@@ -419,8 +442,12 @@ pub(crate) fn report(outcome: &Outcome, running: &str) -> (&'static str, Vec<(St
 
 /// At start, once: says how the update the helper ran ended, when it ran one. A failure stays until dismissed.
 pub(crate) fn report_outcome(app: &mut PhotocraftApp) {
-    let Some(outcome) = take_outcome(&work_dir().join(RESULT_FILE)) else { return };
+    let work = work_dir();
+    let Some(outcome) = take_outcome(&work.join(RESULT_FILE)) else { return };
     let (title, args, failed) = report(&outcome, photocraft_engine::build_info::VERSION);
+    if !failed {
+        let _ = std::fs::remove_dir_all(&work);
+    }
     let id = app.ui.alloc_id();
     app.ui.notices.push(crate::notices::Notice {
         id,

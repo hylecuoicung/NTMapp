@@ -94,10 +94,12 @@ if ($Nightly) {
 if (-not $SkipBuild) {
   $env:PHOTOCRAFT_BUILD_CHANNEL = 'stable'
 
-  # Static CRT: no VC++ redistributable needed. Scoped to the target so host build scripts and
-  # proc-macros are unaffected.
+  # Static CRT: no VC++ redistributable needed. On x64, target x86-64-v3 (AVX2 + FMA, supported
+  # since Haswell/Ryzen) for faster brush, filter, and pixel loops. Scoped to the target so host
+  # build scripts and proc-macros are unaffected.
   $flagVar = 'CARGO_TARGET_' + ($Target.ToUpper() -replace '-', '_') + '_RUSTFLAGS'
-  [Environment]::SetEnvironmentVariable($flagVar, '-C target-feature=+crt-static')
+  $rustFlags = if ($Arch -eq 'x64') { '-C target-feature=+crt-static -C target-cpu=x86-64-v3' } else { '-C target-feature=+crt-static' }
+  [Environment]::SetEnvironmentVariable($flagVar, $rustFlags)
   # Fail the build (rather than warn) if the icon/VERSIONINFO can't be embedded.
   $env:PHOTOCRAFT_REQUIRE_WINRES = '1'
   Invoke-Native "cargo build ($Target)" { cargo build --release --locked -p photocraft -p photocraft-cli --features heif --target $Target }

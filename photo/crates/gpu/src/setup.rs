@@ -148,6 +148,7 @@ impl Compositor {
             prefix: prefix::Prefix::default(),
             suffix: suffix::Suffix::default(),
             temps: Vec::new(),
+            lut_cache: HashMap::new(),
             patterns: HashMap::new(),
             pattern_space: photocraft_compose::pattern::PatternSpace::Mode(photocraft_color::ColorMode::Rgb),
             pattern_doc: DocId(0),

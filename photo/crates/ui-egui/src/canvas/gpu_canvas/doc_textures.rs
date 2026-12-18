@@ -125,8 +125,19 @@ impl DocTextures {
                         | wgpu::TextureUsages::RENDER_ATTACHMENT,
                     view_formats: &[],
                 });
-                let levels = (0..levels_n)
+                let levels: Vec<wgpu::TextureView> = (0..levels_n)
                     .map(|l| texture.create_view(&wgpu::TextureViewDescriptor { base_mip_level: l, mip_level_count: Some(1), ..Default::default() }))
+                    .collect();
+                let mip_bgs = levels
+                    .iter()
+                    .take(levels.len().saturating_sub(1))
+                    .map(|view| {
+                        device.create_bind_group(&wgpu::BindGroupDescriptor {
+                            label: Some("pc_mip"),
+                            layout: &res.mip_bgl,
+                            entries: &[wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(view) }],
+                        })
+                    })
                     .collect();
                 let full = texture.create_view(&wgpu::TextureViewDescriptor::default());
                 let uniform = init_buffer(device, "pc_canvas_tile", &f32_bytes(&tile_uniform([tx, ty, w, h], None)), wgpu::BufferUsages::UNIFORM);
@@ -138,7 +149,7 @@ impl DocTextures {
                         wgpu::BindGroupEntry { binding: 1, resource: uniform.as_entire_binding() },
                     ],
                 });
-                tiles.push(Tile { rect: [tx, ty, w, h], texture, levels, bind_group, _uniform: uniform, page: None });
+                tiles.push(Tile { rect: [tx, ty, w, h], texture, levels, mip_bgs, bind_group, _uniform: uniform, page: None });
             }
         }
         Self { size, format, tiles }
@@ -197,61 +208,54 @@ impl DocTextures {
             for level in from as usize + 1..t.levels.len() {
                 let (lw, lh) = ((tw >> level).max(1), (th >> level).max(1));
                 [x0, y0, x1, y1] = mip_damage([x0, y0, x1, y1], lw, lh);
-                let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                    label: Some("pc_mip"),
-                    layout: &res.mip_bgl,
-                    entries: &[wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&t.levels[level - 1]) }],
-                });
+                let bg = &t.mip_bgs[level - 1];
                 // Keep the sampled source and render attachment in separate resources on Intel
                 // DX12 adapters ([`separate_mip_targets`]): some of their drivers corrupt reduced
                 // previews when both are mip levels of the same texture, even though the
-                // subresources do not overlap. The scratch level is then drawn into the canvas
-                // texture, not copied: on an Intel Arc 140V (DX12, driver 32.0.101.9150) a texture
-                // copy into a level that follows an odd-width level lands 16 texels to the left
-                // (#9561). Elsewhere render straight into the level, which spares a scratch
-                // texture and a second pass per level on every edit.
-                let scratch = res.separate_mip_targets.then(|| {
-                    let scratch = device.create_texture(&wgpu::TextureDescriptor {
-                        label: Some("pc_mip_scratch"),
-                        size: wgpu::Extent3d { width: lw, height: lh, depth_or_array_layers: 1 },
-                        mip_level_count: 1,
-                        sample_count: 1,
-                        dimension: wgpu::TextureDimension::D2,
-                        format: self.format,
-                        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
-                        view_formats: &[],
+                // subresources do not overlap. Reuse pooled scratch targets per (w, h, format)
+                // instead of allocating 12+ textures and bind groups on every brush dab.
+                if res.separate_mip_targets {
+                    let mut pool = res.mip_scratch.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                    if pool.len() >= 32 && !pool.contains_key(&(lw, lh, self.format)) {
+                        pool.clear();
+                    }
+                    let (_, view, copy_bg) = pool.entry((lw, lh, self.format)).or_insert_with(|| {
+                        let scratch = device.create_texture(&wgpu::TextureDescriptor {
+                            label: Some("pc_mip_scratch"),
+                            size: wgpu::Extent3d { width: lw, height: lh, depth_or_array_layers: 1 },
+                            mip_level_count: 1,
+                            sample_count: 1,
+                            dimension: wgpu::TextureDimension::D2,
+                            format: self.format,
+                            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+                            view_formats: &[],
+                        });
+                        let view = scratch.create_view(&Default::default());
+                        let copy_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                            label: Some("pc_mip_copy"),
+                            layout: &res.mip_bgl,
+                            entries: &[wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&view) }],
+                        });
+                        (scratch, view, copy_bg)
                     });
-                    let view = scratch.create_view(&Default::default());
-                    (scratch, view)
-                });
-                let (target, load) = match &scratch {
-                    Some((_, view)) => (view, wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)),
-                    None => (&t.levels[level], wgpu::LoadOp::Load),
-                };
-                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: Some("pc_mip"),
-                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        view: target,
-                        resolve_target: None,
-                        depth_slice: None,
-                        ops: wgpu::Operations { load, store: wgpu::StoreOp::Store },
-                    })],
-                    depth_stencil_attachment: None,
-                    timestamp_writes: None,
-                    occlusion_query_set: None,
-                    multiview_mask: None,
-                });
-                pass.set_pipeline(mip_pipeline);
-                pass.set_bind_group(0, &bg, &[]);
-                pass.set_scissor_rect(x0, y0, x1 - x0, y1 - y0);
-                pass.draw(0..3, 0..1);
-                drop(pass);
-                if let Some((_, view)) = &scratch {
-                    let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                        label: Some("pc_mip_copy"),
-                        layout: &res.mip_bgl,
-                        entries: &[wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(view) }],
+                    let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                        label: Some("pc_mip"),
+                        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                            view,
+                            resolve_target: None,
+                            depth_slice: None,
+                            ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store },
+                        })],
+                        depth_stencil_attachment: None,
+                        timestamp_writes: None,
+                        occlusion_query_set: None,
+                        multiview_mask: None,
                     });
+                    pass.set_pipeline(mip_pipeline);
+                    pass.set_bind_group(0, bg, &[]);
+                    pass.set_scissor_rect(x0, y0, x1 - x0, y1 - y0);
+                    pass.draw(0..3, 0..1);
+                    drop(pass);
                     let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                         label: Some("pc_mip_copy"),
                         color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -266,7 +270,25 @@ impl DocTextures {
                         multiview_mask: None,
                     });
                     pass.set_pipeline(copy_pipeline);
-                    pass.set_bind_group(0, &bg, &[]);
+                    pass.set_bind_group(0, &*copy_bg, &[]);
+                    pass.set_scissor_rect(x0, y0, x1 - x0, y1 - y0);
+                    pass.draw(0..3, 0..1);
+                } else {
+                    let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                        label: Some("pc_mip"),
+                        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                            view: &t.levels[level],
+                            resolve_target: None,
+                            depth_slice: None,
+                            ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
+                        })],
+                        depth_stencil_attachment: None,
+                        timestamp_writes: None,
+                        occlusion_query_set: None,
+                        multiview_mask: None,
+                    });
+                    pass.set_pipeline(mip_pipeline);
+                    pass.set_bind_group(0, bg, &[]);
                     pass.set_scissor_rect(x0, y0, x1 - x0, y1 - y0);
                     pass.draw(0..3, 0..1);
                 }

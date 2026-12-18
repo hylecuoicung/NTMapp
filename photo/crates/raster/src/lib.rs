@@ -350,7 +350,7 @@ pub struct Surface {
     known_solid_selection: Option<Rect>,
     format: PixelFormat,
     default_pixel: Box<[u8]>,
-    tiles: BTreeMap<TileCoord, Arc<Tile>>,
+    tiles: Arc<BTreeMap<TileCoord, Arc<Tile>>>,
 }
 
 // `generation` names the current pixels: a read assigns the number once, and every write goes through `&mut`
@@ -437,7 +437,9 @@ impl UniformTiles {
 
 impl PartialEq for Surface {
     fn eq(&self, other: &Self) -> bool {
-        self.format == other.format && self.default_pixel == other.default_pixel && self.tiles == other.tiles
+        self.format == other.format
+            && self.default_pixel == other.default_pixel
+            && (Arc::ptr_eq(&self.tiles, &other.tiles) || self.tiles == other.tiles)
     }
 }
 
@@ -759,8 +761,13 @@ impl Surface {
             known_solid_selection: None,
             format,
             default_pixel: vec![0u8; format.bytes_per_pixel()].into_boxed_slice(),
-            tiles: BTreeMap::new(),
+            tiles: Arc::new(BTreeMap::new()),
         }
+    }
+
+    #[inline]
+    fn tiles_mut(&mut self) -> &mut BTreeMap<TileCoord, Arc<Tile>> {
+        Arc::make_mut(&mut self.tiles)
     }
 
     /// Surface whose untouched pixels read as `pixel` (normalised channel values).
@@ -814,8 +821,8 @@ impl Surface {
     // Region writers already advanced the generation before entering their tile loop.
     fn tile_for_write(&mut self, c: TileCoord) -> &mut Tile {
         let fmt = self.format;
-        let dp = &self.default_pixel;
-        let arc = self.tiles.entry(c).or_insert_with(|| Arc::new(Tile::filled(&fmt, dp)));
+        let dp = self.default_pixel.as_ref();
+        let arc = Arc::make_mut(&mut self.tiles).entry(c).or_insert_with(|| Arc::new(Tile::filled(&fmt, dp)));
         Arc::make_mut(arc)
     }
 
@@ -832,23 +839,23 @@ impl Surface {
         }
         if !self.tiles.contains_key(&c) {
             let tile = Arc::new(Tile::try_filled(&self.format, &self.default_pixel)?);
-            self.tiles.insert(c, tile);
-        } else if self.tiles.get_mut(&c).is_some_and(|t| Arc::get_mut(t).is_none()) {
-            let original = self.tiles.remove(&c).ok_or(AllocationError::SizeOverflow)?;
+            self.tiles_mut().insert(c, tile);
+        } else if self.tiles_mut().get_mut(&c).is_some_and(|t| Arc::get_mut(t).is_none()) {
+            let original = self.tiles_mut().remove(&c).ok_or(AllocationError::SizeOverflow)?;
             let tile = match Arc::try_unwrap(original) {
                 // Weak cache references must not force a pixel-buffer copy.
                 Ok(tile) => tile,
                 Err(original) => match original.try_clone() {
                     Ok(tile) => tile,
                     Err(error) => {
-                        self.tiles.insert(c, original);
+                        self.tiles_mut().insert(c, original);
                         return Err(error);
                     }
                 },
             };
-            self.tiles.insert(c, Arc::new(tile));
+            self.tiles_mut().insert(c, Arc::new(tile));
         }
-        self.tiles.get_mut(&c).and_then(Arc::get_mut).ok_or(AllocationError::SizeOverflow)
+        self.tiles_mut().get_mut(&c).and_then(Arc::get_mut).ok_or(AllocationError::SizeOverflow)
     }
 
     /// Writes a region using fallible pixel-tile allocations. Callers that need transactional
@@ -907,8 +914,11 @@ impl Surface {
         if self.format != other.format || self.default_pixel != other.default_pixel {
             return None;
         }
+        if Arc::ptr_eq(&self.tiles, &other.tiles) {
+            return Some(Rect::EMPTY);
+        }
         let mut r = Rect::EMPTY;
-        for (c, t) in &self.tiles {
+        for (c, t) in self.tiles.iter() {
             if other.tiles.get(c).is_none_or(|o| !Arc::ptr_eq(t, o)) {
                 r = r.union(&c.rect());
             }
@@ -987,7 +997,7 @@ impl Surface {
         self.note_mutation();
         let bpp = self.format.bytes_per_pixel();
         let mut saved = 0;
-        for t in self.tiles.values_mut() {
+        for t in self.tiles_mut().values_mut() {
             let Ok(bytes) = t.try_bytes() else { continue };
             let mut px = bytes.chunks_exact(bpp);
             let Some(p0) = px.next() else { continue };
@@ -1010,7 +1020,7 @@ impl Surface {
         self.note_mutation();
         let dp = self.default_pixel.as_ref();
         let bpp = dp.len();
-        self.tiles.retain(|_, t| t.bytes().chunks_exact(bpp).any(|px| px != dp));
+        Arc::make_mut(&mut self.tiles).retain(|_, t| t.bytes().chunks_exact(bpp).any(|px| px != dp));
     }
 
     /// A [`PruneCursor`] for [`Surface::prune_batch`], which drops the same tiles as [`Surface::prune`]
@@ -1039,7 +1049,7 @@ impl Surface {
         };
         for c in &keys {
             if self.tiles.get(c).is_some_and(|t| !t.bytes().chunks_exact(bpp).any(|px| px != dp)) {
-                self.tiles.remove(c);
+                Arc::make_mut(&mut self.tiles).remove(c);
             }
         }
         let Some(last) = keys.last().copied() else {
@@ -1317,10 +1327,12 @@ impl Surface {
     pub fn take_tiles(&mut self, r: Rect) -> Vec<(TileCoord, Arc<Tile>)> {
         self.note_mutation();
         let fmt = self.format;
+        let dp = self.default_pixel.as_ref();
+        let tiles = Arc::make_mut(&mut self.tiles);
         let mut blank: Option<Arc<Tile>> = None;
         r.tiles()
             .map(|c| {
-                let t = self.tiles.remove(&c).unwrap_or_else(|| blank.get_or_insert_with(|| Arc::new(Tile::filled(&fmt, &self.default_pixel))).clone());
+                let t = tiles.remove(&c).unwrap_or_else(|| blank.get_or_insert_with(|| Arc::new(Tile::filled(&fmt, dp))).clone());
                 (c, t)
             })
             .collect()
@@ -1338,8 +1350,9 @@ impl Surface {
         out.try_reserve_exact(count).map_err(|_| AllocationError::NotEnoughMemory { bytes })?;
         let has_missing = r.tiles().any(|c| !self.tiles.contains_key(&c));
         let blank = if has_missing { Some(Arc::new(Tile::try_filled(&self.format, &self.default_pixel)?)) } else { None };
+        let tiles = Arc::make_mut(&mut self.tiles);
         for c in r.tiles() {
-            let tile = self.tiles.remove(&c).or_else(|| blank.clone());
+            let tile = tiles.remove(&c).or_else(|| blank.clone());
             if let Some(tile) = tile {
                 out.push((c, tile));
             }
@@ -1350,8 +1363,9 @@ impl Surface {
     /// Put tiles back (see [`Surface::take_tiles`]); each replaces the tile at its coordinate.
     pub fn put_tiles(&mut self, tiles: impl IntoIterator<Item = (TileCoord, Arc<Tile>)>) {
         self.note_mutation();
+        let map = self.tiles_mut();
         for (c, t) in tiles {
-            self.tiles.insert(c, t);
+            map.insert(c, t);
         }
     }
 
@@ -1403,7 +1417,7 @@ impl Surface {
             if tr == tc.rect() {
                 let fmt = self.format;
                 let t = full.get_or_insert_with(|| Arc::new(Tile::filled(&fmt, &enc)));
-                self.tiles.insert(tc, t.clone());
+                self.tiles_mut().insert(tc, t.clone());
                 continue;
             }
             let mut t = self.tile_for_write(tc).bytes_mut();
@@ -1512,12 +1526,13 @@ impl Surface {
         tiles.try_reserve_exact(count).map_err(|_| AllocationError::NotEnoughMemory { bytes })?;
         tiles.extend(r.tiles().map(|c| (c, self.tiles.get(&c).cloned())));
         prepare(&mut tiles, &self.format, &self.default_pixel)?;
+        let map = self.tiles_mut();
         for (c, tile) in tiles {
             if let Some(tile) = tile {
-                if let Some(existing) = self.tiles.get_mut(&c) {
+                if let Some(existing) = map.get_mut(&c) {
                     *existing = tile;
                 } else {
-                    self.tiles.insert(c, tile);
+                    map.insert(c, tile);
                 }
             }
         }
@@ -1569,12 +1584,12 @@ impl Surface {
             known_solid_selection: None,
             format: self.format,
             default_pixel: self.default_pixel.clone(),
-            tiles: BTreeMap::new(),
+            tiles: Arc::new(BTreeMap::new()),
         };
         let sources = || self.tiles.iter().filter(move |(c, _)| !c.rect().intersect(&content).is_empty());
         if dx % TILE_SIZE == 0 && dy % TILE_SIZE == 0 {
             let (tx, ty) = (dx / TILE_SIZE, dy / TILE_SIZE);
-            out.tiles = sources().map(|(c, t)| (TileCoord::new(c.tx.saturating_add(tx), c.ty.saturating_add(ty)), t.clone())).collect();
+            out.tiles = Arc::new(sources().map(|(c, t)| (TileCoord::new(c.tx.saturating_add(tx), c.ty.saturating_add(ty)), t.clone())).collect());
             return out;
         }
         let mut builder = shift::ShiftBuilder::new(self, dx, dy, content);
@@ -1586,11 +1601,11 @@ impl Surface {
         #[cfg(not(target_arch = "wasm32"))]
         {
             use rayon::prelude::*;
-            out.tiles = targets.into_par_iter().filter_map(build_target).collect();
+            out.tiles = Arc::new(targets.into_par_iter().filter_map(build_target).collect());
         }
         #[cfg(target_arch = "wasm32")]
         {
-            out.tiles = targets.into_iter().filter_map(build_target).collect();
+            out.tiles = Arc::new(targets.into_iter().filter_map(build_target).collect());
         }
         out
     }
@@ -1616,7 +1631,7 @@ impl Surface {
         for c in coords {
             let Some(key) = self.tiles.get(&c).map(Arc::as_ptr) else { continue };
             if let Some(mapped) = done.get(&key) {
-                self.tiles.insert(c, mapped.clone());
+                self.tiles_mut().insert(c, mapped.clone());
                 continue;
             }
             let tile = self.tile_mut(c);
@@ -1643,9 +1658,9 @@ impl Surface {
         let mut src = vec![0.0f32; from_n];
         // Each distinct tile converts once; coordinates sharing it share the result (#4531).
         let mut done: std::collections::HashMap<*const Tile, Arc<Tile>> = std::collections::HashMap::new();
-        for (c, t) in &self.tiles {
+        for (c, t) in self.tiles.iter() {
             if let Some(converted) = done.get(&Arc::as_ptr(t)) {
-                out.tiles.insert(*c, converted.clone());
+                out.tiles_mut().insert(*c, converted.clone());
                 continue;
             }
             let source = t.bytes();
@@ -1677,9 +1692,9 @@ impl Surface {
         src.try_reserve_exact(from_n).map_err(|_| AllocationError::NotEnoughMemory { bytes: from_n * std::mem::size_of::<f32>() })?;
         src.resize(from_n, 0.0f32);
         let mut done: std::collections::HashMap<*const Tile, Arc<Tile>> = std::collections::HashMap::new();
-        for (c, t) in &self.tiles {
+        for (c, t) in self.tiles.iter() {
             if let Some(converted) = done.get(&Arc::as_ptr(t)) {
-                out.tiles.insert(*c, converted.clone());
+                out.tiles_mut().insert(*c, converted.clone());
                 continue;
             }
             let dst = out.try_tile_mut(*c)?;
