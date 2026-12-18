@@ -94,11 +94,12 @@ if ($Nightly) {
 if (-not $SkipBuild) {
   $env:PHOTOCRAFT_BUILD_CHANNEL = 'stable'
 
-  # Static CRT: no VC++ redistributable needed. On x64, target x86-64-v3 (AVX2 + FMA, supported
-  # since Haswell/Ryzen) for faster brush, filter, and pixel loops. Scoped to the target so host
-  # build scripts and proc-macros are unaffected.
+  # Static CRT: no VC++ redistributable needed. On x64, target x86-64-v2 (SSE4.2 + POPCNT, the
+  # floor Windows 11 24H2 also requires) for faster brush, filter, and pixel loops. Not v3: it needs AVX2,
+  # which many Pentium, Celeron and Atom chips lack, and a v3 build closes at once on them.
+  # Scoped to the target so host build scripts and proc-macros are unaffected.
   $flagVar = 'CARGO_TARGET_' + ($Target.ToUpper() -replace '-', '_') + '_RUSTFLAGS'
-  $rustFlags = if ($Arch -eq 'x64') { '-C target-feature=+crt-static -C target-cpu=x86-64-v3' } else { '-C target-feature=+crt-static' }
+  $rustFlags = if ($Arch -eq 'x64') { '-C target-feature=+crt-static -C target-cpu=x86-64-v2' } else { '-C target-feature=+crt-static' }
   [Environment]::SetEnvironmentVariable($flagVar, $rustFlags)
   # Fail the build (rather than warn) if the icon/VERSIONINFO can't be embedded.
   $env:PHOTOCRAFT_REQUIRE_WINRES = '1'
