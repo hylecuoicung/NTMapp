@@ -413,11 +413,8 @@ pub(crate) fn report(outcome: &Outcome, running: &str) -> (&'static str, Vec<(St
     let same = installed.is_some() && installed == craft::update::parse_version(running);
     let restart = matches!(outcome.code, 1641 | 3010);
     if outcome.ok && (same || restart) {
-        let version = if restart {
-            crate::i18n::fmt(tl!("{version} (restart Windows to finish)"), &[("version", &outcome.version)])
-        } else {
-            outcome.version.clone()
-        };
+        let version =
+            if restart { crate::i18n::fmt(tl!("{version} (restart Windows to finish)"), &[("version", &outcome.version)]) } else { outcome.version.clone() };
         return ("{app} updated to {version}.", vec![("app".to_owned(), app.to_owned()), ("version".to_owned(), version)], false);
     }
     let (reason, log) = if outcome.ok {

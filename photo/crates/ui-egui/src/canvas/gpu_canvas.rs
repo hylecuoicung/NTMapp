@@ -885,7 +885,7 @@ impl GpuCanvas {
                     }
                     let offset = [out.rect.x0 - tx, out.rect.y0 - ty, i32::from(encode_srgb), keep_hdr];
                     let mut ubytes = [0u8; 16];
-                    for (dst, v) in ubytes.chunks_exact_mut(4).zip(offset) {
+                    for (dst, v) in ubytes.as_chunks_mut::<4>().0.iter_mut().zip(offset) {
                         dst.copy_from_slice(&v.to_le_bytes());
                     }
                     let ubuf = init_buffer(device, "pc_encode", &ubytes, wgpu::BufferUsages::UNIFORM);

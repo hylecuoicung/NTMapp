@@ -4,6 +4,11 @@ use super::shaders::{CANVAS_WGSL, ENCODE_WGSL, MIP_WGSL};
 use super::texels::LayerFit;
 use super::{FORMAT, FORMAT_HIGH, HashMap, NonZeroU64, TILE_UNIFORM_SIZE, VIEW_FLOATS, VIEW_UNIFORM_SIZE, wgpu};
 
+/// A pooled scratch mip target's size and format.
+pub(super) type MipScratchKey = (u32, u32, wgpu::TextureFormat);
+/// A pooled scratch mip target: its texture, view and the bind group that samples it.
+pub(super) type MipScratch = (wgpu::Texture, wgpu::TextureView, wgpu::BindGroup);
+
 pub(super) struct Resources {
     pub(super) view_bgl: wgpu::BindGroupLayout,
     pub(super) tile_bgl: wgpu::BindGroupLayout,
@@ -26,7 +31,7 @@ pub(super) struct Resources {
     pub(super) separate_mip_targets: bool,
     /// Pooled scratch mip targets `(texture, view, copy_bind_group)` keyed by `(w, h, format)`
     /// for `separate_mip_targets` (Intel DX12), avoiding 12+ GPU allocations per brush dab.
-    pub(super) mip_scratch: std::sync::Mutex<HashMap<(u32, u32, wgpu::TextureFormat), (wgpu::Texture, wgpu::TextureView, wgpu::BindGroup)>>,
+    pub(super) mip_scratch: std::sync::Mutex<HashMap<MipScratchKey, MipScratch>>,
     /// The wgpu layer compositor (created on first use).
     pub(super) compositor: Option<photocraft_gpu::Compositor>,
     /// Why the wgpu compositor couldn't be created (then the CPU compositor is used).

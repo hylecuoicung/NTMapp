@@ -7,7 +7,9 @@
 //! canvas shows and refreshes it the same way (`LiveStroke::since`).
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError, mpsc};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+#[cfg(not(target_arch = "wasm32"))]
+use std::sync::{OnceLock, mpsc};
 use std::time::Duration;
 use web_time::Instant;
 
@@ -117,6 +119,7 @@ impl Shared {
         assert!(!panic, "a step panicked on the live stroke's thread (test)");
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     fn run(&self) {
         loop {
             {
@@ -136,12 +139,18 @@ impl Shared {
 /// Persistent reusable worker pool for live strokes so rapid sketching/hatching does not pay
 /// Windows `CreateThread` + DLL_THREAD_ATTACH overhead on every single pointer-down.
 #[cfg(not(target_arch = "wasm32"))]
-fn idle_workers() -> &'static Mutex<Vec<mpsc::Sender<(Arc<Shared>, Arc<AtomicBool>)>>> {
-    static POOL: OnceLock<Mutex<Vec<mpsc::Sender<(Arc<Shared>, Arc<AtomicBool>)>>>> = OnceLock::new();
+type StrokeJob = (Arc<Shared>, Arc<AtomicBool>);
+
+#[cfg(not(target_arch = "wasm32"))]
+fn idle_workers() -> &'static Mutex<Vec<mpsc::Sender<StrokeJob>>> {
+    static POOL: OnceLock<Mutex<Vec<mpsc::Sender<StrokeJob>>>> = OnceLock::new();
     POOL.get_or_init(|| Mutex::new(Vec::new()))
 }
 
+/// Marks a stroke's worker as no longer running it, also when the stroke panics.
+#[cfg(not(target_arch = "wasm32"))]
 struct MarkDone(Arc<AtomicBool>);
+#[cfg(not(target_arch = "wasm32"))]
 impl Drop for MarkDone {
     fn drop(&mut self) {
         self.0.store(false, Ordering::Release);
@@ -160,7 +169,7 @@ fn dispatch_worker(shared: Arc<Shared>) -> Option<Arc<AtomicBool>> {
             Err(mpsc::SendError(returned)) => job = returned,
         }
     }
-    let (tx, rx) = mpsc::channel::<(Arc<Shared>, Arc<AtomicBool>)>();
+    let (tx, rx) = mpsc::channel::<StrokeJob>();
     if tx.send(job).is_err() {
         return None;
     }

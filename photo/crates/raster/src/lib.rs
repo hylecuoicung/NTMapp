@@ -437,9 +437,7 @@ impl UniformTiles {
 
 impl PartialEq for Surface {
     fn eq(&self, other: &Self) -> bool {
-        self.format == other.format
-            && self.default_pixel == other.default_pixel
-            && (Arc::ptr_eq(&self.tiles, &other.tiles) || self.tiles == other.tiles)
+        self.format == other.format && self.default_pixel == other.default_pixel && (Arc::ptr_eq(&self.tiles, &other.tiles) || self.tiles == other.tiles)
     }
 }
 

@@ -51,8 +51,7 @@ impl Worker {
                 .name("filter-preview".into())
                 .spawn(move || {
                     while let Ok((work, ctx, tx, compute)) = task_rx.recv() {
-                        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| compute(&work)))
-                            .map_err(|_| "Filter preview failed".to_string());
+                        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| compute(&work))).map_err(|_| "Filter preview failed".to_string());
                         let _ = tx.send(result);
                         ctx.request_repaint();
                     }
@@ -75,9 +74,7 @@ impl Worker {
         if let Err(std::sync::mpsc::SendError(task)) = self.ensure_thread()?.send(task) {
             // Worker exited unexpectedly: respawn once and retry.
             self.thread_tx = None;
-            self.ensure_thread()?
-                .send(task)
-                .map_err(|_| "Filter preview worker disconnected".to_string())?;
+            self.ensure_thread()?.send(task).map_err(|_| "Filter preview worker disconnected".to_string())?;
         }
         self.running = Some(Running { key, rx, job });
         Ok(true)

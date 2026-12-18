@@ -482,9 +482,7 @@ pub fn tr_ctx<'a>(lang: Lang, context: &str, s: &'a str) -> &'a str {
 /// the result borrows for as long as `text` does.
 fn branded(text: &str) -> &str {
     if ntm_brand::IS_DEFAULT
-        || !(text.contains(ntm_brand::source::PHOTO_PRODUCT)
-            || text.contains(ntm_brand::source::EDITOR_PRODUCT)
-            || text.contains(ntm_brand::source::COMPANY))
+        || !(text.contains(ntm_brand::source::PHOTO_PRODUCT) || text.contains(ntm_brand::source::EDITOR_PRODUCT) || text.contains(ntm_brand::source::COMPANY))
     {
         return text;
     }
