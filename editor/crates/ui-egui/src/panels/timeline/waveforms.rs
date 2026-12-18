@@ -104,9 +104,7 @@ impl Peaks {
             return 0.0;
         }
         let span = end - s0;
-        let scan_base = |a: usize, b: usize| -> f32 {
-            self.list[a..b].iter().fold(0f32, |m, &(lo, hi)| m.max(lo.abs()).max(hi.abs()))
-        };
+        let scan_base = |a: usize, b: usize| -> f32 { self.list[a..b].iter().fold(0f32, |m, &(lo, hi)| m.max(lo.abs()).max(hi.abs())) };
         if span < 32 {
             return scan_base(s0, end);
         }

@@ -780,7 +780,8 @@ impl GpuCompositor {
                     let y = self.plane_texture(w, h, wgpu::TextureFormat::R16Float, &p.planes[0], 2, &mut owned_planes);
                     let u = self.plane_texture(cw, ch, wgpu::TextureFormat::R16Float, &p.planes[1], 2, &mut owned_planes);
                     let v = self.plane_texture(cw, ch, wgpu::TextureFormat::R16Float, &p.planes[2], 2, &mut owned_planes);
-                    let a = alpha.as_ref().and_then(|_| p.planes.get(3)).map(|b| self.plane_texture(w, h, wgpu::TextureFormat::R16Float, b, 2, &mut owned_planes));
+                    let a =
+                        alpha.as_ref().and_then(|_| p.planes.get(3)).map(|b| self.plane_texture(w, h, wgpu::TextureFormat::R16Float, b, 2, &mut owned_planes));
                     (y, u, v, a, scale, scale / (scale - 1.0))
                 };
                 let alpha_scale = if a.is_some() { alpha_scale } else { 0.0 };

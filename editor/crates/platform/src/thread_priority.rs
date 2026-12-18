@@ -29,8 +29,7 @@ pub fn lower_current_thread() -> std::io::Result<()> {
     use windows::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL};
     // SAFETY: `GetCurrentThread` returns a valid pseudo-handle for the calling thread;
     // `SetThreadPriority` only adjusts the calling thread's scheduling priority.
-    unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL) }
-        .map_err(|e| std::io::Error::from_raw_os_error(e.code().0))
+    unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL) }.map_err(|e| std::io::Error::from_raw_os_error(e.code().0))
 }
 
 #[cfg(all(test, target_os = "macos"))]
