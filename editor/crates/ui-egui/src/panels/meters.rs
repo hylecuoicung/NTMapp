@@ -75,7 +75,9 @@ pub(crate) fn feed_loudness(app: &mut FilmcraftApp) {
     let Some(seq) = app.session.active_sequence() else { return };
     // When desktop playback is driven by the background audio-mix thread, consume the stereo blocks
     // it already mixed instead of decoding and mixing the sequence a second time on the UI thread.
-    if app.playback.audio_clock {
+    // The web build mixes in the output callback, which posts no blocks (`audio::playback_mix`): it
+    // keeps the re-mix below, or its loudness would never be fed.
+    if app.playback.audio_clock && cfg!(not(target_arch = "wasm32")) {
         let blocks = app.session.previews.live.take_loudness_blocks();
         for (block_sr, start, left, right) in blocks {
             let block_sr = i64::from(block_sr.max(1));
