@@ -282,6 +282,9 @@ fn structure_key(app: &FilmcraftApp) -> u64 {
 pub(crate) fn sync(app: &mut FilmcraftApp, ctx: &egui::Context) {
     let field = ctx.text_edit_focused();
     let editing = field || app.ui.gfx_edit.is_some();
+    // Commands this frame ran after `before_input` (the control channel, shortcuts, drops) must reach
+    // the menu now: the cache below is keyed on the states' revision.
+    menus::refresh_command_states(app);
     let skey = structure_key(app);
     let dmask = dock_open_mask(app);
     let applied_key = (skey, app.command_states.revision(), dmask, editing, field);
