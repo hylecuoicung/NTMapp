@@ -10,6 +10,8 @@ mod media_marker_export;
 mod nested_sequence_markers;
 mod otio;
 mod point_markers;
+// NTMapp: stereo clips in the XML written for Premiere Pro
+mod premiere_stereo;
 mod rates;
 mod support;
 mod uncarried_clips;

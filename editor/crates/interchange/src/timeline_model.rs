@@ -1279,7 +1279,9 @@ pub(crate) fn export_fcpxml(project: &film::Project, seq: film::ItemId, opts: &c
 }
 
 pub(crate) fn import_fcp7(text: &str, opts: &crate::ImportOptions, report: &mut crate::Report) -> crate::Result<crate::Imported> {
-    import_shared(text, opts, report, craft_timeline::fcp7::import_with_report_limit)
+    // NTMapp: a stereo clip written as a pair of clip items (`premiere_xml`) is one clip again
+    let text = crate::premiere_xml::merge_stereo_pairs(text, report);
+    import_shared(&text, opts, report, craft_timeline::fcp7::import_with_report_limit)
 }
 pub(crate) fn export_fcp7(project: &film::Project, seq: film::ItemId, opts: &crate::ExportOptions, report: &mut crate::Report) -> crate::Result<String> {
     export_shared(project, seq, opts, Default::default(), report, craft_timeline::fcp7::export_with_report_limit)

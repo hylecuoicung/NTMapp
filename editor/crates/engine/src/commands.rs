@@ -2067,12 +2067,11 @@ fn build() -> Vec<CommandSpec> {
             q["format"] = json!("xml");
             crate::interchange::export(s, &q)
         }),
-        // NTMapp: the same FCP7 XML under the name someone handing a rough cut to Premiere Pro looks
-        // for; Premiere opens it with File > Import.
+        // NTMapp: FCP7 XML under the name someone handing a rough cut to Premiere Pro looks for,
+        // a stereo clip written as the two linked clip items Premiere takes both channels from.
+        // Premiere opens it with File > Import.
         cmd!("file.exportPremiere", "Premiere Pro (XML)…", ["File", "Export"], None, r#"{"path":str,"sequence":id?}"#, has_seq, |s, p| {
-            let mut q = p.clone();
-            q["format"] = json!("xml");
-            let mut out = crate::interchange::export(s, &q)?;
+            let mut out = crate::interchange::export_premiere(s, p)?;
             out["next"] = json!("In Premiere Pro: File > Import, then choose this .xml");
             Ok(out)
         }),

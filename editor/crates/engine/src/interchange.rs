@@ -210,6 +210,18 @@ pub fn import(s: &mut Session, path: &str, bytes: &[u8], format: Format, bin: Op
 
 /// `file.exportInterchange {format: "edl"|"xml"|"fcpxml"|"otio"|"aaf"|"omf" = "xml", path, sequence?}`
 pub fn export(s: &mut Session, p: &Value) -> Result<Value> {
+    export_as(s, p, false)
+}
+
+/// NTMapp: `file.exportPremiere {path, sequence?}`: the FCP7 XML of [`export`], with each stereo
+/// clip as the pair of linked clip items Premiere Pro reads both channels from.
+pub fn export_premiere(s: &mut Session, p: &Value) -> Result<Value> {
+    let mut q = p.clone();
+    q["format"] = json!("xml");
+    export_as(s, &q, true)
+}
+
+fn export_as(s: &mut Session, p: &Value, premiere: bool) -> Result<Value> {
     // FCP7 XML only when no format is asked for: a format we don't know is an error, not XML.
     // The names are the documented ones (each format's extension, in either case) and nothing
     // else, so the error can list exactly what is accepted.
@@ -229,7 +241,13 @@ pub fn export(s: &mut Session, p: &Value) -> Result<Value> {
     };
     // Other apps open the paths the document writes: resolved files, not stored paths.
     let resolved = crate::doc_path::resolved_project(&s.project, |p| s.media.follow(p));
-    let (bytes, report) = filmcraft_interchange::export(&resolved, seq, format, &opts).map_err(|e| EngineError::Other(e.to_string()))?;
+    // NTMapp: the document for Premiere Pro has its own writer
+    let written = if premiere {
+        filmcraft_interchange::premiere_xml::export(&resolved, seq, &opts)
+    } else {
+        filmcraft_interchange::export(&resolved, seq, format, &opts)
+    };
+    let (bytes, report) = written.map_err(|e| EngineError::Other(e.to_string()))?;
     s.services.write_file(&path, &bytes).map_err(|e| EngineError::Other(e.to_string()))?;
     Ok(json!({"path": path, "bytes": bytes.len(), "report": report_json(&report)}))
 }

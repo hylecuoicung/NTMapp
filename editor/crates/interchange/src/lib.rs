@@ -39,6 +39,8 @@ mod otio;
 
 mod common;
 mod comp;
+// NTMapp: the Premiere Pro flavour of FCP7 XML (stereo clips as channel pairs)
+pub mod premiere_xml;
 mod timeline_model;
 pub use craft_audio::essence_pcm as wav;
 #[cfg(test)]

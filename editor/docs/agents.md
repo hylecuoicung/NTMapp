@@ -183,9 +183,19 @@ entry with a button that copies it. Then quit each app fully and open it again
 (`crates/ui-egui/src/ai_connect.rs`).
 
 **Rough cuts for Premiere Pro.** In this fork, File ▸ Export ▸ Premiere Pro (XML)…
-(`file.exportPremiere {path, sequence?}`) writes the sequence as Final Cut Pro 7 XML, the same
-file as Final Cut Pro XML…, under the name an editor looks for. Premiere Pro opens it with
-File ▸ Import and links the media by its paths (Link Media asks when the paths differ there).
+(`file.exportPremiere {path, sequence?}`) writes the sequence as Final Cut Pro 7 XML under the
+name an editor looks for. Premiere Pro opens it with File ▸ Import and links the media by its
+paths (Link Media asks when the paths differ there). It is the file Final Cut Pro XML… writes,
+except for stereo: a clip that plays both channels of a stereo file on a stereo track is written
+as two linked clip items, one per channel, on a pair of tracks marked as the halves of one stereo
+track. Written as one clip item, as Final Cut Pro XML… still writes it, such a clip arrives in
+Premiere Pro as its left channel only
+([storytold/filmcraft#6730](https://github.com/storytold/filmcraft/issues/6730)). The layout
+follows that issue and has not been tried in Premiere Pro from this fork. Mono clips, clips of one
+channel, 5.1 files, nested sequences and clips on tracks that are not stereo tracks are written as
+before.
+Opening or importing the file here reads each pair as the one stereo clip again
+(`crates/interchange/src/premiere_xml.rs`).
 
 **Team editing rules.** In this fork, the MCP server carries the team's editing rules
 ([`crates/automation/src/editing_rules.md`](../crates/automation/src/editing_rules.md), in Vietnamese,

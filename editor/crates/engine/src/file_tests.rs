@@ -455,6 +455,43 @@ fn open_project_opens_the_timeline_xml_the_app_writes() {
     let _ = std::fs::remove_dir_all(&d);
 }
 
+/// NTMapp: the XML written for Premiere Pro carries a stereo clip as two linked clip items, one
+/// per channel (storytold/filmcraft#6730: as one clip item it arrives there as its left channel).
+/// Open Project and File ▸ Import read the two as the one stereo clip they were written from, on
+/// the tracks the sequence had. A mono clip, and the plain Final Cut Pro XML, have one clip item.
+#[test]
+fn the_premiere_xml_of_a_stereo_clip_opens_as_one_stereo_clip() {
+    let d = temp_dir("premiere-stereo");
+    let file = |name: &str| d.join(name).to_string_lossy().to_string();
+    std::fs::write(file("music.wav"), crate::previews::write_wav_f32(&vec![0.0; 2 * 48_000], 48_000)).unwrap();
+    std::fs::write(file("voice.wav"), crate::voiceover::write_wav_f32(&vec![0.0; 48_000], 48_000)).unwrap();
+    let mut s = Session::default();
+    s.execute("file.newSequence", json!({})).unwrap();
+    s.execute("edit.pasteMedia", json!({"paths": [file("music.wav"), file("voice.wav")]})).unwrap();
+    // every audio clip of the open sequence, track by track: where it is, the channels it names
+    // and how many its file has
+    let sound = |q: &Session| {
+        let channels = |c: &filmcraft_project::TrackItem| q.project.resolve_media(c.item).and_then(|(_, m, _)| m.info.audio().map(|a| a.channels));
+        let clip = |c: &filmcraft_project::TrackItem| (c.start, c.duration, c.source_channels.clone(), channels(c));
+        q.active_sequence().unwrap().audio_tracks.iter().map(|t| t.items.iter().map(clip).collect::<Vec<_>>()).collect::<Vec<_>>()
+    };
+    let written = sound(&s);
+    let files: Vec<_> = written.iter().flatten().map(|c| c.3).collect();
+    assert_eq!(files, [Some(2), Some(1)], "a stereo and a mono clip: {written:?}");
+
+    s.execute("file.exportPremiere", json!({"path": file("cut.xml")})).unwrap();
+    s.execute("file.exportFcp7Xml", json!({"path": file("plain.xml")})).unwrap();
+    let clip_items = |name: &str| std::fs::read_to_string(file(name)).unwrap().matches("<sourcetrack>").count();
+    assert_eq!((clip_items("plain.xml"), clip_items("cut.xml")), (2, 3), "the stereo clip is one clip item more for Premiere");
+
+    for open in ["file.open", "file.import"] {
+        let mut t = Session::default();
+        t.execute(open, json!({"path": file("cut.xml")})).unwrap();
+        assert_eq!(sound(&t), written, "{open}");
+    }
+    let _ = std::fs::remove_dir_all(&d);
+}
+
 /// NTMapp: Open Project takes a Premiere Pro project the same way: a new, unsaved project named
 /// after the file, holding what File ▸ Import reads from it.
 #[test]

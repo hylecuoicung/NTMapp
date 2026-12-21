@@ -1387,8 +1387,9 @@ fn interchange_roundtrip_through_files() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// NTMapp: File ▸ Export ▸ Premiere Pro (XML)… writes the same FCP7 XML as Final Cut Pro XML…,
-/// says how to open it in Premiere, and refuses a call without a path.
+/// NTMapp: File ▸ Export ▸ Premiere Pro (XML)… writes FCP7 XML, says how to open it in Premiere,
+/// and refuses a call without a path. For a sequence without stereo file clips, such as the
+/// demo's, it is the file Final Cut Pro XML… writes (a stereo clip: `file_tests`).
 #[test]
 fn export_premiere_writes_the_final_cut_pro_xml_premiere_imports() {
     let dir = std::env::temp_dir().join(format!("fc-premiere-{}", std::process::id()));
