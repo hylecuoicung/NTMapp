@@ -28,6 +28,8 @@ pub(crate) use begin::video_layer_to_convert;
 pub(crate) use begin::{SMART_FILTERS_ONE, SMART_FILTERS_PREF, SMART_FILTERS_SEVERAL};
 mod commit;
 mod draw;
+// NTMapp: Enter commits whatever the keyboard was last on.
+pub(crate) mod enter;
 mod options_bar;
 mod preview;
 mod warp;

@@ -49,7 +49,7 @@ pub(super) fn fitted_frame(app: &PhotocraftApp) -> Option<CropBox> {
 
 /// Gives the keyboard to the picture: the frame's keys, and the tool's, are the next ones read. Inside a frame, only
 /// when no key of that frame is still to be read (see the module's note).
-fn to_canvas(app: &PhotocraftApp) {
+pub(crate) fn to_canvas(app: &PhotocraftApp) {
     let Some(idx) = app.session.active_index() else { return };
     // `false` in a measuring run, which moves nothing: the keyboard stays where it is.
     let _ = focus::request(app.ctx(), FocusTarget::Id(CanvasHost::primary(app, idx).canvas_id()));
@@ -77,6 +77,10 @@ fn takes_keys(app: &PhotocraftApp, ctx: &egui::Context) -> bool {
     if app.ui.tool != Tool::Crop || app.dialog_open() || app.ui.text_edit.is_some() || app.ui.canvas_tool_menu.is_some() || ctx.text_edit_focused() {
         return false;
     }
+    // An open transform is in front of the frame: the keys are its own (`transform_tool::enter`).
+    if app.ui.transform.is_some() {
+        return false;
+    }
     let tool = &app.canvas_tools.crop.tool;
     if tool.dragging() || !overlay::open_popups(ctx).is_empty() {
         return false;
@@ -91,7 +95,7 @@ fn takes_keys(app: &PhotocraftApp, ctx: &egui::Context) -> bool {
 }
 
 /// The press of a plain Enter (`Some(true)`) or Escape (`Some(false)`) in `event`.
-fn pressed(event: &egui::Event) -> Option<bool> {
+pub(crate) fn pressed(event: &egui::Event) -> Option<bool> {
     match event {
         egui::Event::Key { key: key @ (egui::Key::Enter | egui::Key::Escape), pressed: true, modifiers, .. } if modifiers.is_none() => {
             Some(*key == egui::Key::Enter)
