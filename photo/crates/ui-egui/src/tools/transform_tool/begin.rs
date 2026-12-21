@@ -169,6 +169,8 @@ fn begin_with(app: &mut PhotocraftApp, ctx: &egui::Context, entry: Entry) -> Res
     let allow = type_allow(matches!(layer.content, LayerContent::Text(_)));
     let warp_ok = !frame_only && !matches!(layer.content, LayerContent::Group(_));
     let transform = FreeTransform {
+        // NTMapp: from upstream #24908.
+        warp_opening: None,
         session: match &placed {
             Some((source, quad, _)) => placed_session(app, *source, *quad, allow),
             None => open_session(app, rect, allow, warp_ok),
@@ -331,6 +333,8 @@ fn begin_several(app: &mut PhotocraftApp, ctx: &egui::Context, doc: Arc<Document
     let typed = ids.iter().any(|id| doc.layer(*id).is_some_and(|l| matches!(l.content, LayerContent::Text(_))));
     // One box over several layers doesn't warp (#6501).
     let transform = FreeTransform {
+        // NTMapp: from upstream #24908.
+        warp_opening: None,
         session: open_session(app, rect, type_allow(typed), false),
         id: session,
         layer: active.0,
@@ -505,6 +509,8 @@ pub(crate) fn begin_content_aware(
     });
     // Content-Aware Scale only scales: no rotating, skewing, distorting or warping.
     app.ui.transform = Some(FreeTransform {
+        // NTMapp: from upstream #24908.
+        warp_opening: None,
         session: open_session(app, rect, BoxAllow::new(false, false, false), false),
         id: session,
         layer: id.0,
@@ -593,6 +599,8 @@ fn begin_lone(
     let session = app.ui.alloc_id();
     // A lone mask or channel keeps the box: it does not warp.
     let transform = FreeTransform {
+        // NTMapp: from upstream #24908.
+        warp_opening: None,
         session: open_session(app, rect, BoxAllow::default(), false),
         id: session,
         layer,
@@ -657,6 +665,8 @@ fn open_path_box(app: &mut PhotocraftApp, params: serde_json::Value, path: photo
         ..OpenPreview::new(session, doc, textures, app.ui.tool)
     });
     app.ui.transform = Some(FreeTransform {
+        // NTMapp: from upstream #24908.
+        warp_opening: None,
         session: open_session(app, rect, BoxAllow::default(), warp_ok),
         id: session,
         layer: layer.0,
@@ -719,6 +729,8 @@ pub fn begin_selection(app: &mut PhotocraftApp, _ctx: &egui::Context) -> Result<
     pd.selection = None;
     app.transform_preview = Some(OpenPreview::new(session, Arc::new(pd), textures, app.ui.tool));
     app.ui.transform = Some(FreeTransform {
+        // NTMapp: from upstream #24908.
+        warp_opening: None,
         session: open_session(app, rect, BoxAllow::default(), true),
         id: session,
         layer: layer.0,
@@ -740,7 +752,12 @@ fn report_warp(app: &mut PhotocraftApp, warp: Warp, on_type: bool, stored: bool)
     let now = app.nudge_bundle.now;
     if let Some(t) = app.ui.transform.as_mut() {
         let warp = SessionWarp::new(warp, on_type);
+        // NTMapp: from upstream #24908.
+        let capture_opening = t.warp_opening.is_none() && t.untouched() && t.made.is_none() && t.path.is_none() && !t.selection && t.target.is_none();
         t.session.apply(TransformEdit::Warp(if stored { warp.stored() } else { warp }), now);
+        if capture_opening {
+            t.capture_warp_opening();
+        }
     }
 }
 

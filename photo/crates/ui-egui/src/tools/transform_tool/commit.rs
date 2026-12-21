@@ -304,7 +304,12 @@ fn transform_document(app: &PhotocraftApp) -> Option<DocId> {
 // NTMapp: from upstream #13499.
 pub(crate) fn unsaved_transform(app: &PhotocraftApp) -> Option<DocId> {
     let transform = app.ui.transform.as_ref()?;
-    (committing(app).is_some() || !transform.untouched()).then(|| transform_document(app)).flatten()
+    // NTMapp: from upstream #24908.
+    let has_unsaved_change = match (transform.session.warp(), &transform.warp_opening) {
+        (Some(_), Some(_)) => transform.warp_differs_from_opening(),
+        _ => !transform.untouched(),
+    };
+    (committing(app).is_some() || has_unsaved_change).then(|| transform_document(app)).flatten()
 }
 
 // NTMapp: from upstream #13499.
