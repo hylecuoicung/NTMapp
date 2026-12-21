@@ -292,7 +292,16 @@ fn finish(app: &mut PhotocraftApp, document: Option<DocId>, layer: LayerId, made
 
 // NTMapp: from upstream #13499.
 fn saves_document(id: &str) -> bool {
-    matches!(id, "file.save" | "file.saveAs" | "file.saveACopy")
+    // NTMapp: from upstream #24995.
+    matches!(
+        id,
+        "file.save" | "file.saveAs" | "file.saveACopy" | "file.export.exportAs" | "file.export.quickExportAsPng" | "layer.exportAs" | "layer.quickExportAsPng"
+    )
+}
+
+// NTMapp: from upstream #24995.
+fn opens_export_dialog(id: &str) -> bool {
+    matches!(id, "file.export.exportAs" | "layer.exportAs")
 }
 
 // NTMapp: from upstream #13499.
@@ -340,7 +349,10 @@ pub(crate) fn before_save(app: &mut PhotocraftApp, id: &str, params: &serde_json
     if !saves_document(id) || transform_document(app).is_none_or(|doc| app.active_doc_id().ok() != Some(doc)) {
         return None;
     }
-    if let Err(error) = crate::FormatChoices::from_params(params, id) {
+    // NTMapp: from upstream #24995.
+    // Only the save commands take format choices.
+    let bad_choices = if id.starts_with("file.save") { crate::FormatChoices::from_params(params, id).err() } else { None };
+    if let Some(error) = bad_choices {
         return Some(Err(error));
     }
     match commit_for_save(app, false) {
@@ -390,7 +402,11 @@ pub fn on_job_event(app: &mut PhotocraftApp, e: &JobEvent) {
     let ctx = app.ctx().clone();
     crate::discard_ui::transform_finished(app, &ctx, e.id, landed);
     let Some((id, params)) = after.filter(|_| landed) else { return };
-    let result = if saves_document(&id) {
+    // NTMapp: from upstream #24995.
+    let result = if opens_export_dialog(&id) {
+        // The dialog reads the active document when it previews and exports, so it stays on this one.
+        app.refocus(document).and_then(|()| crate::menus::invoke(app, &ctx, &id, params))
+    } else if saves_document(&id) {
         app.with_document(document, |app| crate::menus::invoke(app, &ctx, &id, params))
     } else if app.active_doc_id().ok() == Some(document) {
         app.run(&id, params)
