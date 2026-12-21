@@ -47,6 +47,7 @@ use crate::camera_raw_gpu::CameraRawGpu;
 use crate::dialogs::camera_raw_detail_ui::DetailPreview;
 use crate::dialogs::camera_raw_scope_ui as scope_ui;
 use crate::dialogs::shared_picture::SharedPicture;
+use crate::dialogs::window_fit;
 
 mod convert;
 mod filmstrip;
@@ -55,7 +56,6 @@ mod open;
 pub(crate) mod proxy;
 mod save_images;
 mod sidecar;
-mod window_fit;
 
 pub use filmstrip::HeldRaw;
 pub use menu::menu;
@@ -540,7 +540,7 @@ impl PcRawSource {
 impl RawDevelopSource for PcRawSource {
     fn after(&self) -> &dyn RasterSource {
         // The workspace reads its picture in every pass of its window.
-        window_fit::seen(&self.ctx);
+        window_fit::seen(&self.ctx, RawDevelopWorkspace::KEY);
         &self.after
     }
 
@@ -586,7 +586,7 @@ impl RawDevelopSource for PcRawSource {
 
     fn has_selection(&self) -> bool {
         // Asked in every pass of the workspace's window, whichever picture it shows.
-        window_fit::seen(&self.ctx);
+        window_fit::seen(&self.ctx, RawDevelopWorkspace::KEY);
         self.selection.is_some()
     }
 }
@@ -734,7 +734,7 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
 
 /// [`take`], with the reply of a finish that landed in this call: the command's result, an error, or `{"cancelled": true}`.
 pub(crate) fn take_with(app: &mut PhotocraftApp, ctx: &egui::Context) -> Option<Result<Value, String>> {
-    window_fit::run(ctx, hosted(app).is_some());
+    window_fit::run(ctx, RawDevelopWorkspace::KEY, hosted(app).is_some());
     // A raw queued by an open (`queue_open_dialog`) shows its dialog on the next pass; the shelf keeps it as the
     // filmstrip's tile while it is shown.
     if app.raw.is_none()

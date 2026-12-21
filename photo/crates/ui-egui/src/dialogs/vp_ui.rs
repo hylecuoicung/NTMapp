@@ -19,7 +19,7 @@ use craft::imaging::ui::vanishing_point::{
 use craft::imaging::ui::wide_angle::PreviewDone;
 use craft::theme::variant::Tone;
 use craft::ui::canvas::{PixelRect, RasterSource};
-use craft::ui::dialog::{DialogId, HostedWorkspace};
+use craft::ui::dialog::{DialogId, FullWindowWorkspace, HostedWorkspace};
 use craft::ui::primitives::Revision;
 use craft::ui::runtime::pending::Job;
 use egui::{Color32, ColorImage};
@@ -335,10 +335,12 @@ pub(crate) struct PcVanishingSource {
     image: SharedPicture,
     paste: Option<SharedPicture>,
     preview: Arc<Preview>,
+    /// Tells which window shows the workspace (`window_fit`).
+    ctx: egui::Context,
 }
 
 impl PcVanishingSource {
-    fn new(base: Arc<Document>, layer: LayerId, surface: &Surface, canvas: Rect, clip: Option<Clip>) -> Self {
+    fn new(ctx: &egui::Context, base: Arc<Document>, layer: LayerId, surface: &Surface, canvas: Rect, clip: Option<Clip>) -> Self {
         let scene = PcVanishingScene::new(canvas);
         let paste = clip.as_ref().map(|c| SharedPicture::new(surface_image(&c.surface, c.rect, 1024)));
         let preview = Arc::new(Preview {
@@ -349,7 +351,7 @@ impl PcVanishingSource {
             picture: OnceLock::new(),
             shown: AtomicBool::new(false),
         });
-        PcVanishingSource { scene, image: SharedPicture::new(surface_image(surface, canvas, usize::MAX)), paste, preview }
+        PcVanishingSource { scene, image: SharedPicture::new(surface_image(surface, canvas, usize::MAX)), paste, preview, ctx: ctx.clone() }
     }
 
     /// Whether the clipboard holds an image the paste can use.
@@ -364,6 +366,8 @@ impl VanishingPointSource for PcVanishingSource {
     }
 
     fn image(&self) -> &dyn RasterSource {
+        // The workspace reads its picture in every pass of its window.
+        crate::dialogs::window_fit::seen(&self.ctx, VanishingPointWorkspace::KEY);
         &self.image
     }
 
@@ -517,7 +521,7 @@ impl VanishingScene for PcVanishingScene {
 }
 
 /// Starts Vanishing Point on the active pixel layer.
-pub fn begin(app: &mut PhotocraftApp, _ctx: &egui::Context) -> Result<(), String> {
+pub fn begin(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<(), String> {
     if app.ui.transform.is_some() {
         return Err("finish Free Transform first".into());
     }
@@ -536,7 +540,7 @@ pub fn begin(app: &mut PhotocraftApp, _ctx: &egui::Context) -> Result<(), String
         let r = c.surface.content_bounds();
         (!r.is_empty()).then(|| Clip { surface: c.surface.clone(), rect: r })
     });
-    let source = Arc::new(PcVanishingSource::new(base, layer, &surface, canvas, clip));
+    let source = Arc::new(PcVanishingSource::new(ctx, base, layer, &surface, canvas, clip));
     let mut settings = VanishingPointSettings::default();
     settings.paste = source.has_paste();
 
@@ -575,7 +579,8 @@ fn apply(app: &mut PhotocraftApp, layer: LayerId, command: &VanishingPointComman
 
 /// The workspace's pump (a `TAKERS` row): paints the strokes the workspace reported, shows its refusals, answers a held
 /// OK, and drops the app's side once the workspace closed.
-pub(crate) fn take(app: &mut PhotocraftApp, _ctx: &egui::Context) {
+pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
+    crate::dialogs::window_fit::run(ctx, VanishingPointWorkspace::KEY, app.vanishing.is_some());
     let Some(vp) = app.vanishing.as_ref() else { return };
     let (id, layer, source) = (vp.dialog, vp.layer, vp.source.clone());
     let Some(hosted) = app.framework.dialogs.get_mut_by_id::<Hosted>(id) else {

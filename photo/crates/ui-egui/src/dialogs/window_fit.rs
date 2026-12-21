@@ -1,12 +1,12 @@
-//! Keeps RAW Develop's own window inside its screen.
+//! Keeps a workspace's own window inside its screen: RAW Develop's and Vanishing Point's.
 //!
-//! The framework opens the window with the main window's content size as its inner size and, on a later open, fits
+//! The framework opens such a window with the main window's content size as its inner size and, on a later open, fits
 //! the saved inner size to the screen's work area. Neither counts the system's title bar and borders the window has
 //! (`WindowChrome::Native`), so beside a maximized main window the window is taller and wider than the work area. On
 //! Windows nothing pulls it back: the footer (OK, Open, Done, Cancel) lies under the taskbar and the settings' scroll
 //! bar past the right edge, with no way to scroll to either.
 //!
-//! The source notes the window that shows the workspace ([`seen`], from the workspace's own pass); the result pump
+//! The workspace's source notes the window that shows it ([`seen`], from the workspace's own pass); its result pump
 //! ([`run`], once a frame) moves a window that sticks out of its screen's work area into it. A window is placed when it
 //! opens and left alone from then on: where it goes afterwards is the user's choice.
 
@@ -32,13 +32,14 @@ struct Fit {
     moves: u8,
 }
 
-fn slot() -> Id {
-    Id::unique("photocraft.rawDevelop.windowFit")
+/// Where the note of `workspace` (its dialog key) is kept.
+fn slot(workspace: &str) -> Id {
+    Id::unique(("photocraft.ownWindowFit", workspace))
 }
 
-/// Notes the window of the running pass as the one that shows the workspace. The source calls it from the calls the
+/// Notes the window of the running pass as the one that shows `workspace`. Its source calls it from the calls the
 /// workspace makes while it draws.
-pub(super) fn seen(ctx: &Context) {
+pub(crate) fn seen(ctx: &Context, workspace: &str) {
     // Read before the data lock: both lock the context.
     let viewport = ctx.viewport_id();
     // In the main window (no OS windows, or a full-screen main window) the workspace fills it: nothing to place. The
@@ -47,21 +48,22 @@ pub(super) fn seen(ctx: &Context) {
         return;
     }
     ctx.data_mut(|data| {
-        let fit = data.get_temp_mut_or_default::<Fit>(slot());
+        let fit = data.get_temp_mut_or_default::<Fit>(slot(workspace));
         if fit.viewport != Some(viewport) {
             *fit = Fit { viewport: Some(viewport), ..Fit::default() };
         }
     });
 }
 
-/// Once a frame: while the workspace is `open` in a window of its own, that window is moved into its screen's work
-/// area if it sticks out of it. A closed workspace forgets the window, so the next open is placed again.
-pub(super) fn run(ctx: &Context, open: bool) {
+/// Once a frame: while `workspace` is `open` in a window of its own, that window is moved into its screen's work area
+/// if it sticks out of it. A closed workspace forgets the window, so the next open is placed again.
+pub(crate) fn run(ctx: &Context, workspace: &str, open: bool) {
+    let slot = slot(workspace);
+    let Some(mut fit) = ctx.data(|data| data.get_temp::<Fit>(slot)) else { return };
     if !open {
-        ctx.data_mut(|data| data.remove_temp::<Fit>(slot()));
+        ctx.data_mut(|data| data.remove_temp::<Fit>(slot));
         return;
     }
-    let Some(mut fit) = ctx.data(|data| data.get_temp::<Fit>(slot())) else { return };
     let Some(viewport) = fit.viewport.filter(|_| !fit.settled) else { return };
     let host = WindowHost::of(ctx);
     let Some(facts) = host.facts(viewport) else { return };
@@ -85,7 +87,7 @@ pub(super) fn run(ctx: &Context, open: bool) {
         fit.settled = true;
     }
     if fit != before {
-        ctx.data_mut(|data| data.insert_temp(slot(), fit));
+        ctx.data_mut(|data| data.insert_temp(slot, fit));
     }
 }
 
@@ -235,6 +237,16 @@ mod tests {
 
     #[test]
     fn raw_develop_beside_a_maximized_main_window_ends_up_inside_the_work_area() {
+        opens_inside_the_work_area("filter.cameraRaw");
+    }
+
+    #[test]
+    fn vanishing_point_beside_a_maximized_main_window_ends_up_inside_the_work_area() {
+        opens_inside_the_work_area("filter.vanishingPoint");
+    }
+
+    /// `command` opens its workspace from a maximized main window on a laptop screen with a taskbar.
+    fn opens_inside_the_work_area(command: &str) {
         let work = laptop();
         let ctx = Context::default();
         let system = FakeSystem::new();
@@ -250,13 +262,13 @@ mod tests {
         for _ in 0..3 {
             pass(&mut app, &ctx, &windows, work);
         }
-        crate::menus::invoke(&mut app, &ctx, "filter.cameraRaw", json!({})).unwrap();
+        crate::menus::invoke(&mut app, &ctx, command, json!({})).unwrap();
         for _ in 0..12 {
             pass(&mut app, &ctx, &windows, work);
         }
-        let window = *windows.borrow().values().next().expect("RAW Develop opened a window of its own");
+        let window = *windows.borrow().values().next().unwrap_or_else(|| panic!("{command} opened a window of its own"));
         let (opened, now) = (window.opened, window.outer());
-        assert!(work.contains_rect(now), "the window, footer and scroll bar included, lies on the screen: opened at {opened:?}, now {now:?}");
+        assert!(work.contains_rect(now), "{command}: the window, footer and scroll bar included, lies on the screen: opened at {opened:?}, now {now:?}");
     }
 
     /// A 1366 × 768 screen whose taskbar takes the bottom 40 pixels.
