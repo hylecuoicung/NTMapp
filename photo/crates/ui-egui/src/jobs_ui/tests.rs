@@ -1050,6 +1050,61 @@ fn esc_cancels_a_background_free_transform_commit() {
     assert_eq!(st.doc.layers.len(), before.layers.len());
 }
 
+/// An app with Free Transform open and its box moved to the right half of the canvas. Each save pushes where the
+/// transformed layer's pixels are in the document it was given onto the returned list.
+fn app_saving_under_a_moved_box() -> (Harness<'static, Box<PhotocraftApp>>, Arc<std::sync::Mutex<Vec<photocraft_geom::Rect>>>) {
+    let mut h = app_harness();
+    let ctx = h.ctx.clone();
+    let layer = h.state().session.active().unwrap().active_layer.unwrap();
+    let written: Arc<std::sync::Mutex<Vec<photocraft_geom::Rect>>> = Arc::default();
+    let seen = written.clone();
+    let app = h.state_mut();
+    app.services.save_file = Some(Arc::new(move |doc: &photocraft_doc::Document, _: &str, _: &crate::ExportSettings, ctl: &crate::jobs_ui::SaveCtl| {
+        ctl.commit()?;
+        seen.lock().unwrap().push(doc.layer(layer).and_then(|l| l.surface()).map_or(photocraft_geom::Rect::EMPTY, |s| s.content_bounds()));
+        Ok(Vec::new())
+    }));
+    // The menus offer Save only to a host that can export.
+    app.services.export = Some(Box::new(|_: &photocraft_doc::Document, _: &str, _: &crate::ExportSettings| Ok((Vec::new(), Vec::new()))));
+    crate::transform_tool::begin(app, &ctx).unwrap();
+    move_box(app, [[160.0, 0.0], [320.0, 0.0], [320.0, 120.0], [160.0, 120.0]]);
+    (h, written)
+}
+
+/// NTMapp: with upstream #13499. Save under an open Free Transform applies the box first. When that commit runs in
+/// the background, Save waits for it to land and then writes the document with the transform in it; nothing is
+/// written before.
+#[test]
+fn save_under_an_open_transform_waits_for_its_background_commit() {
+    let (mut h, written) = app_saving_under_a_moved_box();
+    let ctx = h.ctx.clone();
+    let app = h.state_mut();
+    crate::menus::invoke(app, &ctx, "file.saveAs", json!({"path": "/tmp/photocraft-test/moved.psd"})).unwrap();
+    assert!(crate::transform_tool::committing(app).is_some(), "Save applies the box, as a job here");
+    assert!(written.lock().unwrap().is_empty() && !app.saving(), "nothing is written before the transform lands");
+    step_until(&mut h, |app| !app.session.has_jobs() && !app.saving());
+    let app = h.state();
+    assert!(app.ui.transform.is_none(), "the box is applied");
+    assert_eq!(written.lock().unwrap().as_slice(), [photocraft_geom::Rect::new(160, 0, 320, 120)], "the save wrote the moved layer");
+    let st = app.session.active().unwrap();
+    assert!(!st.is_dirty(), "and the document is saved with the transform in it");
+    assert_eq!(st.path.as_deref(), Some("/tmp/photocraft-test/moved.psd"));
+}
+
+/// NTMapp: with upstream #13499. The Save shortcut pressed while the box is open, as a user presses it: the file gets
+/// the layer where the box had moved it, once, and the document is saved.
+#[test]
+fn the_save_shortcut_under_an_open_transform_writes_the_transform() {
+    let (mut h, written) = app_saving_under_a_moved_box();
+    h.state_mut().session.active_mut().unwrap().path = Some("/tmp/photocraft-test/moved-by-shortcut.psd".into());
+    crate::shortcut_dispatch::tests::tap(&mut h, egui::Key::S, egui::Modifiers::COMMAND);
+    step_until(&mut h, |app| !app.session.has_jobs() && !app.saving());
+    let app = h.state();
+    assert!(app.ui.transform.is_none(), "the box is applied: {}", app.ui.status);
+    assert_eq!(written.lock().unwrap().as_slice(), [photocraft_geom::Rect::new(160, 0, 320, 120)], "the save wrote the moved layer");
+    assert!(!app.session.active().unwrap().is_dirty(), "and the document is saved with the transform in it");
+}
+
 /// Warp the active layer into an arc, then ↩.
 fn warp_and_commit(h: &mut Harness<'static, Box<PhotocraftApp>>) {
     let ctx = h.ctx.clone();

@@ -48,11 +48,61 @@ fn a_save_document_script_that_edits_the_document_keeps_the_prompt_up() {
         }];
     });
     let doc = doc_id(&app, 0);
-    assert!(!save(&mut app, &ctx, doc), "the script's layer was never written");
+    assert!(!save(&mut app, &ctx, doc, false).unwrap(), "the script's layer was never written");
     assert!(app.session.documents()[0].is_dirty());
     // Without the script the same save releases the prompt.
     app.session.edit_prefs(|prefs| prefs.script_events.enabled = false);
-    assert!(save(&mut app, &ctx, doc));
+    assert!(save(&mut app, &ctx, doc, false).unwrap());
+}
+
+/// A saved document whose top layer holds `square`. Each Save pushes where that layer's pixels are onto `written`.
+fn saved_app_with_square(square: photocraft_geom::Rect, written: &std::rc::Rc<std::cell::RefCell<Vec<photocraft_geom::Rect>>>) -> Box<PhotocraftApp> {
+    let mut app = app_with_docs(1);
+    app.background_jobs = false;
+    app.run("layer.new.layer", json!({})).unwrap();
+    app.session
+        .edit("paint", |doc, layer| {
+            doc.layer_mut(layer.unwrap()).unwrap().surface_mut().unwrap().fill_rect(square, &[1.0, 0.0, 0.0, 1.0]);
+            Ok(())
+        })
+        .unwrap();
+    let layer = app.session.active().unwrap().active_layer.unwrap();
+    let st = app.session.active_mut().unwrap();
+    st.path = Some("/pics/kept.psd".into());
+    st.saved_revision = st.revision;
+    let seen = written.clone();
+    app.services.export = Some(Box::new(move |doc: &photocraft_doc::Document, _: &str, _: &crate::ExportSettings| {
+        seen.borrow_mut().push(doc.layer(layer).and_then(|l| l.surface()).map_or(photocraft_geom::Rect::EMPTY, |s| s.content_bounds()));
+        Ok((b"out".to_vec(), Vec::new()))
+    }));
+    app.services.write = Some(Box::new(|_: &str, _: &[u8]| Ok(())));
+    app
+}
+
+/// NTMapp: with upstream #13499. A Free Transform still open on a saved document is work a close would lose: the close
+/// asks, and Save applies the box before it writes, so the file holds what the canvas showed. A box nothing was done
+/// to holds nothing to lose.
+#[test]
+fn closing_under_an_open_transform_asks_and_save_writes_the_transform() {
+    let square = photocraft_geom::Rect::new(0, 0, 4, 4);
+    let written = std::rc::Rc::default();
+    let mut app = saved_app_with_square(square, &written);
+    let ctx = app.ctx().clone();
+    crate::transform_tool::begin(&mut app, &ctx).unwrap();
+    crate::menus::invoke(&mut app, &ctx, "file.close", json!({})).unwrap();
+    assert!(app.discard.is_none() && app.session.documents().is_empty(), "an untouched box closes with its document");
+
+    let mut app = saved_app_with_square(square, &written);
+    let ctx = app.ctx().clone();
+    crate::transform_tool::begin(&mut app, &ctx).unwrap();
+    app.ui.transform.as_mut().unwrap().edit_box(|b| *b = b.moved(craft::behavior::kurbo::Vec2::new(4.0, 0.0)));
+    crate::menus::invoke(&mut app, &ctx, "file.close", json!({})).unwrap();
+    assert!(app.discard.is_some(), "the moved box is unsaved work: the close asks first");
+    assert_eq!(app.session.documents().len(), 1);
+    let doc = doc_id(&app, 0);
+    apply(&mut app, &ctx, doc, Answer::Save, false).unwrap();
+    assert_eq!(written.borrow().as_slice(), [square.translate(4, 0)], "Save wrote the layer where the box had moved it");
+    assert!(app.session.documents().is_empty(), "and then the document closed");
 }
 
 #[test]
