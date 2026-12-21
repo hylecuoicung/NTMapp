@@ -111,6 +111,8 @@ const FULL_RESOLUTION_PREVIEW: &[&str] = &[
     "filter.noise.addNoise",
     "filter.noise.dustAndScratches",
     "filter.noise.reduceNoise",
+    // NTMapp: Smooth Skin keeps texture a proxy has averaged away, so it previews at full resolution.
+    "filter.smoothSkin",
     "filter.other.custom",
     "filter.video.deInterlace",
     "filter.stylize.traceContour",
@@ -404,7 +406,7 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
                     p = p.unit(UnitKind::Pixels);
                 } else if p.key == "angle" {
                     p = p.unit(UnitKind::Degrees);
-                } else if p.key == "amount" && max <= 500.0 {
+                } else if (p.key == "amount" && max <= 500.0) || (command == "filter.smoothSkin" && matches!(p.key.as_str(), "texture" | "skinRange")) {
                     p = p.unit(UnitKind::Percent);
                 }
             }

@@ -157,6 +157,7 @@ filter.render.lensFlare
 filter.render.lightingEffects
 filter.render.relight
 filter.noise.reduceNoise
+filter.smoothSkin
 filter.blur.smartBlur
 filter.blur.lensBlur
 filter.blur.shapeBlur

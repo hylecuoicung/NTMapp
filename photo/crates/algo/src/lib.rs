@@ -84,6 +84,7 @@ mod selection_blur;
 pub mod separable;
 mod shape_blur;
 mod sharpen;
+mod skin;
 mod square_dilate;
 pub mod stack;
 mod stylize;
@@ -480,6 +481,15 @@ pub enum FilterParams {
         sharpen_details: f32,
         remove_jpeg_artifact: bool,
     },
+    /// NTMapp: Smooth Skin (see [`skin`]). Amount, texture and skin range 0–100 %, radius 1–100 px. Amount 0 is an
+    /// identity copy.
+    SmoothSkin {
+        amount: f32,
+        radius: f32,
+        texture: f32,
+        skin_only: bool,
+        skin_range: f32,
+    },
 
     // ---- Blur ----
     /// Radius 0.1–100 px, threshold 0.1–100 levels.
@@ -776,6 +786,7 @@ impl FilterParams {
             FilterParams::LightingEffects { .. } => "Lighting Effects",
             FilterParams::Relight { .. } => "Relight",
             FilterParams::ReduceNoise { .. } => "Reduce Noise",
+            FilterParams::SmoothSkin { .. } => "Smooth Skin",
             FilterParams::SmartBlur { .. } => "Smart Blur",
             FilterParams::LensBlur { .. } => "Lens Blur",
             FilterParams::ShapeBlur { .. } | FilterParams::CustomShapeBlur { .. } => "Shape Blur",
@@ -830,6 +841,8 @@ fn halo_ext(p: &FilterParams) -> Halo {
         FilterParams::Relight { intensity, .. } if *intensity == 0.0 => Halo::Radius(0),
         FilterParams::Relight { .. } => Halo::Radius(relight::halo_radius_max()),
         FilterParams::ReduceNoise { .. } => r(denoise::reach()),
+        FilterParams::SmoothSkin { amount, .. } if *amount <= 0.0 => Halo::Radius(0),
+        FilterParams::SmoothSkin { radius, .. } => r(skin::reach(*radius)),
         // The kernels clamp the radius to 100 px: size the source window by what they use.
         FilterParams::SmartBlur { radius, .. } => r(radius.min(100.0)),
         FilterParams::LensBlur { radius, .. } => r(radius.min(100.0)),
@@ -996,6 +1009,9 @@ pub fn kernel(params: &FilterParams, src: &Image, out: Rect, ctx: &Ctx) -> Vec<f
                 jpeg: *remove_jpeg_artifact,
             },
         ),
+        FilterParams::SmoothSkin { amount, radius, texture, skin_only, skin_range } => {
+            skin::smooth(src, out, ctx, &skin::Spec { amount: *amount, radius: *radius, texture: *texture, skin_only: *skin_only, skin_range: *skin_range })
+        }
         FilterParams::SmartBlur { radius, threshold, quality, mode } => blur2::smart_blur(src, out, ctx, *radius, *threshold, *quality, *mode),
         FilterParams::LensBlur {
             radius,

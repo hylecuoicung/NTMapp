@@ -44,6 +44,8 @@ const PLACE_AFTER: &[(&str, &str)] = &[
     ("file.newFromClipboard", "file.new"),
     // NTMapp: next to the filter whose masks it edits.
     ("filter.localAdjustments", "filter.cameraRaw"),
+    // NTMapp: a retouch filter, next to the other one.
+    ("filter.smoothSkin", "filter.liquify"),
     ("filter.render.relight", "filter.render.lightingEffects"),
     ("view.rotateLeft", "view.flipHorizontal"),
     ("view.rotateRight", "view.rotateLeft"),

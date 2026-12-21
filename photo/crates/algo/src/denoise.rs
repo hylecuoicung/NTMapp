@@ -39,7 +39,7 @@ fn guide_moments(g: &[f32], w: usize, h: usize, r: usize) -> Vec<f32> {
 }
 
 /// Self-guided luminance: mean(p) = mean(g), mean(g*p) = mean(g*g).
-fn guided_luma(g: &[f32], w: usize, h: usize, r: usize, eps: f32) -> Vec<f32> {
+pub(crate) fn guided_luma(g: &[f32], w: usize, h: usize, r: usize, eps: f32) -> Vec<f32> {
     let mut ab = guide_moments(g, w, h, r);
     for pair in ab.as_chunks_mut::<2>().0.iter_mut() {
         let mean = pair[0];

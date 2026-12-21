@@ -199,6 +199,14 @@ const PARAMS: &[(&str, Build)] = &[
         sharpen_details: f(p, "sharpenDetails", 25.0).clamp(0.0, 100.0),
         remove_jpeg_artifact: b(p, "removeJpegArtifact", false),
     }),
+    // NTMapp: Smooth Skin.
+    ("filter.smoothSkin", |p| FilterParams::SmoothSkin {
+        amount: f(p, "amount", 60.0).clamp(0.0, 100.0),
+        radius: f(p, "radius", 12.0).clamp(1.0, 100.0),
+        texture: f(p, "texture", 50.0).clamp(0.0, 100.0),
+        skin_only: b(p, "skinOnly", true),
+        skin_range: f(p, "skinRange", 40.0).clamp(0.0, 100.0),
+    }),
     // Blur
     ("filter.blur.smartBlur", smart_blur),
     ("filter.blur.lensBlur", lens_blur),
@@ -813,6 +821,13 @@ pub fn specs() -> Vec<CommandSpec> {
             ["Filter", "Noise"],
             r##"{"strength":0..10=6,"preserveDetails":0..100=60,"reduceColorNoise":0..100=45,"sharpenDetails":0..100=25,"removeJpegArtifact":bool}"##
         ),
+        // NTMapp: Smooth Skin, in the Filter menu itself, after Liquify (`PLACE_AFTER` in the app's menus).
+        cmd!(
+            "filter.smoothSkin",
+            "Smooth Skin…",
+            ["Filter"],
+            r##"{"amount":0..100=60,"radius":1..100=12,"texture":0..100=50,"skinOnly":bool=true,"skinRange":0..100=40}"##
+        ),
         // Blur
         cmd!(
             "filter.blur.smartBlur",
@@ -879,3 +894,7 @@ pub fn specs() -> Vec<CommandSpec> {
 
 #[cfg(test)]
 mod tests;
+
+// NTMapp: Smooth Skin.
+#[cfg(test)]
+mod smooth_skin_tests;
