@@ -85,6 +85,10 @@ pub(crate) fn preset_list(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
 fn preset_outputs(app: &mut PhotocraftApp, ratio: Option<CropRatioChange>, new_preset: bool, delete_preset: bool, selection: bool) {
     if let Some(change) = ratio {
         refit(app, change.editing);
+        // NTMapp: a pick from the list is done with the keyboard, so Enter is the crop's next (`enter`).
+        if !change.editing && !app.ctx().text_edit_focused() {
+            super::enter::picked(app);
+        }
     }
     if selection {
         let event = app.canvas_tools.crop.tool.take_selection_frame();
@@ -119,7 +123,12 @@ pub(crate) fn bar_key(app: &PhotocraftApp) -> Option<(bool, bool, bool, bool, bo
 
 /// The ✓ and ⊘ cells show for an edited frame or when accepting the default would trim off-canvas pixels.
 pub(crate) fn commits_shown(app: &PhotocraftApp) -> bool {
-    app.ui.tool == Tool::Crop && (super::pending(app) || app.canvas_tools.crop.tool.modified() || super::default_trim_frame(app).is_some())
+    // NTMapp: also for a frame the bar fitted to a ratio (`enter::fitted_frame`).
+    app.ui.tool == Tool::Crop
+        && (super::pending(app)
+            || app.canvas_tools.crop.tool.modified()
+            || super::default_trim_frame(app).is_some()
+            || super::enter::fitted_frame(app).is_some())
 }
 
 /// ✓ crops, ⊘ discards.

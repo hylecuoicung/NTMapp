@@ -15,6 +15,8 @@ use crate::PhotocraftApp;
 use crate::state::Tool;
 
 pub(crate) mod bar;
+// NTMapp: Enter crops whatever the keyboard was last on, a frame the bar fitted to a ratio included.
+pub(crate) mod enter;
 
 #[cfg(test)]
 mod bitmap_straighten_tests;
@@ -147,7 +149,10 @@ pub(crate) fn apply(app: &mut PhotocraftApp) -> bool {
     let Some(document) = document(app) else { return false };
     let (settings, units) = (settings(app), units(app));
     let event = app.canvas_tools.crop.tool.apply(&settings, &document, &units);
-    let event = event.or_else(|| default_trim_frame(app).map(|frame| CropEvent::Apply(CropCommit::new(frame, &settings, &document, &units))));
+    // NTMapp: or the frame the bar fitted to a ratio (`enter::fitted_frame`).
+    let event = event.or_else(|| {
+        default_trim_frame(app).or_else(|| enter::fitted_frame(app)).map(|frame| CropEvent::Apply(CropCommit::new(frame, &settings, &document, &units)))
+    });
     handle_event(app, event)
 }
 
