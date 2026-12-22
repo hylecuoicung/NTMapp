@@ -611,3 +611,110 @@ fn close_panel_group_keeps_the_timeline_and_closes_the_sequence() {
     assert!(state.ui.dock.is_visible(PanelKind::Timeline), "the Timeline closed");
     assert!(!state.ui.dock.contains(&PanelKind::Info), "Info stays open");
 }
+
+/// Press at `from`, move to `to` in steps and release there, with `modifiers` held.
+fn drag(h: &mut Harness<'_, FilmcraftApp>, from: egui::Pos2, to: egui::Pos2, modifiers: Modifiers) {
+    h.event(Event::PointerMoved(from));
+    step(h);
+    h.event(Event::ModifiersChanged(modifiers));
+    h.event(Event::PointerButton { pos: from, button: PointerButton::Primary, pressed: true, modifiers });
+    step(h);
+    for i in 1..=8 {
+        h.event(Event::PointerMoved(from + (to - from) * (i as f32 / 8.0)));
+        step(h);
+    }
+    for _ in 0..3 {
+        step(h);
+    }
+    h.event(Event::PointerButton { pos: to, button: PointerButton::Primary, pressed: false, modifiers });
+    for _ in 0..4 {
+        step(h);
+    }
+    h.event(Event::ModifiersChanged(Modifiers::NONE));
+    step(h);
+}
+
+/// The point the share `x`, `y` of the way across and down `rect`.
+fn share(rect: Rect, x: f32, y: f32) -> egui::Pos2 {
+    egui::pos2(rect.left() + rect.width() * x, rect.top() + rect.height() * y)
+}
+
+/// NTMapp: a panel dropped a fifth of the way in from a side of a group gets a frame of its own
+/// beside it, as in Premiere; only a drop in the middle makes it a tab of the group.
+#[test]
+fn a_panel_dropped_toward_a_side_of_a_group_makes_its_own_frame() {
+    let mut wrong = Vec::new();
+    for (name, x, y, tab) in
+        [("start", 0.2, 0.5, false), ("end", 0.8, 0.5, false), ("top", 0.5, 0.2, false), ("bottom", 0.5, 0.8, false), ("middle", 0.5, 0.5, true)]
+    {
+        let mut h = demo_harness();
+        tab_into(&mut h, PanelKind::Info, PanelKind::Project);
+        let from = rect(&h, "panel.tab.Info").center();
+        let to = share(rect(&h, "panel.Program"), x, y);
+        drag(&mut h, from, to, Modifiers::NONE);
+        let dock = &h.state().ui.dock;
+        if !dock.is_docked(PanelKind::Info)
+            || same_group(dock, PanelKind::Info, PanelKind::Project)
+            || same_group(dock, PanelKind::Info, PanelKind::Program) != tab
+        {
+            wrong.push(format!("{name}: Info is in {:?}", tabs_containing(dock, PanelKind::Info)));
+        }
+    }
+    assert!(wrong.is_empty(), "drops over Program:\n{}", wrong.join("\n"));
+}
+
+/// NTMapp: a panel dropped on an edge of the window still gets a frame along that edge.
+#[test]
+fn a_panel_dropped_on_an_edge_of_the_window_gets_a_frame_there() {
+    for edge in ["left", "right", "bottom"] {
+        let mut h = demo_harness();
+        tab_into(&mut h, PanelKind::Info, PanelKind::Project);
+        let from = rect(&h, "panel.tab.Info").center();
+        // Just inside the dock area: the window's left and right edges, and under the Timeline.
+        let screen = h.ctx.content_rect();
+        let timeline = rect(&h, "panel.Timeline");
+        let to = match edge {
+            "left" => egui::pos2(screen.left() + 4.0, screen.center().y),
+            "right" => egui::pos2(screen.right() - 4.0, screen.center().y),
+            _ => egui::pos2(timeline.center().x, timeline.bottom() - 4.0),
+        };
+        drag(&mut h, from, to, Modifiers::NONE);
+        let dock = &h.state().ui.dock;
+        assert!(dock.is_docked(PanelKind::Info), "{edge}");
+        assert_eq!(tabs_containing(dock, PanelKind::Info), vec![PanelKind::Info], "{edge}");
+    }
+}
+
+/// NTMapp: a floating window dragged by its title row onto the dock docks there; with Ctrl/Cmd
+/// held it only moves, so it can be put anywhere over the main window.
+#[test]
+fn a_floating_window_dragged_by_its_title_row_docks() {
+    let mut h = demo_harness();
+    let ctx = h.ctx.clone();
+    menus::invoke(h.state_mut(), &ctx, "window.floatPanel", json!({"panel": "Info", "rect": [500, 420, 320, 240]})).unwrap();
+    for _ in 0..4 {
+        step(&mut h);
+    }
+    // The title row's place in the window, which the window keeps wherever it goes.
+    let layer = window_layer(&h, PanelKind::Info);
+    let area = h.ctx.memory(|memory| memory.area_rect(layer.id)).unwrap();
+    let grip = egui::pos2(area.center().x, area.top() + 10.0) - h.state().ui.dock.floating[0].rect.min.to_vec2();
+    let title_row = |h: &Harness<'_, FilmcraftApp>| {
+        let at = h.state().ui.dock.floating[0].rect.min;
+        egui::pos2(at.x + grip.x, at.y + grip.y)
+    };
+    let to = share(rect(&h, "panel.Program"), 0.2, 0.5);
+    let from = title_row(&h);
+    let floated = h.state().ui.dock.floating[0].rect;
+    drag(&mut h, from, to, Modifiers::COMMAND);
+    let dock = &h.state().ui.dock;
+    assert!(!dock.is_docked(PanelKind::Info), "Ctrl/Cmd did not keep it floating");
+    assert_ne!(dock.floating[0].rect, floated, "the window did not move");
+    // Back where it was, so the second drag starts from a window clear of the drop point.
+    let from = title_row(&h);
+    drag(&mut h, from, from + vec2(200.0, 150.0), Modifiers::COMMAND);
+    let from = title_row(&h);
+    drag(&mut h, from, to, Modifiers::NONE);
+    let dock = &h.state().ui.dock;
+    assert!(dock.is_docked(PanelKind::Info), "still floating: {:?}", dock.floating);
+}

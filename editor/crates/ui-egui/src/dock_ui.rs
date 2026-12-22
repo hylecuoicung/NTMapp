@@ -350,9 +350,8 @@ impl FilmcraftApp {
         let maximized = self.ui.keys.maximized.filter(|panel| self.ui.dock.is_docked(*panel));
         let workspace = Arc::clone(&self.dock_live);
         let specs = std::mem::replace(&mut self.dock_specs, Tracked::new(FilmSpecs::default()));
-        // FilmCraft's window is all groups: drops on all four window edges, Ctrl/Cmd-drag undocks,
-        // a release over no target cancels, and a floating window's title bar only moves it. The
-        // groups' tabs are FilmCraft's: labels on the panel surface, the shown one underlined, and
+        // FilmCraft's window is all groups: drops on all four window edges, Ctrl/Cmd-drag undocks
+        // and a release over no target cancels. The groups' tabs are FilmCraft's: labels on the panel surface, the shown one underlined, and
         // the panel menu button is production's ≡. The focused panel's group is outlined, as
         // production framed it.
         let config = DockConfig::default()
@@ -363,12 +362,17 @@ impl FilmcraftApp {
             .current_outline(true)
             // Production's panel menus opened with Close Panel, Undock Panel and Maximize Frame, then the panel's rows.
             .menu_order(craft::ui::docking::DockMenuOrder::DockFirst)
-            .side_edge_zones(true)
+            // NTMapp: docking as in Premiere (upstream has side_edge_zones on and title_bar_docks
+            // off). A third of a group's body in from each side gives the panel a frame of its
+            // own and the middle makes it a tab; upstream's side zones are a rail's width, so
+            // nearly every drop made a tab. A floating window dragged by its title bar onto the
+            // dock docks there.
+            .side_edge_zones(false)
             .new_dock_zones(false)
             .maximize_item(true)
             .close_others_item(true)
             .float_on_empty_drop(false)
-            .title_bar_docks(false)
+            .title_bar_docks(true)
             .wheel_selects_tabs(true);
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(body).id_salt("filmcraft-dock-area"));
         child.set_clip_rect(body.intersect(ui.clip_rect()));
