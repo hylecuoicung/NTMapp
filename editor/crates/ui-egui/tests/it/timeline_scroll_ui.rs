@@ -88,7 +88,10 @@ fn repeated_home_and_end_keys_reveal_a_playhead_already_at_the_endpoint() {
 
 fn wheel(d: &mut Driver, target: &str, delta: egui::Vec2, modifiers: egui::Modifiers) {
     let [x, y, w, h] = d.rect(target);
-    let pos = egui::pos2(x + w / 2., y + h / 2.);
+    wheel_at(d, egui::pos2(x + w / 2., y + h / 2.), delta, modifiers);
+}
+
+fn wheel_at(d: &mut Driver, pos: egui::Pos2, delta: egui::Vec2, modifiers: egui::Modifiers) {
     d.harness.input_mut().events.push(egui::Event::PointerMoved(pos));
     d.frames(1);
     d.harness.input_mut().events.push(egui::Event::MouseWheel {
@@ -116,6 +119,63 @@ fn shift_wheel_resizes_only_the_hovered_header_kind() {
     wheel(&mut d, "timeline.tracks", egui::vec2(0., -40.), egui::Modifiers::SHIFT);
     assert!(d.view().0 > view.0);
     assert_eq!(heights(&mut d), (original.0 + 12., original.1 - 12.));
+}
+
+/// The middle of the element `target`, or with " lane" after its id the point of the lanes level
+/// with it.
+fn point(d: &mut Driver, target: &str) -> egui::Pos2 {
+    let (id, lane) = target.strip_suffix(" lane").map_or((target, false), |id| (id, true));
+    let [x, y, w, h] = d.rect(id);
+    let x = if lane {
+        let [left, _, width, _] = d.rect("timeline.tracks");
+        left + width / 2.
+    } else {
+        x + w / 2.
+    };
+    egui::pos2(x, y + h / 2.)
+}
+
+/// NTMapp: Alt+wheel over the Timeline always zooms time and never scrolls the tracks: with
+/// tracks left to scroll, over the lanes and over a track header, under either Mouse Scrolling
+/// preference, and right after a wheel gesture the tracks took.
+#[test]
+fn alt_wheel_zooms_the_timeline_wherever_it_is_turned() {
+    let mut d = Driver::demo();
+    let scrolls = |d: &mut Driver| (d.app().ui.timeline.v_scroll, d.app().ui.timeline.a_scroll);
+    let mut wrong = Vec::new();
+    for mode in ["vertical", "horizontal"] {
+        d.app().session.prefs.timeline.mouse_scrolling = mode.into();
+        // Tall tracks, so both panes have rows out of view.
+        d.app().ui.timeline.video_track_h = 160.;
+        d.app().ui.timeline.audio_track_h = 160.;
+        // Each of V1 and A1: over its header, and over its lane at the same height.
+        for target in ["timeline.track.V1.target", "timeline.track.V1.target lane", "timeline.track.A1.target", "timeline.track.A1.target lane"] {
+            for turn in [40., -40.] {
+                d.set_view(1., 160.);
+                let before = scrolls(&mut d);
+                let at = point(&mut d, target);
+                wheel_at(&mut d, at, egui::vec2(0., turn), egui::Modifiers::ALT);
+                d.frames(30);
+                let pps = d.view().1;
+                if scrolls(&mut d) != before || !(if turn > 0. { pps > 160. } else { pps < 160. }) {
+                    wrong.push(format!("{mode}, {target}, {turn}: zoom {pps}, scroll {:?} from {before:?}", scrolls(&mut d)));
+                }
+            }
+        }
+        // The plain wheel under "vertical" and Ctrl+wheel under "horizontal" scroll the tracks; Alt
+        // turned at once after that still zooms.
+        let tracks = if mode == "vertical" { egui::Modifiers::NONE } else { egui::Modifiers::CTRL };
+        d.set_view(1., 160.);
+        let at = point(&mut d, "timeline.track.V1.target lane");
+        wheel_at(&mut d, at, egui::vec2(0., -10.), tracks);
+        let (before, pps) = (scrolls(&mut d), d.view().1);
+        wheel_at(&mut d, at, egui::vec2(0., 40.), egui::Modifiers::ALT);
+        d.frames(30);
+        if scrolls(&mut d) != before || d.view().1 <= pps {
+            wrong.push(format!("{mode}, after a track scroll: zoom {}, scroll {:?} from {before:?}", d.view().1, scrolls(&mut d)));
+        }
+    }
+    assert!(wrong.is_empty(), "Alt+wheel did not only zoom:\n{}", wrong.join("\n"));
 }
 
 #[test]

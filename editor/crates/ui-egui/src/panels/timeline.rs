@@ -95,6 +95,8 @@ impl TlState {
 pub(crate) struct HeaderWheel {
     last: Option<(egui::ViewportId, u64, egui::LayerId, ItemId)>,
     headers: Vec<(Rect, craft::timeline::TrackKind)>,
+    /// NTMapp: the whole Timeline view, where Alt+wheel zooms time.
+    area: Option<Rect>,
     pointer: Option<egui::Pos2>,
     pending: Vec<(craft::timeline::TrackKind, f32)>,
 }
@@ -112,9 +114,12 @@ impl egui::Plugin for HeaderWheel {
             return;
         }
         self.pending.clear();
-        if frame + 1 != ctx.cumulative_frame_nr()
-            || !ctx.input(|i| i.focused && i.raw.events.iter().any(|e| matches!(e, Event::MouseWheel { modifiers, .. } if modifiers.shift_only())))
-        {
+        if frame + 1 != ctx.cumulative_frame_nr() {
+            return;
+        }
+        // NTMapp: Alt+wheel zooms time
+        self.alt_wheel_zooms(ctx, layer);
+        if !ctx.input(|i| i.focused && i.raw.events.iter().any(|e| matches!(e, Event::MouseWheel { modifiers, .. } if modifiers.shift_only()))) {
             return;
         }
         let mut pointer = self.pointer;
@@ -154,6 +159,50 @@ impl egui::Plugin for HeaderWheel {
 }
 
 impl HeaderWheel {
+    /// NTMapp: turns each Alt+wheel over the Timeline into a zoom step, which goes to the time view
+    /// wherever in it the pointer is. Left as a wheel turn, the track pane under the pointer took it
+    /// and scrolled while it had rows left, so the same turn zoomed only at a pane's end.
+    fn alt_wheel_zooms(&self, ctx: &egui::Context, layer: egui::LayerId) {
+        use egui::{Event, Key, MouseWheelUnit};
+        let Some(area) = self.area else { return };
+        if !ctx.input(|i| i.raw.events.iter().any(|e| matches!(e, Event::MouseWheel { .. }))) {
+            return;
+        }
+        // On Windows the wheel's modifiers can miss a held Alt while the key's own events arrive.
+        let alt_key = ctx.input(|i| {
+            i.key_down(Key::AltLeft)
+                || i.key_down(Key::AltRight)
+                || i.raw.events.iter().any(|e| matches!(e, Event::Key { key: Key::AltLeft | Key::AltRight, pressed: true, .. }))
+        });
+        let mut pointer = self.pointer;
+        let mut events = ctx.input_mut(|i| std::mem::take(&mut i.raw.events));
+        for event in &mut events {
+            match event {
+                Event::PointerMoved(p) => pointer = Some(*p),
+                Event::PointerGone => pointer = None,
+                Event::MouseWheel { unit, delta, modifiers, .. }
+                    if (modifiers.alt || alt_key)
+                        && !(modifiers.ctrl || modifiers.command || modifiers.shift)
+                        && pointer.is_some_and(|p| area.contains(p) && ctx.layer_id_at(p) == Some(layer)) =>
+                {
+                    let amount = if delta.y != 0.0 { delta.y } else { delta.x };
+                    let points = match unit {
+                        MouseWheelUnit::Point => amount,
+                        MouseWheelUnit::Line => amount * 40.0,
+                        MouseWheelUnit::Page => amount * area.height(),
+                    };
+                    // The time view's own Alt+wheel step.
+                    let factor = (1.0 + points * 0.01).clamp(0.5, 2.0);
+                    if factor.is_finite() && factor != 1.0 {
+                        *event = Event::Zoom(factor);
+                    }
+                }
+                _ => {}
+            }
+        }
+        ctx.input_mut(|i| i.raw.events = events);
+    }
+
     fn apply(&mut self, app: &mut FilmcraftApp, ctx: &egui::Context, seq: ItemId) {
         use super::keyboard::{HEIGHT_STEP, MAX_TRACK_H, MIN_TRACK_H};
         if !self.last.is_some_and(|(v, _, _, id)| v == ctx.viewport_id() && id == seq) || app.control_input_only {
@@ -344,6 +393,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
         wheel.pointer = ctx.pointer_hover_pos();
         wheel.headers.clear();
         let clip = rect.intersect(ui.clip_rect());
+        wheel.area = Some(clip);
         wheel.headers.extend(output.rows.iter().filter_map(|row| {
             if !matches!(row.kind, craft::timeline::TrackKind::Video | craft::timeline::TrackKind::Audio) {
                 return None;
