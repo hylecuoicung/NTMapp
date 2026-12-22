@@ -36,6 +36,7 @@ macro_rules! tl {
 pub mod ai_connect;
 mod brush_mode_menu;
 pub mod canvas;
+mod canvas_keys;
 mod channel_titles;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod control;
@@ -688,6 +689,8 @@ pub struct PhotocraftApp {
     /// The widget holding key focus while it was the Layers panel's rows, as the panel's last drawn pass saw it:
     /// `panels::layers_arrows_to_tool` routes arrows only while it still has the focus.
     pub(crate) layers_rows_focus: Option<egui::Id>,
+    /// NTMapp: who the arrow keys are for (`canvas_keys`).
+    pub(crate) canvas_keys: canvas_keys::CanvasKeys,
     /// Arrow keys that came after a press on the Layers panel in one input batch, held until the panel has taken the
     /// press (`panels::layers_arrows_to_tool`).
     pub(crate) layers_held_arrows: crate::panels::LayersHeldArrows,

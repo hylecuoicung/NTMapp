@@ -176,6 +176,7 @@ impl PhotocraftApp {
             layers_rename: None,
             layers_rows_clicked: false,
             layers_rows_focus: None,
+            canvas_keys: Default::default(),
             layers_held_arrows: Default::default(),
             smart_filter_picks: HashMap::new(),
             find_layers_focus: false,
@@ -337,6 +338,8 @@ impl eframe::App for PhotocraftApp {
         native_menu::poll(self, ctx);
         // Arrows on Layers panel rows a click focused move the layers, as on the canvas.
         crate::panels::layers_arrows_to_tool(self, ctx, raw_input);
+        // NTMapp: arrows move the layer after Alt+wheel and after a click on a panel or list (`canvas_keys`).
+        crate::canvas_keys::before_input(self, ctx, raw_input);
         shortcuts::clipboard_keys(ctx, ctx.text_edit_focused() || self.ui.text_edit.is_some(), raw_input);
         // NTMapp: the keypad's Enter commits the type being edited (`type_tool::keypad_enter`, upstream #15084).
         if self.ui.text_edit.is_some() && type_tool::editor_has_keys(ctx) {
