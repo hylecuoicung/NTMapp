@@ -67,12 +67,11 @@ impl PanelSpecs<PanelKind> for FilmSpecs {
             (PanelKind::Bin(n), _) if let Some(title) = bin_title(*n) => title,
             _ => crate::i18n::I18N.t(crate::i18n::lang(), panel.title()).to_string(),
         };
-        // The video viewers float as document windows, say on a second display; the other panels
-        // are tool windows.
-        let kind = match panel {
-            PanelKind::Program | PanelKind::Source | PanelKind::ReferenceMonitor | PanelKind::LumetriScopes => WindowKind::Document,
-            _ => WindowKind::Tool,
-        };
+        // NTMapp: every panel floats as a tool window, the video viewers too (upstream floats the
+        // viewers as document windows). A document window has a taskbar entry of its own and stays
+        // behind when the main window comes forward, so a viewer on a second display had to be
+        // brought forward by itself. A tool window has no entry and follows the main window.
+        let kind = WindowKind::Tool;
         // A panel the shortcut presets give shortcuts of its own is an instance of its scope: they match while focus
         // is in it, over the application's.
         let scope = filmcraft_engine::shortcuts::PANELS.iter().find(|name| **name == panel.context_name()).map(|name| CommandScope::new(name));
@@ -656,8 +655,25 @@ mod tests {
     use craft::behavior::dock::{Action, DockEdge, Node, SplitSize, Target};
     use craft::behavior::flow::Axis;
 
-    use super::tab_group;
+    use craft::ui::docking::PanelSpecs as _;
+    use craft::ui::docking::native::spec_for;
+    use craft::ui::runtime::windows::WindowLevel;
+
+    use super::{FilmSpecs, tab_group};
     use crate::dock::{Layout, PanelKind};
+
+    /// NTMapp: a floated panel, a video viewer included, opens a window that has no taskbar entry
+    /// and stands at the palette level, so the app keeps one taskbar entry and its floating
+    /// windows come forward with the main window.
+    #[test]
+    fn a_floated_panel_has_no_taskbar_entry_and_follows_the_main_window() {
+        let specs = FilmSpecs::default();
+        for panel in PanelKind::ALL.into_iter().chain([PanelKind::Bin(1)]) {
+            let window = spec_for(&[specs.spec(&panel)]);
+            assert!(!window.taskbar, "{panel:?} has a taskbar entry");
+            assert_eq!(window.level, WindowLevel::Palette, "{panel:?}");
+        }
+    }
 
     /// The Timeline beside a dock column holding Properties and Program, that group minimized or
     /// the column collapsed to icons as asked.
