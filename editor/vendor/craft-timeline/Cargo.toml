@@ -1,0 +1,53 @@
+# NTMapp: the manifest of craft-libs' crates/timeline with the keys it inherits from its workspace
+# written out, and every other craft-libs crate at the revision the editor's workspace pins. See
+# README.md for the patches this copy carries.
+[package]
+name = "craft-timeline"
+description = "Timelines for Craft apps: exact media time, frame rates, timecode, the playback clock, frame cache and frame server; the ruler, tracks, clips, keyframes, graph editor, transport and render queue."
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+rust-version = "1.95"
+repository = "https://github.com/storytold/craft-libs"
+publish = false
+autotests = false
+
+[lib]
+# The crate's own tests are not here (they need craft-libs' development crates); the editor's tests
+# cover the patches.
+test = false
+doctest = false
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+cognitive_complexity = "deny"
+too_many_arguments = "deny"
+wildcard_imports = "deny"
+dbg_macro = "warn"
+todo = "warn"
+
+[features]
+suite = ["screen-testing", "craft-ui/suite"]
+default = []
+# The timeline widgets (`craft_timeline::ui`).
+ui = ["dep:craft-behavior", "dep:craft-keymap", "dep:craft-theme", "dep:craft-ui", "dep:egui"]
+# The stories.
+screen-testing = ["ui", "craft-ui/testing"]
+# Final Cut Pro 7 XML and FCPXML (`interchange` formats), read with craft-xml's bounded parser.
+xml = ["dep:craft-xml"]
+# OpenTimelineIO JSON, with serde_json.
+otio = ["dep:serde_json"]
+
+[dependencies]
+craft-behavior = { git = "https://github.com/storytold/craft-libs", rev = "96d844229469f2d40ee567162f3179991e3bcd5c", optional = true }
+craft-keymap = { git = "https://github.com/storytold/craft-libs", rev = "96d844229469f2d40ee567162f3179991e3bcd5c", optional = true }
+craft-time = { git = "https://github.com/storytold/craft-libs", rev = "96d844229469f2d40ee567162f3179991e3bcd5c" }
+craft-theme = { git = "https://github.com/storytold/craft-libs", rev = "96d844229469f2d40ee567162f3179991e3bcd5c", optional = true }
+craft-ui = { git = "https://github.com/storytold/craft-libs", rev = "96d844229469f2d40ee567162f3179991e3bcd5c", optional = true }
+craft-xml = { git = "https://github.com/storytold/craft-libs", rev = "96d844229469f2d40ee567162f3179991e3bcd5c", optional = true }
+egui = { version = "0.37", default-features = false, optional = true }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", optional = true }
+web-time = "1.1"
