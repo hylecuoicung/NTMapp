@@ -10,7 +10,7 @@
 //! Both can exclude unused clips. A dry run reports the disk space before and after. The copy
 //! runs as a background job; the project file is written last, with the outputs' fingerprints.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 
@@ -199,7 +199,8 @@ pub fn run(s: &mut Session, p: &Value) -> Result<Value> {
     }
     // ---- work list and estimate
     let mut work = Vec::new();
-    let mut taken: Vec<String> = vec![project_path.clone()];
+    // NTMapp: from upstream #7039 (open there).
+    let mut given: HashSet<String> = HashSet::from([project_path.to_lowercase()]);
     let mut original_bytes = 0u64;
     let mut result_bytes = 0u64;
     let fd_handles = |rate: filmcraft_time::FrameRate| Tick(rate.frame_duration().0 * handles);
@@ -225,20 +226,18 @@ pub fn run(s: &mut Session, p: &Value) -> Result<Value> {
             let a = rate.snap((lo - fd_handles(rate)).max(Tick::ZERO));
             let b = (rate.snap(hi + fd_handles(rate) + rate.frame_duration() - Tick(1))).min(m.info.duration).max(a + rate.frame_duration());
             let ext = if m.info.video.is_some() { pr.extension } else { "wav" };
-            let out = unique_path(&dest_dir, &stem, "", ext, &taken).to_string_lossy().into_owned();
+            let out = unique_path(&dest_dir, &stem, "", ext, &mut given).to_string_lossy().into_owned();
             result_bytes += estimate_bytes(&m, b - a, pr);
             (out, Some(TimeRange::from_bounds(a, b)))
         } else if numbered {
             result_bytes += size;
             // the pictures keep their names, which number them, in a folder where no other numbered ones are
-            let folder = unique_path(&dest_dir, &stem, "", "", &taken);
-            taken.push(folder.to_string_lossy().into_owned());
+            let folder = unique_path(&dest_dir, &stem, "", "", &mut given);
             (folder.join(Path::new(&source_path).file_name().unwrap_or_default()).to_string_lossy().into_owned(), None)
         } else {
             result_bytes += size;
-            (unique_path(&dest_dir, &stem, "", &ext, &taken).to_string_lossy().into_owned(), None)
+            (unique_path(&dest_dir, &stem, "", &ext, &mut given).to_string_lossy().into_owned(), None)
         };
-        taken.push(out.clone());
         let beside_first = |from: &String| Path::new(&out).with_file_name(Path::new(from).file_name().unwrap_or_default()).to_string_lossy().into_owned();
         let rest = originals.map(|all| all.iter().skip(1).map(|from| (from.clone(), beside_first(from))).collect());
         // Only a proxy the job can take along is listed and counted: with an original copied
@@ -251,8 +250,7 @@ pub fn run(s: &mut Session, p: &Value) -> Result<Value> {
                         let pf = Path::new(&resolved_proxy);
                         let ps = pf.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                         let pe = pf.extension().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                        let o = unique_path(&dest_dir.join("Proxies"), &ps, "", &pe, &taken).to_string_lossy().into_owned();
-                        taken.push(o.clone());
+                        let o = unique_path(&dest_dir.join("Proxies"), &ps, "", &pe, &mut given).to_string_lossy().into_owned();
                         let b = s.services.file_size(&resolved_proxy).unwrap_or(0);
                         original_bytes += b;
                         result_bytes += b;
@@ -619,7 +617,7 @@ mod dangling_link_tests {
         std::fs::create_dir_all(&dir).unwrap();
         let victim = dir.join("elsewhere.mov");
         std::os::unix::fs::symlink(&victim, dir.join("clip.mov")).unwrap();
-        let p = crate::proxies::unique_path(&dir, "clip", "", "mov", &[]);
+        let p = crate::proxies::unique_path(&dir, "clip", "", "mov", &mut Default::default());
         assert_eq!(p, dir.join("clip 2.mov"), "the name behind a dangling link is not free");
         assert!(!victim.exists());
         let _ = std::fs::remove_dir_all(&dir);
