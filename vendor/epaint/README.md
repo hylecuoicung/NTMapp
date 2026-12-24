@@ -17,12 +17,16 @@ pinned revision.
 - `Cargo.toml`: the keys the crate inherits from its workspace are written out. `emath`, `ecolor` and
   `epaint_default_fonts` are named by version, so that each app's `[patch.crates-io]` supplies them.
 - `tests/`, `benches/`, the changelog and the development dependencies are left out.
+  `tests/patches.rs` is ours and covers the patch: `cargo test --locked -p epaint --test patches` in
+  `editor/` or `photo/`.
 - `src/`: only the patch. Each patched place says `NTMapp:`; every other file is as it is at the
   pinned revision.
 
 ## Patches
 
-None yet: the fix follows in its own commit.
+- `src/text/text_layout_types.rs`, from storytold/egui #127 (merged as `58dd45e6ca`): a font with an
+  axis or feature name that breaks the OpenType rules no longer closes the app when the font list draws
+  its sample (storytold/photocraft #22401 and #24934).
 
 ## When the folder can go
 

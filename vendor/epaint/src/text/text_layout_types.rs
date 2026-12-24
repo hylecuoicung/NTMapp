@@ -435,6 +435,11 @@ impl core::hash::Hash for LayoutSection {
 // ----------------------------------------------------------------------------
 
 /// Helper trait for all types that can be parsed as a [`font_types::Tag`].
+///
+/// A `u32` or a 4-byte array becomes a tag with exactly those bytes, whether or not they follow the
+/// OpenType tag rules, so a tag copied from a font file (such as an `fvar` axis tag that starts with a
+/// space) never panics. A `&str` panics unless it is a valid tag.
+// NTMapp: the paragraph above from storytold/egui #127.
 pub trait IntoTag {
     fn into_tag(self) -> font_types::Tag;
 }
@@ -456,14 +461,16 @@ impl IntoTag for u32 {
 impl IntoTag for [u8; 4] {
     #[inline(always)]
     fn into_tag(self) -> font_types::Tag {
-        font_types::Tag::new_checked(&self).expect("Invalid variation axis tag")
+        // NTMapp: from storytold/egui #127.
+        font_types::Tag::new(&self)
     }
 }
 
 impl IntoTag for &[u8; 4] {
     #[inline(always)]
     fn into_tag(self) -> font_types::Tag {
-        font_types::Tag::new_checked(self).expect("Invalid variation axis tag")
+        // NTMapp: from storytold/egui #127.
+        font_types::Tag::new(self)
     }
 }
 

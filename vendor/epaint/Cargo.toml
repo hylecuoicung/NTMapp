@@ -16,9 +16,12 @@ publish = false
 autotests = false
 
 [lib]
-# The crate's own tests need egui's development crates.
+# The crate's own tests need egui's development crates; tests/patches.rs covers the patch.
 test = false
 doctest = false
+
+[[test]]
+name = "patches"
 
 [lints.rust]
 unsafe_code = "deny"
