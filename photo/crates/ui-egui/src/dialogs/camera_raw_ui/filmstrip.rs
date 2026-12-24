@@ -219,6 +219,8 @@ pub(super) fn keep(app: &mut PhotocraftApp, settings: &CameraRaw, demosaic: phot
     let Some(held) = app.raw_shelf.iter_mut().find(|h| h.raw.document == document) else { return };
     held.kept = Some((settings.clone(), original));
     held.raw.demosaic = demosaic;
+    // NTMapp: from upstream #19269.
+    held.raw.initial_auto = raw.initial_auto.clone();
     if !thumbnail {
         return;
     }
@@ -238,12 +240,13 @@ pub(super) fn take_item(app: &mut PhotocraftApp, index: usize, settings: CameraR
     let Some(held) = app.raw_shelf.get(index) else { return };
     // A raw no edit reached yet starts from its sidecar: the crop that comes with it stays the raw's, as Open and
     // Done read the raw's kept settings from now on and no longer load the sidecar.
-    let (original, crop) = match &held.kept {
-        Some((_, original)) => (original.clone(), held.raw.crop),
+    // NTMapp: from upstream #19269 (the settings Auto gave it).
+    let (original, crop, initial_auto) = match &held.kept {
+        Some((_, original)) => (original.clone(), held.raw.crop, held.raw.initial_auto.clone()),
         None => {
             let mut raw = held.raw.clone();
             let original = first_settings(app, &mut raw).1.unwrap_or_default();
-            (original, raw.crop)
+            (original, raw.crop, raw.initial_auto)
         }
     };
     let document = held.raw.document;
@@ -251,6 +254,7 @@ pub(super) fn take_item(app: &mut PhotocraftApp, index: usize, settings: CameraR
     let Some(held) = app.raw_shelf.get_mut(index) else { return };
     held.kept = Some((settings, original));
     held.raw.crop = crop;
+    held.raw.initial_auto = initial_auto;
     if let Some(demosaic) = demosaic {
         held.raw.demosaic = from_framework(demosaic);
     }
@@ -338,23 +342,32 @@ pub(super) fn first_settings(app: &PhotocraftApp, raw: &mut RawOpen) -> (CameraR
         raw.crop = report.crop;
         return (loaded.clone(), Some(loaded));
     }
-    (default_settings(app, raw), None)
+    // NTMapp: from upstream #19269.
+    let auto = default_auto_settings(app, raw);
+    raw.initial_auto = auto.clone().map(std::sync::Arc::new);
+    (auto.unwrap_or_default(), None)
 }
 
 /// The settings Reset to Default gives `raw`: the Camera Raw Defaults' Auto when that is on, else
 /// the defaults. Its sidecar is not read.
 pub(super) fn default_settings(app: &PhotocraftApp, raw: &RawOpen) -> CameraRaw {
+    default_auto_settings(app, raw).unwrap_or_default()
+}
+
+/// The settings the Camera Raw Defaults' Auto gives `raw`; none when that is off.
+// NTMapp: from upstream #19269, split from `default_settings`.
+fn default_auto_settings(app: &PhotocraftApp, raw: &RawOpen) -> Option<CameraRaw> {
+    if !app.session.prefs().raw_defaults.apply_auto_tone {
+        return None;
+    }
+    let st = app.session.documents().get(super::open::document_index(app, raw.document)?)?;
+    let surf = st.doc.layers.iter().find_map(|l| l.surface())?;
+    let (area, w, h) = super::convert::preview_area(st.doc.bounds(), surf).ok()?;
+    let (proxy, ..) = super::convert::box_proxy(surf, area, w, h);
     let mut p = CameraRaw::default();
     // From the proxy the dialog would use, so showing a raw doesn't change what Auto gives it.
-    if app.session.prefs().raw_defaults.apply_auto_tone
-        && let Some(st) = super::open::document_index(app, raw.document).and_then(|i| app.session.documents().get(i))
-        && let Some(surf) = st.doc.layers.iter().find_map(|l| l.surface())
-        && let Ok((area, w, h)) = super::convert::preview_area(st.doc.bounds(), surf)
-    {
-        let (proxy, ..) = super::convert::box_proxy(surf, area, w, h);
-        photocraft_algo::camera_raw::auto_tone(&proxy, &mut p);
-    }
-    p
+    photocraft_algo::camera_raw::auto_tone(&proxy, &mut p);
+    Some(p)
 }
 
 /// Open with raws in the filmstrip: the shown one as the dialog has it, then every other selected
@@ -454,26 +467,47 @@ fn close_raws(app: &mut PhotocraftApp, ids: &[photocraft_doc::DocId]) {
     app.sync_views();
 }
 
-/// Done: saves each raw's settings, rating and label to its sidecar, as Camera Raw's Done does,
-/// opens none of them (they close again) and moves the raws marked for deletion to the system's
-/// trash. `settings` are the shown raw's.
-pub(super) fn done(app: &mut PhotocraftApp, settings: &CameraRaw) -> Value {
-    use super::sidecar::Stored;
-    let Some(raw) = app.raw.as_ref().and_then(|s| s.raw_open.clone()) else { return Value::Null };
-    let mut raws = vec![(raw.clone(), settings.clone())];
-    for held in app.raw_shelf.iter().filter(|h| h.raw.document != raw.document) {
+/// Done: saves each raw's settings, rating and label to its sidecar, opens none of them (they close again) and moves
+/// the raws marked for deletion to the system's trash. When an edit cannot be saved the dialog and every raw stay open.
+/// `settings` are the shown raw's, `original` what it opened with.
+// NTMapp: from upstream #19269.
+pub(super) fn done(app: &mut PhotocraftApp, settings: &CameraRaw, raw: &RawOpen, original: &CameraRaw) -> Value {
+    use super::sidecar::{Stored, store_sidecar};
+    let others = app.raw_shelf.iter().filter(|held| held.raw.document != raw.document);
+    let shown_edited = has_done_edits(raw, Some((settings, original)));
+    let held_edited = |held: &HeldRaw| has_done_edits(&held.raw, held.kept.as_ref().map(|(current, original)| (current, original)));
+    let ignore = app.session.prefs().raw_defaults.ignore_xmp_sidecars;
+    if ignore && (shown_edited || others.clone().any(held_edited)) {
+        app.ui.status = tl!("RAW Defaults is set to ignore sidecars. Choose Open to apply your edits.").to_string();
+        app.ui.status_error = true;
+        return json!({"done": false, "saved": []});
+    }
+    let mut raws = vec![(raw.clone(), settings.clone(), shown_edited)];
+    for held in others {
         let mut held_raw = held.raw.clone();
         let p = match &held.kept {
             Some((p, _)) => p.clone(),
             None => first_settings(app, &mut held_raw).0,
         };
-        raws.push((held_raw, p));
+        raws.push((held_raw, p, held_edited(held)));
     }
-    // A raw marked for deletion keeps no sidecar: it goes to the trash once the others are saved.
-    let stored: Vec<Stored> = raws.iter().filter(|(raw, _)| !raw.trash).map(|(raw, p)| super::sidecar::store_sidecar(app, raw, p)).collect();
+    // A raw marked for deletion keeps no sidecar unless the trash operation fails.
+    let mut skipped_edits = false;
+    let stored: Vec<Stored> = if ignore {
+        Vec::new()
+    } else {
+        raws.iter()
+            .filter(|(raw, _, _)| !raw.trash)
+            .map(|(raw, p, edited)| {
+                let result = store_sidecar(app, raw, p);
+                skipped_edits |= *edited && result == Stored::Skipped;
+                result
+            })
+            .collect()
+    };
     let saved: Vec<&String> = stored.iter().filter_map(|s| if let Stored::Written(name) = s { Some(name) } else { None }).collect();
-    // A failed write (already in a notice) keeps the dialog and every raw open, so no edit is lost.
-    if stored.contains(&Stored::Failed) {
+    // Keep the whole filmstrip if a write failed or an edited raw could not write a sidecar.
+    if skipped_edits || stored.contains(&Stored::Failed) {
         app.ui.status = tl!("Some settings could not be saved; the raws stay open").to_string();
         app.ui.status_error = true;
         return json!({"done": false, "saved": saved});
@@ -488,12 +522,12 @@ pub(super) fn done(app: &mut PhotocraftApp, settings: &CameraRaw) -> Value {
     app.ui.status_error = saved.is_empty() && stored.contains(&Stored::Skipped);
     let mut saved: Vec<String> = saved.into_iter().cloned().collect();
     app.raw_shelf.clear();
-    let marked: Vec<RawOpen> = raws.iter().map(|(raw, _)| raw.clone()).filter(|raw| raw.trash).collect();
+    let marked: Vec<RawOpen> = raws.iter().filter(|(raw, _, _)| raw.trash).map(|(raw, _, _)| raw.clone()).collect();
     let (trashed, kept) = trash_marked(app, &marked);
     // A raw that stays where it is keeps its settings and marks in its sidecar, so its edits outlive the dialog. When
     // even that write fails (in a notice), its document stays open.
     let mut stay_open = Vec::new();
-    for (raw, p) in raws.iter().filter(|(raw, _)| kept.iter().any(|k| k.document == raw.document)) {
+    for (raw, p, _) in raws.iter().filter(|(raw, _, _)| kept.iter().any(|k| k.document == raw.document)) {
         let raw = RawOpen { trash: false, ..raw.clone() };
         match super::sidecar::store_sidecar(app, &raw, p) {
             Stored::Written(name) => saved.push(name),
@@ -501,7 +535,7 @@ pub(super) fn done(app: &mut PhotocraftApp, settings: &CameraRaw) -> Value {
             Stored::Defaults | Stored::Skipped => {}
         }
     }
-    for (raw, _) in raws.iter().filter(|(raw, _)| !stay_open.contains(&raw.document)) {
+    for (raw, _, _) in raws.iter().filter(|(raw, _, _)| !stay_open.contains(&raw.document)) {
         if let Some(index) = super::open::document_index(app, raw.document) {
             app.session.close(index);
         }
@@ -542,4 +576,11 @@ fn trash_marked(app: &mut PhotocraftApp, raws: &[RawOpen]) -> (Vec<String>, Vec<
         }
     }
     (moved, kept)
+}
+
+/// Whether `raw` was edited since it opened: its (current, original) settings differ, those Auto gave it counting as
+/// the original, or its demosaic was changed.
+// NTMapp: from upstream #19269.
+fn has_done_edits(raw: &RawOpen, settings: Option<(&CameraRaw, &CameraRaw)>) -> bool {
+    settings.is_some_and(|(current, original)| current != raw.initial_auto.as_deref().unwrap_or(original)) || raw.demosaic != raw.developed_with
 }
