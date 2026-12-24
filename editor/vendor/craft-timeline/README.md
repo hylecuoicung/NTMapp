@@ -20,7 +20,9 @@ and for every craft-libs crate that uses it. The folder is excluded from the wor
 
 ## Patches
 
-None yet.
+- `src/ui/stack.rs`, from craft-libs #8300 (merged as `06a049c47a`): on a track header with two lines
+  the eye, sync lock, Mute and Solo buttons take their clicks. The area for the header's double click
+  covered them.
 
 ## When the folder can go
 
