@@ -514,8 +514,8 @@ fn execute(
     if let Some((from, to)) = previews {
         bytes += copy_dir(&from, &to).map_err(|e| format!("copying previews: {e}"))?;
     }
-    let stored = crate::doc_path::project_for_document(&proj, Some(project_path), |p| media.follow(p));
-    let data = filmcraft_format::encode(&stored, false);
+    let data = crate::doc_path::project_file(&proj, None, Some(project_path), filmcraft_format::MAX_PROJECT_BYTES, |p| media.follow(p))
+        .map_err(|e| format!("{project_path}: {e}"))?;
     filmcraft_format::atomic_write(Path::new(project_path), &data).map_err(|e| format!("{project_path}: {e}"))?;
     prog.done.fetch_add(1, Ordering::Relaxed);
     let warnings = behind.into_iter().map(|(why, n)| format!("{n} proxy file{} left behind: {why}", if n == 1 { "" } else { "s" })).chain(notes).collect();

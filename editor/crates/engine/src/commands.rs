@@ -5736,10 +5736,11 @@ fn write_project(s: &mut Session, path: &str, adopt: bool) -> Result<Value> {
     let view = s.project_view();
     // media paths are stored relative to the file when they can be (#3067): the session's project
     // keeps its own paths
-    let stored = crate::doc_path::project_for_document(&s.project, Some(path), |p| s.media.follow(p));
-    let bytes = filmcraft_format::encode_with_view(&stored, Some(&view), false);
+    let bytes = crate::doc_path::project_file(&s.project, Some(&view), Some(path), s.max_project_bytes, |p| s.media.follow(p));
     let mut backup = None;
-    let written = (|| -> Result<()> {
+    let written = (|| -> Result<usize> {
+        // NTMapp: before anything is written (#6780)
+        let bytes = bytes.map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
         if adopt && s.path.as_deref() == Some(path) && s.loaded_schema < filmcraft_format::SCHEMA_VERSION {
             let b = schema_backup_path(path, s.loaded_schema);
             if s.services.read_file(&b).is_err()
@@ -5749,17 +5750,21 @@ fn write_project(s: &mut Session, path: &str, adopt: bool) -> Result<Value> {
                 backup = Some(b);
             }
         }
-        s.services.write_file(path, &bytes).map_err(|e| EngineError::Other(format!("{path}: {e}")))
+        s.services.write_file(path, &bytes).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
+        Ok(bytes.len())
     })();
-    if let Err(e) = written {
-        // nothing was saved: the project keeps its name
-        if let Some((name, root)) = renamed_from {
-            let p = std::sync::Arc::make_mut(&mut s.project);
-            p.name = name;
-            p.root.name = root;
+    let bytes = match written {
+        Ok(bytes) => bytes,
+        Err(e) => {
+            // nothing was saved: the project keeps its name
+            if let Some((name, root)) = renamed_from {
+                let p = std::sync::Arc::make_mut(&mut s.project);
+                p.name = name;
+                p.root.name = root;
+            }
+            return Err(e);
         }
-        return Err(e);
-    }
+    };
     if adopt {
         s.path = Some(path.to_string());
         s.previews_follow_path();
@@ -5767,7 +5772,7 @@ fn write_project(s: &mut Session, path: &str, adopt: bool) -> Result<Value> {
         s.saved_revision = s.revision;
         s.loaded_schema = filmcraft_format::SCHEMA_VERSION;
     }
-    Ok(json!({"path": path, "bytes": bytes.len(), "ms": t0.elapsed().as_secs_f64() * 1000.0, "backup": backup}))
+    Ok(json!({"path": path, "bytes": bytes, "ms": t0.elapsed().as_secs_f64() * 1000.0, "backup": backup}))
 }
 
 /// The folder the file `path` is in, as [`Services::list_dir`](crate::Services::list_dir) takes it.
@@ -6032,7 +6037,8 @@ fn snapshot_dirty(s: &Session) -> Result<Option<String>> {
     // Media paths are stored for the auto-save folder the way the auto-save worker stores them, so the
     // snapshot opens with its media wherever the project file is (#3621).
     let dst = dir.join(filmcraft_format::autosave::auto_save_name(&name, now, offset));
-    let bytes = filmcraft_format::encode(&crate::doc_path::project_for_document(&s.project, dst.to_str(), |p| s.media.follow(p)), false);
+    let bytes = crate::doc_path::project_file(&s.project, None, dst.to_str(), s.max_project_bytes, |p| s.media.follow(p))
+        .map_err(|e| EngineError::Other(format!("could not snapshot the unsaved project before replacing it: {e}")))?;
     let max = usize::try_from(s.prefs.auto_save.max_versions).unwrap_or(usize::MAX).max(1);
     // The auto-save worker can write and rotate this folder while the snapshot is taken (`flush` is no write
     // barrier), and with a short version limit its rotation could remove the snapshot just written. So the

@@ -165,7 +165,7 @@ and record ID before publishing a new standard file. Both commands refuse occupi
 destinations and keep their inputs intact.
 
 Both supported folder layouts accept at most 100,000 bin and item records, a 16 MiB manifest,
-and 256 MiB of combined record data. A standard input or export must also fit FilmCraft's
+and 1 GiB of combined record data. A standard input or export must also fit FilmCraft's
 ordinary project size limit.
 
 ### Incremental saves

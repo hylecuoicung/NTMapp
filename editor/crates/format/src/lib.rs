@@ -64,9 +64,10 @@ pub use atomic::{atomic_write, atomic_write_new, atomic_write_no_follow};
 
 pub use craft_fcproj_format::{FORMAT_ID, FormatError, MIGRATIONS, Migration, OLDEST_SCHEMA, SCHEMA_VERSION, detect_version, migrate_with};
 
-/// Largest project file this build will read (256 MiB). Project JSON is read whole, so
+/// Largest project file this build will read (1 GiB). Project JSON is read whole, so
 /// larger files would commit several times their size in memory before validation.
-pub const MAX_PROJECT_BYTES: u64 = 256 << 20;
+/// NTMapp: upstream reads 256 MiB, which a project with some 300 LUTs in it is over (#6780).
+pub const MAX_PROJECT_BYTES: u64 = 1 << 30;
 
 /// A project read from disk.
 #[derive(Debug)]
@@ -109,6 +110,16 @@ pub fn encode(project: &Project, pretty: bool) -> Vec<u8> {
 /// than migrated when it cannot be read.
 pub fn encode_with_view(project: &Project, view: Option<&ProjectView>, pretty: bool) -> Vec<u8> {
     craft_fcproj_format::encode(project, view, generator(), pretty)
+}
+
+/// NTMapp: refuse to write a project file of `len` bytes when it is over `max`, the largest that can
+/// be opened again ([`MAX_PROJECT_BYTES`]; upstream issue #6780).
+pub fn check_size(len: usize, max: u64) -> Result<(), String> {
+    if len as u64 <= max {
+        return Ok(());
+    }
+    let mb = |bytes: u64| bytes as f64 / f64::from(1 << 20);
+    Err(format!("the project is too big to be opened again: its file would have {:.1} MB, and {:.1} MB is the most that can be read", mb(len as u64), mb(max)))
 }
 
 /// Read a project file (any supported schema).

@@ -743,11 +743,18 @@ pub struct AutosaveConfig {
     pub local_offset: fn(i64) -> i32,
     /// Quiet period after a change before the journal is written.
     pub journal_debounce: Duration,
+    /// NTMapp: the largest project file written, in bytes: the largest that can be opened again.
+    pub max_project_bytes: u64,
 }
 
 impl AutosaveConfig {
     pub fn new(data_dir: impl Into<PathBuf>) -> Self {
-        Self { data_dir: data_dir.into(), local_offset: |_| 0, journal_debounce: Duration::from_millis(1000) }
+        Self {
+            data_dir: data_dir.into(),
+            local_offset: |_| 0,
+            journal_debounce: Duration::from_millis(1000),
+            max_project_bytes: filmcraft_format::MAX_PROJECT_BYTES,
+        }
     }
 }
 
@@ -880,10 +887,12 @@ impl Persistence {
             session_dir: session_dir.clone(),
             local_offset: cfg.local_offset,
             debounce: cfg.journal_debounce,
+            max_project_bytes: cfg.max_project_bytes,
             prefs,
             events: etx,
             latest: None,
             journaled: 0,
+            too_big: 0,
             autosaved: 0,
             first_pending: None,
             last_change: Instant::now(),
@@ -1060,12 +1069,15 @@ struct Worker {
     session_dir: PathBuf,
     local_offset: fn(i64) -> i32,
     debounce: Duration,
+    max_project_bytes: u64,
     prefs: AutoSavePrefs,
     events: Sender<WorkerEvent>,
     /// Newest unsaved state (None = clean).
     latest: Option<Snapshot>,
     /// Revision currently in the journal (0 = none) / last auto-saved revision.
     journaled: u64,
+    /// NTMapp: the revision found too big for the journal (0 = none). It is not encoded again and again.
+    too_big: u64,
     autosaved: u64,
     first_pending: Option<Instant>,
     last_change: Instant,
@@ -1080,7 +1092,7 @@ impl Worker {
 
     fn journal_due(&self) -> Option<Instant> {
         let s = self.latest.as_ref()?;
-        if !self.prefs.recovery_journal || s.revision == self.journaled {
+        if !self.prefs.recovery_journal || s.revision == self.journaled || s.revision == self.too_big {
             return None;
         }
         let max = self.first_pending.unwrap_or(self.last_change) + Duration::from_secs(self.prefs.recovery_interval_seconds as u64);
@@ -1164,8 +1176,17 @@ impl Worker {
         let t0 = Instant::now();
         // Recovery installs the snapshot with `meta.project_path` as its document: stored paths
         // are relative to the project's own file (#3067).
-        let stored = crate::doc_path::project_for_document(&s.project, s.path.as_deref(), |p| s.media.follow(p));
-        let bytes = filmcraft_format::encode(&stored, false);
+        let bytes = match crate::doc_path::project_file(&s.project, None, s.path.as_deref(), self.max_project_bytes, |p| s.media.follow(p)) {
+            Ok(bytes) => bytes,
+            Err(e) => {
+                // the journal keeps the last state that can be opened (#6780)
+                self.too_big = s.revision;
+                self.first_pending = None;
+                let message = format!("recovery journal: {e}");
+                self.error(message.clone());
+                return Err(message);
+            }
+        };
         let serialize_ms = t0.elapsed().as_secs_f64() * 1000.0;
         let t1 = Instant::now();
         let unix = unix_now();
@@ -1225,21 +1246,23 @@ impl Worker {
         // Stored paths are relative to the file holding them: the timestamped copy in the
         // auto-save directory, and the project file when Auto Save also saves the project (#3067).
         let dst = dir.join(names::auto_save_name(&name, unix, (self.local_offset)(unix)));
-        let stored = crate::doc_path::project_for_document(&s.project, dst.to_str(), |p| s.media.follow(p));
-        let bytes = filmcraft_format::encode(&stored, false);
+        let bytes = crate::doc_path::project_file(&s.project, None, dst.to_str(), self.max_project_bytes, |p| s.media.follow(p));
         let serialize_ms = t0.elapsed().as_secs_f64() * 1000.0;
         let t1 = Instant::now();
-        let r = names::write_auto_save(&dir, &name, unix, (self.local_offset)(unix), &bytes, self.prefs.max_versions as usize);
+        let r = bytes.and_then(|bytes| {
+            let path = names::write_auto_save(&dir, &name, unix, (self.local_offset)(unix), &bytes, self.prefs.max_versions as usize);
+            path.map(|path| (path, bytes.len())).map_err(|e| e.to_string())
+        });
         let write_ms = t1.elapsed().as_secs_f64() * 1000.0;
         match r {
-            Ok(path) => {
+            Ok((path, bytes)) => {
                 self.autosaved = s.revision;
-                let _ = self.events.send(WorkerEvent::AutoSaved { path: path.clone(), revision: s.revision, unix, serialize_ms, write_ms, bytes: bytes.len() });
+                let _ = self.events.send(WorkerEvent::AutoSaved { path: path.clone(), revision: s.revision, unix, serialize_ms, write_ms, bytes });
                 if self.prefs.save_current_project
                     && let Some(p) = &s.path
                 {
-                    let stored = crate::doc_path::project_for_document(&s.project, Some(p.as_str()), |x| s.media.follow(x));
-                    match filmcraft_format::atomic_write(Path::new(p), &filmcraft_format::encode(&stored, false)) {
+                    let bytes = crate::doc_path::project_file(&s.project, None, Some(p.as_str()), self.max_project_bytes, |x| s.media.follow(x));
+                    match bytes.and_then(|bytes| filmcraft_format::atomic_write(Path::new(p), &bytes).map_err(|e| e.to_string())) {
                         Ok(()) => {
                             let _ = self.events.send(WorkerEvent::SavedProject { path: p.clone(), revision: s.revision });
                         }

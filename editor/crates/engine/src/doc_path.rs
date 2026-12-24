@@ -21,7 +21,7 @@ use std::path::{Component, Path, PathBuf};
 
 use std::collections::BTreeMap;
 
-use filmcraft_project::{MediaRef, Project, SavedMediaPaths};
+use filmcraft_project::{MediaRef, Project, ProjectView, SavedMediaPaths};
 
 pub use craft_docpath::Refused;
 
@@ -160,6 +160,25 @@ pub(crate) fn project_for_document<'p>(
     }
     out.saved_media_paths = saved;
     std::borrow::Cow::Owned(out)
+}
+
+/// NTMapp: the bytes of the project file with `p` for `document` ([`project_for_document`]) and, for the
+/// project's own file, what is open in it (`view`). An error when they are more than `max`: such a file
+/// cannot be opened again, so it must not take the place of one that can (upstream issue #6780).
+pub(crate) fn project_file(
+    p: &Project,
+    view: Option<&ProjectView>,
+    document: Option<&str>,
+    max: u64,
+    follow: impl Fn(&str) -> Result<String, NotFollowed>,
+) -> Result<Vec<u8>, String> {
+    let bytes = filmcraft_format::encode_with_view(&project_for_document(p, document, follow), view, false);
+    filmcraft_format::check_size(bytes.len(), max).map_err(|e| {
+        // the one thing known to make a project this big
+        let luts: usize = p.luts.iter().map(|lut| lut.text.len()).sum();
+        if luts > bytes.len() / 2 { format!("{e}; most of it is LUTs imported into the project") } else { e }
+    })?;
+    Ok(bytes)
 }
 
 /// Give each stored `File` path of `p` its file, resolved against `document` ([`resolve`]): a

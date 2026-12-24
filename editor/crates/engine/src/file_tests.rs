@@ -46,6 +46,43 @@ fn saved_file_is_versioned_and_save_copy_keeps_state() {
     let _ = std::fs::remove_dir_all(&d);
 }
 
+/// NTMapp: a project that has grown too big to be opened again is not written (#6780): the file that
+/// can be opened stays as it was, no other one is made and the project counts as unsaved.
+#[test]
+fn a_project_too_big_to_be_opened_again_is_not_saved() {
+    let d = temp_dir("too-big");
+    let file = |name: &str| d.join(name).to_string_lossy().to_string();
+    let mut s = demo();
+    s.execute("file.saveAs", json!({"path": file("cut.fcproj")})).unwrap();
+    let earlier = std::fs::read(file("cut.fcproj")).unwrap();
+    // one of the greatest size is written
+    s.max_project_bytes = earlier.len() as u64;
+    s.execute("file.save", json!({})).unwrap();
+    let lut = filmcraft_color::Lut::from_cube(filmcraft_color::Lut3d::from_fn(2, |c| c)).to_cube();
+    std::fs::write(file("look.cube"), format!("# {}\n{lut}", "x".repeat(2 * earlier.len()))).unwrap();
+    s.execute("lut.import", json!({"path": file("look.cube")})).unwrap();
+    let items: Vec<u64> = s.project.items.keys().map(|id| id.0).collect();
+    for (command, params) in [
+        ("file.save", json!({})),
+        ("file.saveAs", json!({"path": file("new.fcproj")})),
+        ("file.saveCopy", json!({"path": file("copy.fcproj")})),
+        ("file.saveAsTemplate", json!({"path": file("template.fcproj")})),
+        ("file.exportSelectionProject", json!({"path": file("part.fcproj"), "items": items})),
+        // the unsaved changes cannot be kept in an auto-save version either
+        ("file.newProject", json!({"name": "Next"})),
+    ] {
+        let e = s.execute(command, params).unwrap_err().to_string();
+        assert!(e.contains("too big to be opened again") && e.contains("LUT"), "{command}: {e}");
+    }
+    assert!(s.is_dirty());
+    assert_eq!((s.path.as_deref(), s.project.name.as_str()), (Some(file("cut.fcproj").as_str()), "cut"));
+    let mut left: Vec<_> = std::fs::read_dir(&d).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+    left.sort();
+    assert_eq!(left, ["cut.fcproj", "look.cube"]);
+    assert!(std::fs::read(file("cut.fcproj")).unwrap() == earlier);
+    let _ = std::fs::remove_dir_all(&d);
+}
+
 #[test]
 fn legacy_project_opens_and_first_save_keeps_a_backup() {
     let d = temp_dir("legacy");
