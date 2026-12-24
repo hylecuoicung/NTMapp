@@ -163,9 +163,40 @@ pub fn target_dir() -> Result<PathBuf, String> {
 fn cmd_egui_fork() -> Result<(), String> {
     let path = root().join("Cargo.lock");
     let lock = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-    craft::egui_fork::check_lockfile(&lock)?;
+    // NTMapp: epaint and winit are patched copies of the forks' crates, which the framework's check does not know.
+    craft::egui_fork::check_lockfile(&with_copies_from_forks(lock)?)?;
     println!("OK: every egui package comes from {} at {}.", craft::egui_fork::GIT, craft::egui_fork::REV);
     Ok(())
+}
+
+/// NTMapp: `lock` with the forks as the source of the crates the build takes from the patched copies in `../vendor`.
+/// A copy counts as the fork's crate only while its README.md names the revision the craft framework is built with.
+#[cfg(feature = "framework-checks")]
+fn with_copies_from_forks(mut lock: String) -> Result<String, String> {
+    use craft::egui_fork::{GIT, REV, WINIT_GIT, WINIT_REV};
+    for (name, git, rev) in [("epaint", GIT, REV), ("winit", WINIT_GIT, WINIT_REV)] {
+        let readme = root().join("../vendor").join(name).join("README.md");
+        let text = std::fs::read_to_string(&readme).map_err(|e| format!("{}: {e}", readme.display()))?;
+        if !text.contains(rev) {
+            return Err(format!("{}: the copy is not of {rev}, which the craft framework is built with", readme.display()));
+        }
+        lock = path_package_from(&lock, name, &format!("git+{git}?rev={rev}#{rev}"));
+    }
+    Ok(lock)
+}
+
+/// `lock` with `source` for the package `name`, if it has none, as a package from a folder has.
+#[cfg(feature = "framework-checks")]
+fn path_package_from(lock: &str, name: &str, source: &str) -> String {
+    let start = format!("[[package]]\nname = \"{name}\"\nversion = ");
+    let mut entries = lock.replace("\r\n", "\n").split("\n\n").map(str::to_owned).collect::<Vec<_>>();
+    for entry in &mut entries {
+        if entry.starts_with(&start) && !entry.contains("\nsource = ") {
+            let version_end = entry[start.len()..].find('\n').map_or(entry.len(), |end| start.len() + end);
+            entry.insert_str(version_end, &format!("\nsource = \"{source}\""));
+        }
+    }
+    entries.join("\n\n")
 }
 
 #[cfg(feature = "framework-checks")]
@@ -869,6 +900,32 @@ fn cmd_ci(steps: &[(&'static str, StepFn)], options: &CiOptions) -> Result<(), S
     }
     println!("\nCI summary: all {} steps passed ({})", done.len(), done.join(", "));
     Ok(())
+}
+
+#[cfg(all(test, feature = "framework-checks"))]
+mod egui_fork_tests {
+    use super::{cmd_egui_fork, path_package_from};
+
+    /// NTMapp: `cargo xtask egui-fork` accepts the copies in `../vendor` as they are.
+    #[test]
+    fn the_lockfile_passes_with_the_copies() {
+        cmd_egui_fork().unwrap();
+    }
+
+    /// NTMapp: a copy in `vendor/` has no source in the lockfile and gets the fork's; a crate from elsewhere keeps its own.
+    #[test]
+    fn only_a_package_from_a_folder_gets_the_forks_source() {
+        let copy = "version = 4\n\n[[package]]\nname = \"winit\"\nversion = \"0.30.13\"\ndependencies = [\n \"ahash\",\n]\n\n[[package]]\nname = \"winit-x\"\nversion = \"1.0.0\"\n";
+        let named = path_package_from(copy, "winit", "git+fork");
+        assert!(named.contains("name = \"winit\"\nversion = \"0.30.13\"\nsource = \"git+fork\"\ndependencies"), "{named}");
+        assert_eq!(named.matches("source").count(), 1, "{named}");
+        let registry = "[[package]]\nname = \"winit\"\nversion = \"0.30.13\"\nsource = \"registry+x\"\n";
+        assert_eq!(path_package_from(registry, "winit", "git+fork"), registry);
+        assert_eq!(
+            path_package_from("[[package]]\r\nname = \"winit\"\r\nversion = \"1\"", "winit", "s"),
+            "[[package]]\nname = \"winit\"\nversion = \"1\"\nsource = \"s\""
+        );
+    }
 }
 
 #[cfg(test)]
