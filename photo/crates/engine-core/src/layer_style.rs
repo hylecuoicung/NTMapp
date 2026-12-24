@@ -1067,6 +1067,16 @@ const MAX_EFFECTS: usize = 256;
 /// The most strokes `add` puts on one layer: the Layer Style dialog's limit (#15140).
 pub(crate) const MAX_STROKES: usize = 10;
 
+// NTMapp: from upstream #25941.
+/// A user style edit supersedes preserved Photoshop style payloads. Keep unrelated layer blocks.
+fn discard_preserved_style_blocks(layer: &mut photocraft_doc::Layer) {
+    let is_group = layer.is_group();
+    if !is_group {
+        layer.effects.psd_raw = None;
+    }
+    layer.psd_blocks.retain(|(key, _)| key != b"lrFX" && (is_group || key != b"lmfx"));
+}
+
 /// Applies blending options, effects, and shared light changes in one history step.
 /// Each entry builds an effect from `params`, or edits the snapshot it carried
 /// (`fx`: the effect JSON as the dialog loaded it, kept verbatim for everything the
@@ -1172,7 +1182,11 @@ fn replace_effects(s: &mut Session, p: &Value) -> Result<Value> {
         // The list's master switch (`layer.setEffectsVisible`, the Layers panel's "Effects" eye)
         // survives the edit: the dialog models per-effect state, not the switch (#3648). A layer
         // with no effects yet still has the default `enabled: true`, so its style shows.
-        l.effects.items = list.into_iter().map(|e| e.in_mode(mode)).collect();
+        let items: Vec<Effect> = list.into_iter().map(|e| e.in_mode(mode)).collect();
+        if !l.is_group() && !l.effects.items.is_empty() && items.is_empty() {
+            discard_preserved_style_blocks(l);
+        }
+        l.effects.items = items;
         Ok(())
     })?;
     Ok(json!({ "layer": id.0, "effects": count }))
@@ -1362,11 +1376,16 @@ pub fn specs() -> Vec<CommandSpec> {
                 if let Some(effect) = p.get("effect").filter(|v| !v.is_null()) {
                     return delete_effect(s, p, effect);
                 }
-                let ids = crate::extra_cmds::style_targets(s, p, |l| !l.effects.items.is_empty())?;
+                let ids = crate::extra_cmds::style_targets(s, p, |l| {
+                    !l.effects.items.is_empty()
+                        || (!l.is_group() && (l.effects.psd_raw.is_some() || l.psd_blocks.iter().any(|(key, _)| matches!(key, b"lrFX" | b"lmfx"))))
+                })?;
                 s.edit("Clear Layer Style", |doc, _| {
                     for id in ids {
                         let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
                         l.effects = photocraft_doc::Effects { enabled: true, ..Default::default() };
+                        // A legacy block kept beside the modern style would bring a cleared bevel back on export.
+                        discard_preserved_style_blocks(l);
                     }
                     Ok(())
                 })?;
@@ -1395,6 +1414,12 @@ fn delete_effect(s: &mut Session, p: &Value, effect: &Value) -> Result<Value> {
         let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
         if index < l.effects.items.len() {
             l.effects.items.remove(index);
+            if l.effects.items.is_empty() {
+                discard_preserved_style_blocks(l);
+            } else {
+                // This legacy block still describes the style before the deletion.
+                l.psd_blocks.retain(|(key, _)| key != b"lrFX");
+            }
         }
         Ok(())
     })?;
