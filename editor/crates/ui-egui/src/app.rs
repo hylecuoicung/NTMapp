@@ -4,6 +4,7 @@ use super::audio::{AUDIO_RETRY_S, AUDIO_STALL_S};
 use super::gpu::{gpu_compositor_unsupported, plan_side};
 use super::*;
 
+mod clicked_keys;
 pub(crate) mod control;
 mod files;
 mod frame;
@@ -12,7 +13,6 @@ mod input;
 mod keys;
 mod playback;
 mod prefs;
-mod space_key;
 mod textures;
 mod window;
 
@@ -442,8 +442,8 @@ impl FilmcraftApp {
         self.theme.sync();
         appearance::save_accepted(self);
         self.drain_control(ctx);
-        // NTMapp: before the fired commands run, so a clicked control's Space runs with them.
-        self.space_plays(ctx);
+        // NTMapp: before the fired commands run, so the keys a clicked control gives up run with them.
+        self.clicked_keys(ctx);
         self.handle_shortcuts(ctx);
         self.logic_background(ctx, now);
         self.logic_session_events();

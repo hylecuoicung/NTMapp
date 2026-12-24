@@ -587,9 +587,10 @@ impl FilmPanels<'_> {
 
 impl DockPanels<PanelKind> for FilmPanels<'_> {
     fn body(&mut self, panel: &PanelKind, ui: &mut egui::Ui, _cx: &mut BodyCx<'_>) {
-        // NTMapp: a floating window's own Space; the main window's logic pass sees to the docked panels.
+        // NTMapp: the keys clicked controls give up in a floating window; the main window's logic pass sees to the
+        // docked panels.
         if ui.ctx().viewport_id() != egui::ViewportId::ROOT {
-            self.app.space_plays(ui.ctx());
+            self.app.clicked_keys(ui.ctx());
         }
         crate::framework::app_style(ui);
         let rect = ui.max_rect();

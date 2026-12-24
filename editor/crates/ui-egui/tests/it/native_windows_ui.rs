@@ -578,9 +578,10 @@ fn floating_timeline_keys_run_their_commands_once() {
     assert_eq!(d.app().session.state.snapping, snap, "S is not a shortcut while a text field has the keys");
 }
 
-/// NTMapp: a click on a clip in a floating Timeline leaves Space with the transport, as it does in the main window.
+/// NTMapp: a click on a clip in a floating Timeline leaves Space and the arrows with the transport, as it does in the
+/// main window.
 #[test]
-fn space_plays_after_a_click_on_a_clip_in_a_floating_timeline() {
+fn space_and_arrows_work_after_a_click_on_a_clip_in_a_floating_timeline() {
     let mut d = Driver::new(5);
     open_demo_sequence(&mut d);
     d.float("Timeline", [900.0, 120.0, 680.0, 420.0]);
@@ -588,7 +589,9 @@ fn space_plays_after_a_click_on_a_clip_in_a_floating_timeline() {
     let at = rect(&d.element(&format!("timeline.clip.{}", clip.0))).center();
     click_in(&mut d, true, at);
     assert_eq!(d.app().session.state.selection, vec![clip], "premise: the click is on the clip");
-    assert_key(&mut d, true, egui::Key::Space, false);
+    for key in [egui::Key::Space, egui::Key::ArrowLeft, egui::Key::ArrowRight] {
+        assert_key(&mut d, true, key, false);
+    }
 }
 
 /// `ui.screenshot {panel}` of a panel floated into its own OS window finds the panel there, as `ui.elements` does,
