@@ -107,6 +107,13 @@ struct Shared {
     batch_decision: Condvar,
     batch_preview: Mutex<Option<BatchPreview>>,
     batch_preview_generation: std::sync::atomic::AtomicU64,
+    /// Tests: [`JobCtx::cancelled`] calls so far, and the call that cancels the job (0: none);
+    /// see [`JobCtx::cancel_at_check`].
+    // NTMapp: from upstream, for the tests of #27875.
+    #[cfg(test)]
+    checks: std::sync::atomic::AtomicUsize,
+    #[cfg(test)]
+    trip_at: std::sync::atomic::AtomicUsize,
     /// The work checks its pixels per item ([`JobCtx::checks_items`]): a failure fails that item, not the job.
     item_checks: std::sync::atomic::AtomicBool,
 }
@@ -176,7 +183,27 @@ impl JobCtx {
 
     /// Has the job been cancelled? Long loops check this and stop early.
     pub fn cancelled(&self) -> bool {
+        #[cfg(test)]
+        self.count_check();
         self.shared.state.load(Ordering::Acquire) & CANCEL_REQUESTED != 0
+    }
+
+    /// Tests: cancel the job at its `n`th cancellation check from now on (counting every
+    /// [`JobCtx::cancelled`] call, from any thread), as a Cancel arriving mid-work would.
+    #[cfg(test)]
+    pub(crate) fn cancel_at_check(&self, n: usize) {
+        let done = self.shared.checks.load(Ordering::SeqCst);
+        self.shared.trip_at.store(done + n.max(1), Ordering::SeqCst);
+    }
+
+    #[cfg(test)]
+    fn count_check(&self) {
+        let n = self.shared.checks.fetch_add(1, Ordering::SeqCst) + 1;
+        let at = self.shared.trip_at.load(Ordering::SeqCst);
+        if at != 0 && n >= at {
+            // As `try_cancel`, without waking a Batch (tests that trip a cancel run no Batch).
+            let _ = self.shared.state.try_update(Ordering::AcqRel, Ordering::Acquire, |state| (state & COMMITTED == 0).then_some(state | CANCEL_REQUESTED));
+        }
     }
 
     /// Ask the job to stop (idempotent). Does nothing once it has [committed](Self::commit).
@@ -761,6 +788,30 @@ pub fn run<T: Send + 'static>(
 ) -> Result<Value> {
     // The job reads the active document it captured; only that document's pixels gate it.
     let source = s.active().map(|d| d.doc.clone());
+    run_reading(s, source, label, lock_document, work, apply)
+}
+
+/// [`run`] for work that reads no open document (files that become a new one): it doesn't lock the
+/// active document, and goes ahead when that document's pixels can't be read.
+// NTMapp: this function and the split of `run` are from upstream #27875.
+pub(crate) fn run_without_document<T: Send + 'static>(
+    s: &mut Session,
+    label: &str,
+    work: impl FnOnce(&JobCtx) -> Result<T> + Send + 'static,
+    apply: impl FnOnce(&mut Session, T) -> Result<Value> + Send + 'static,
+) -> Result<Value> {
+    run_reading(s, None, label, false, work, apply)
+}
+
+/// [`run`] with the document whose pixels `work` reads, if any, as `source`.
+fn run_reading<T: Send + 'static>(
+    s: &mut Session,
+    source: Option<Arc<Document>>,
+    label: &str,
+    lock_document: bool,
+    work: impl FnOnce(&JobCtx) -> Result<T> + Send + 'static,
+    apply: impl FnOnce(&mut Session, T) -> Result<Value> + Send + 'static,
+) -> Result<Value> {
     let work = move |ctx: &JobCtx| -> Result<T> {
         photocraft_compose::discard_unreadable_pixel_caches();
         let health = || source.as_deref().map_or(Ok(()), photocraft_doc::Document::scratch_health).map_err(EngineError::Other);
@@ -856,12 +907,7 @@ fn new_job<T: Send + 'static>(
     if s.jobs.pending.is_some() {
         return Err(EngineError::Other(format!("`{label}` started a second background job in one command")));
     }
-    #[cfg(not(target_arch = "wasm32"))]
-    s.reap_draining_jobs();
-    let admitted = s.jobs.running.len();
-    #[cfg(not(target_arch = "wasm32"))]
-    let admitted = admitted.saturating_add(s.jobs.draining.len());
-    if admitted >= MAX_BACKGROUND_JOBS {
+    if !s.job_slot_free() {
         return Err(EngineError::Other(format!(
             "too many background jobs ({MAX_BACKGROUND_JOBS}); wait for a running or cancelling job to finish before starting another"
         )));
@@ -1678,6 +1724,18 @@ impl Session {
     /// Is any job running? (Cheap: the UI asks every frame.)
     pub fn has_jobs(&self) -> bool {
         !self.jobs.running.is_empty()
+    }
+
+    /// Would another background job start now? At most `MAX_BACKGROUND_JOBS` run at a time, cancelled ones whose
+    /// worker has not returned included. (Cheap: the UI asks every frame while files wait to open.)
+    // NTMapp: moved out of `new_job` for the files waiting to open (upstream #23920).
+    pub fn job_slot_free(&mut self) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        self.reap_draining_jobs();
+        let admitted = self.jobs.running.len();
+        #[cfg(not(target_arch = "wasm32"))]
+        let admitted = admitted.saturating_add(self.jobs.draining.len());
+        admitted < MAX_BACKGROUND_JOBS
     }
 
     /// Running job `id`.

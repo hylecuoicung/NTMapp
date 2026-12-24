@@ -47,8 +47,8 @@ pub(crate) fn import_with_options(name: &str, bytes: &[u8], opts: &photocraft_io
     import_result_with(name, bytes, opts).map(|r| r.document)
 }
 
-/// [`import`] for a file that becomes a document of its own (Revert, Load Files into Stack;
-/// Batch's scratch sessions use [`import_at_raw_ppi`]): a developed raw gets Preferences › Raw
+/// [`import`] for a file that becomes a document of its own (Revert; Load Files into Stack's job
+/// and Batch's scratch sessions use [`import_at_raw_ppi`]): a developed raw gets Preferences › Raw
 /// Defaults › Resolution, as it does through File › Open.
 pub(crate) fn import_opened(s: &Session, name: &str, bytes: &[u8]) -> Result<Document> {
     import_at_raw_ppi(f64::from(s.prefs().raw_defaults.resolution), name, bytes)

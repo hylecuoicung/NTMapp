@@ -1682,7 +1682,7 @@ fn a_picked_path_that_is_not_valid_unicode_is_an_error() {
 /// A format the importer reads but no filter lists is invisible in File › Open.
 #[test]
 fn every_open_format_has_its_own_filter() {
-    let types = open_filters(PickRequest::open("document"), &[]).filters;
+    let types = filters::open_filters_on(PickRequest::open("document"), &[], false).filters;
     assert_eq!(types[0], FileFilter::new("All Formats", filters::OPEN_EXTS), "All Formats comes first");
     let mut named: Vec<&str> = filters::OPEN_FILTERS.iter().flat_map(|(_, exts)| exts.iter().copied()).collect();
     let total = named.len();
@@ -1698,6 +1698,39 @@ fn every_open_format_has_its_own_filter() {
     }
     // A command's own list replaces them all.
     assert_eq!(open_filters(PickRequest::open("file"), &["cube"]).filters, [FileFilter::new("Supported Files", &["cube"])]);
+}
+
+/// File › Open's All Formats offers every extension of each format `photocraft-codecs` reads in
+/// this build, every camera raw extension the raw reader recognizes except `.srf`, which the
+/// reader does not decode, and every preset file extension File › Open imports except `.psp`,
+/// which File › Open reads only when the file is a keyboard shortcut set (Photoshop's
+/// `Keyboard Shortcuts.psp`).
+// NTMapp: from upstream #9123.
+#[test]
+fn all_formats_lists_every_readable_codec_raw_and_preset_extension() {
+    let readable = photocraft_codecs::Format::ALL.into_iter().filter(|f| f.caps().read).flat_map(|f| f.extensions().iter().copied());
+    let raws = photocraft_io::raw::EXTENSIONS.iter().copied().filter(|ext| *ext != "srf");
+    let presets = crate::preset_files_ui::PRESET_EXTS.iter().copied().filter(|ext| *ext != "psp");
+    for ext in readable.chain(raws).chain(presets) {
+        assert!(filters::OPEN_EXTS.contains(&ext), ".{ext} is missing from File › Open's All Formats");
+    }
+    let listed = filters::OPEN_EXTS.iter().chain(filters::OPEN_FILTERS.iter().flat_map(|(_, exts)| exts.iter())).any(|ext| *ext == "srf");
+    assert!(!listed, "File › Open lists .srf, which the raw reader does not decode");
+}
+
+/// Windows writes a type's patterns into the type box, where All Formats' whole list hung the dialog at a click
+/// (#5126): there it is every file, as short as any one format, and the named types stay as they are.
+// NTMapp: ours, for upstream #5444.
+#[test]
+fn all_formats_is_as_short_as_a_single_format_on_windows() {
+    let types = |windows| filters::open_filters_on(PickRequest::open("document"), &[], windows).filters;
+    let (on_windows, elsewhere) = (types(true), types(false));
+    let patterns = |filter: &FileFilter| filter.extensions.iter().map(|ext| ext.len() + "*.;".len()).sum::<usize>();
+    let longest = on_windows[1..].iter().map(patterns).max().expect("the named types");
+    assert_eq!(on_windows[0].name, elsewhere[0].name);
+    assert!(patterns(&on_windows[0]) <= longest, "{:?}", on_windows[0]);
+    assert!(on_windows[0].extensions.iter().any(|ext| ext == "*"), "it shows every file: {:?}", on_windows[0]);
+    assert_eq!(on_windows[1..], elsewhere[1..]);
 }
 
 /// The save types of a Save dialog suggesting `suggested`: (name, extensions).
@@ -1805,5 +1838,6 @@ fn psb_is_its_own_open_type_after_the_layered_format() {
     assert_eq!(names[1..4], ["Photoshop", "Large Document Format", "PhotoCraft"]);
     assert_eq!(types[2], FileFilter::new("Large Document Format", &["psb"]));
     assert!(!types[1].extensions.iter().any(|e| e == "psb"), "{:?}", types[1]);
-    assert!(types[0].extensions.iter().any(|e| e == "psb"), "All Formats lost .psb");
+    // NTMapp: every file on Windows (#5126).
+    assert!(types[0].extensions.iter().any(|e| e == "psb" || e == "*"), "All Formats lost .psb");
 }
