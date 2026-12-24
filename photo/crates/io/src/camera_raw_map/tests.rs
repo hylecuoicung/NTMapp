@@ -421,6 +421,16 @@ fn unsupported_or_malformed_exports_report_errors() {
     assert!(export_item(&json!({TEMPLATE_KEY: to_hex(&wrong.to_bytes())})).is_err());
 }
 
+/// NTMapp: the command notes the transfer curve of a ProPhoto or Adobe RGB document beside the
+/// settings. Nothing develops with it, so the filter is written as it is without the note.
+#[test]
+fn the_documents_transfer_curve_does_not_leave_the_filter_out() {
+    let filter = |params| SmartFilter { command: COMMAND.into(), params, blend: BlendMode::Normal, opacity: 1.0, visible: true };
+    let written = item_for_filter(&filter(json!({"shadows": 40, "encodingGamma": 1.8})));
+    assert!(written.is_ok(), "{written:?}");
+    assert_eq!(written, item_for_filter(&filter(json!({"shadows": 40}))));
+}
+
 /// Local adjustments have no verified PSD mapping: a filter that carries active masks must be
 /// refused (so the export warns and leaves it out) instead of being written as if the masks were
 /// default settings. Neutral masks and an empty list are the defaults.

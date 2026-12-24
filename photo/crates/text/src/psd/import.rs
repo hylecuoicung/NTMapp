@@ -207,11 +207,54 @@ pub fn apply_txt2_frame(layer: &mut TextLayer, tysh: &[u8], txt2: &E) {
     if inside(origin) || !inside(to_text.apply(origin)) {
         return;
     }
-    {
-        // From the file's own transform: the frame's anchor is exact, so it replaces the
-        // ink-box estimate `legacy_point_origin` made for such point text (#1469), which put
-        // the baseline at the ink's top and the anchor at the ink's left whatever the alignment.
-        layer.transform = t.transform.mul(&to_text);
+    // From the file's own transform: the frame's anchor is exact, so it replaces the
+    // ink-box estimate `legacy_point_origin` made for such point text (#1469), which put
+    // the baseline at the ink's top and the anchor at the ink's left whatever the alignment.
+    let (to_text, shape) = unscaled_frame(&layer.shape, &to_text, matrix.determinant().abs().sqrt()).unwrap_or((to_text, None));
+    layer.transform = t.transform.mul(&to_text);
+    if let Some(shape) = shape {
+        layer.shape = shape;
+    }
+}
+
+// NTMapp: from upstream #24345.
+/// `to_text` (a `Txt2` frame's placement in the `TySh` text space) without its uniform scale
+/// `scale`, and for box text the box that keeps the extent the scaled frame gave it. The frame's
+/// scale places the frame; it is no scale of the type (#1431, #8314): the reference application
+/// shows and draws the size EngineData holds. Folded into the layer transform, the scale showed
+/// the type 3% small in a frame scaled 0.97, and drew it larger in a frame scaled up, as soon as
+/// an edit redrew it.
+/// The frame's origin still lands where the whole matrix puts it. `None` when there is no scale
+/// to take out (or the shape is not point or box text, which keep the whole matrix).
+fn unscaled_frame(shape: &TextShape, to_text: &Affine, scale: f64) -> Option<(Affine, Option<TextShape>)> {
+    if !scale.is_finite() || scale <= 1e-9 || (scale - 1.0).abs() <= 1e-9 {
+        return None;
+    }
+    let [a, b, c, d, e, f] = to_text.m;
+    // Only a uniform scale (both axes of the linear part as long as `scale`, so no stretch and
+    // no skew) is the frame's placement; any other matrix keeps the whole of it.
+    let uniform = |len: f64| (len - scale).abs() <= 1e-6 * scale;
+    if !uniform(a.hypot(b)) || !uniform(c.hypot(d)) {
+        return None;
+    }
+    let (a, b, c, d) = (a / scale, b / scale, c / scale, d / scale);
+    match *shape {
+        // Point text: the anchor is the layer origin; it stays at the frame's anchor.
+        TextShape::Point => {
+            let o = to_text.apply(Point::new(0.0, 0.0));
+            let m = [a, b, c, d, o.x, o.y];
+            m.iter().all(|v| v.is_finite()).then_some((Affine { m }, None))
+        }
+        // Box text: `BoxBounds` are in the frame's space; scaled into the unscaled frame they keep
+        // the box's text-space corner and size.
+        TextShape::Box { x, y, width, height } => {
+            let s = |v: f32| (f64::from(v) * scale) as f32;
+            let (x, y, width, height) = (s(x), s(y), s(width), s(height));
+            let m = [a, b, c, d, e, f];
+            (m.iter().all(|v| v.is_finite()) && [x, y, width, height].iter().all(|v| v.is_finite()))
+                .then_some((Affine { m }, Some(TextShape::Box { x, y, width, height })))
+        }
+        TextShape::Area { .. } | TextShape::Path { .. } => None,
     }
 }
 
@@ -376,6 +419,13 @@ fn legacy_point_origin(t: &TySh) -> Option<[f64; 2]> {
     // are the signature of this old writer. Requiring that the bounding-box origin is closer to
     // the document prevents applying the correction again after export/import.
     if !(bounds[0].abs().max(bounds[1].abs()) > 1024.0 && origin_distance > 4096.0 && shifted_distance < origin_distance) {
+        return None;
+    }
+    // NTMapp: from upstream #13394.
+    // The writer also stores a tight ink box in `boundingBox`, which differs from the layout box
+    // in `bounds`. Identical boxes mean there is no ink box to realign to, so the transform is
+    // already correct, just large (a big canvas and font) (#11615).
+    if descriptor_rect(&t.text, "bounds").is_some_and(|layout_box| layout_box.iter().zip(bounds).all(|(l, b)| (l - b).abs() < 0.01)) {
         return None;
     }
 

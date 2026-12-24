@@ -36,10 +36,11 @@ and other modes are refused with a message to convert first; Grayscale saves as 
 An OpenRaster file is the document's own file only while it holds everything in it (#3806).
 `photocraft_io::ora_losses` lists what a save would leave out, from the same checks the writer
 warns with, without encoding anything. When that list isn't empty, File › Save doesn't overwrite
-the `.ora`: Save As opens on a PSD of the same name, with a notice listing what OpenRaster would
-drop. A save to an `.ora` path then writes a copy, as Photoshop does for formats that can't keep
-everything: the document keeps its file and its unsaved changes. Automation follows the same rule
-(`doc.save` and `app.save` without a path refuse, saying why).
+the `.ora`: Save As opens on a PSD of the same name (a `.pcraft` when a PSD would drop something
+too), with a notice listing what OpenRaster would drop. A save to an `.ora` path then writes a
+copy, as Photoshop does for formats that can't keep everything: the document keeps its file and its
+unsaved changes. Automation follows the same rule (`doc.save` and `app.save` without a path refuse,
+saying why).
 
 OpenRaster elements other than `stack` and `layer` (MyPaint's text, for example), missing
 layer images and unknown composite operations open with a warning instead of failing the file.

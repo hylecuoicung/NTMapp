@@ -32,6 +32,8 @@ photocraft-cli run portrait.jpg --cmd filter.smoothSkin --params '{"amount":70,"
   layer (or the selection) is smoothed.
 - It does not remove a sharp spot (a mole, a pimple with a hard edge): that is an edge, and edges
   are kept. Use the healing tools for those.
+- As a smart filter it does not fit in a PSD, which has no such filter. File › Save then offers a
+  `.pcraft` file instead of writing over the document's PSD.
 
 ## How it works
 

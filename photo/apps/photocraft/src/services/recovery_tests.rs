@@ -38,6 +38,10 @@ fn recovery_discovers_metadata_before_decoding_and_keeps_a_failed_snapshot() {
     assert_eq!(std::fs::read(&tile).unwrap(), b"corrupt compressed tile");
     assert_eq!(std::fs::read(&sidecar).unwrap(), metadata);
     assert_eq!(list_recovery(&dir), vec![entry], "a failed recovery must leave the snapshot available");
+
+    // NTMapp: until the user discards it; then the next launch no longer finds it (#22358).
+    services.discard_recovery_entry.as_mut().unwrap()(&pending.key).unwrap();
+    assert!(services.recover.as_mut().unwrap()().is_empty());
     drop(services);
     std::fs::remove_dir_all(dir).unwrap();
 }

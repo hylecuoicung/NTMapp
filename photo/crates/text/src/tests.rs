@@ -1363,6 +1363,114 @@ fn legacy_file_with_both_object_lists_repairs_the_stale_one() {
     assert_eq!(before.path(&["1", "1"]).and_then(E::as_array).and_then(|s| s.first()), slots.first(), "the numbered object changes not at all");
 }
 
+/// #23443: a block holding only the older Photoshop's objects (no numbered `/1 /1` list) is
+/// written back byte for byte by an unedited save: it isn't given a numbered stub per layer.
+#[test]
+fn unedited_photoshop_era_block_is_byte_identical() {
+    use photocraft_doc::text::Kerning;
+    let prev = photoshop_era_txt2(&["One", "Two\rLines"]);
+    let style = CharStyle { kerning: Kerning::Metrics, ..Default::default() };
+    let (t0, t1) = (styled("One", style.clone()), styled("Two\nLines", style));
+    let out = crate::psd::build_txt2(&[(0, &t0), (1, &t1)], Some(&prev));
+    assert!(out == prev, "the block changed:\n{}", String::from_utf8_lossy(&out));
+    // A layer the older list has no entry for still gets its numbered object.
+    let t2 = styled("Three", CharStyle::default());
+    let out = crate::psd::parse_txt2(&crate::psd::build_txt2(&[(0, &t0), (1, &t1), (2, &t2)], Some(&prev))).unwrap();
+    let slots = out.path(&["1", "1"]).and_then(crate::engine_data::Value::as_array).expect("the numbered objects");
+    assert_eq!(slots.len(), 3);
+}
+
+/// A style run of [`photoshop_era_txt2_with_runs`]: its length and its `Features` keys.
+type EraRun<'a> = (i64, Option<Vec<(&'a str, i64)>>);
+
+/// An older-only block (#23443) for one layer of `text`, its style runs `(length, Features)` as
+/// given: `None` is a run without a `Features` dictionary, as in [`photoshop_era_objects`].
+fn photoshop_era_txt2_with_runs(text: &str, runs: &[EraRun<'_>]) -> Vec<u8> {
+    use crate::engine_data::Value as E;
+    let style_run = |(len, features): &EraRun<'_>| {
+        let sheet = match features {
+            Some(keys) => {
+                let keys = keys.iter().map(|(k, v)| ((*k).into(), E::Int(*v))).collect();
+                E::Dict(vec![("StyleSheet".into(), E::Dict(vec![("Features".into(), E::Dict(keys))]))])
+            }
+            None => E::Dict(vec![("0".into(), E::String(String::new()))]),
+        };
+        E::Dict(vec![("RunData".into(), sheet), ("Length".into(), E::Int(*len))])
+    };
+    let mut objects = photoshop_era_objects(&[text]);
+    let model = objects
+        .get_mut("TextObjects")
+        .and_then(|o| match o {
+            E::Array(a) => a.first_mut(),
+            _ => None,
+        })
+        .and_then(|e| e.get_mut("Model"))
+        .unwrap();
+    model.set("StyleRun", E::Dict(vec![("RunArray".into(), E::Array(runs.iter().map(style_run).collect()))]));
+    crate::engine_data::write_bare(&[("98".into(), E::Dict(vec![("0".into(), E::Int(14))])), ("0".into(), E::dict()), ("DocumentObjects".into(), objects)])
+}
+
+/// The auto-kern modes `layer` reopens with from its saved `Txt2` block `out` (at index 0).
+fn reopened_kerning(layer: &TextLayer, out: &[u8]) -> Vec<photocraft_doc::text::Kerning> {
+    let tysh = with_text_index(&crate::psd::build_tysh(layer, 72.0, None).unwrap(), 0);
+    let mut back = crate::psd::text_layer_from_tysh(&tysh, 72.0).unwrap();
+    crate::psd::apply_txt2(&mut back, &tysh, &crate::psd::parse_txt2(out).unwrap());
+    back.char_runs().iter().map(|r| r.style.kerning).collect()
+}
+
+/// CodeRabbit on #23727: an older-only block whose runs say no auto-kern mode reopens as Metrics,
+/// so a layer set to Optical still gets the numbered object that says so; and a stylistic set,
+/// which import reads only from the numbered objects, too.
+#[test]
+fn photoshop_era_block_without_a_kern_mode_keeps_optical_in_a_numbered_object() {
+    use photocraft_doc::text::Kerning;
+    let prev = photoshop_era_txt2(&["AVA"]);
+    let t = styled("AVA", CharStyle { kerning: Kerning::Optical, ..Default::default() });
+    let out = crate::psd::build_txt2(&[(0, &t)], Some(&prev));
+    let parsed = crate::psd::parse_txt2(&out).unwrap();
+    assert!(parsed.path(&["1", "1"]).is_some(), "the numbered object carries the mode:\n{}", String::from_utf8_lossy(&out));
+    assert!(reopened_kerning(&t, &out).iter().all(|k| *k == Kerning::Optical));
+    // A layer set to Off keeps the numbered object too: the older objects do not say it (#23727).
+    let t = styled("AVA", CharStyle { kerning: Kerning::Off, ..Default::default() });
+    let out = crate::psd::build_txt2(&[(0, &t)], Some(&prev));
+    assert!(crate::psd::parse_txt2(&out).unwrap().path(&["1", "1"]).is_some(), "Off is carried by the numbered object");
+    assert!(reopened_kerning(&t, &out).iter().all(|k| *k == Kerning::Off));
+    // So does a Txt2-only OpenType setting: import reads none from the older objects.
+    let ss01 = photocraft_doc::text::FontFeature { tag: "ss01".into(), value: 1 };
+    let t = styled("AVA", CharStyle { features: vec![ss01], ..Default::default() });
+    let out = crate::psd::build_txt2(&[(0, &t)], Some(&prev));
+    assert!(crate::psd::parse_txt2(&out).unwrap().path(&["1", "1"]).is_some(), "the numbered object carries the stylistic set");
+}
+
+/// CodeRabbit on #23727: a mismatch the older objects can't take (their first run has no
+/// `Features` to restyle from) still writes the numbered objects that carry the edit.
+#[test]
+fn photoshop_era_mismatch_that_cannot_be_written_back_keeps_the_numbered_objects() {
+    use photocraft_doc::text::Kerning;
+    let prev = photoshop_era_txt2_with_runs("AVA", &[(2, None), (2, Some(vec![("AutoKern", 2)]))]);
+    // The file's later run is Optical; the layer is Metrics now.
+    let t = styled("AVA", CharStyle { kerning: Kerning::Metrics, ..Default::default() });
+    let out = crate::psd::build_txt2(&[(0, &t)], Some(&prev));
+    assert!(crate::psd::parse_txt2(&out).unwrap().path(&["1", "1"]).is_some(), "the numbered objects are written");
+    assert!(reopened_kerning(&t, &out).iter().all(|k| *k == Kerning::Metrics), "{:?}", reopened_kerning(&t, &out));
+}
+
+/// CodeRabbit on #23727: an older entry whose runs stop short of the text reopens the rest as
+/// EngineData says (Metrics), so an Optical layer it doesn't cover to the end keeps the numbered
+/// object; one whose runs cover the whole text still comes back byte for byte.
+#[test]
+fn photoshop_era_runs_short_of_the_text_keep_optical_in_a_numbered_object() {
+    use photocraft_doc::text::Kerning;
+    let t = styled("AVA", CharStyle { kerning: Kerning::Optical, ..Default::default() });
+    let short = photoshop_era_txt2_with_runs("AVA", &[(1, Some(vec![("AutoKern", 2)]))]);
+    let out = crate::psd::build_txt2(&[(0, &t)], Some(&short));
+    assert!(crate::psd::parse_txt2(&out).unwrap().path(&["1", "1"]).is_some(), "the numbered object carries the mode:\n{}", String::from_utf8_lossy(&out));
+    assert!(reopened_kerning(&t, &out).iter().all(|k| *k == Kerning::Optical), "{:?}", reopened_kerning(&t, &out));
+    // "AVA\r" is four UTF-16 units: runs covering all of them say everything.
+    let full = photoshop_era_txt2_with_runs("AVA", &[(1, Some(vec![("AutoKern", 2)])), (3, Some(vec![("AutoKern", 2)]))]);
+    assert!(crate::psd::build_txt2(&[(0, &t)], Some(&full)) == full, "a fully covered entry is written back unchanged");
+}
+
 /// When both lists hold the layer's text, the block is written back byte for byte — #2374 holds
 /// for the older objects too: re-encoding them would only risk Photoshop refusing the file.
 #[test]
@@ -1466,6 +1574,29 @@ fn unchanged_txt2_is_written_back_byte_for_byte() {
     crate::psd::apply_txt2(&mut t, &tysh, &crate::psd::parse_txt2(&prev).unwrap());
     assert_eq!(t.char_runs().first().map(|r| r.style.kerning), Some(Kerning::Optical));
     assert_eq!(crate::psd::build_txt2(&[(0, &t)], Some(&prev)), prev);
+}
+
+/// #9866: Photoshop leaves `/11` out of a Metrics style run. An unedited save added it, the block
+/// no longer matched the file's, and the whole `Txt2` was rewritten (Photoshop refused the file).
+/// An edit to another mode still writes it.
+#[test]
+fn metrics_run_without_a_kern_mode_is_written_back_byte_for_byte() {
+    use crate::engine_data::Value as E;
+    use photocraft_doc::text::Kerning;
+    let mut prev = photoshop_txt2(&[(4, 1)]);
+    let at = prev.windows(6).position(|w| w == b" /11 1").unwrap();
+    prev.drain(at..at + 6);
+    let tysh = with_text_index(&crate::psd::build_tysh(&styled("AVA", CharStyle::default()), 72.0, None).unwrap(), 0);
+    let mut t = crate::psd::text_layer_from_tysh(&tysh, 72.0).unwrap();
+    crate::psd::apply_txt2(&mut t, &tysh, &crate::psd::parse_txt2(&prev).unwrap());
+    assert!(t.char_runs().iter().all(|r| r.style.kerning == Kerning::Metrics));
+    assert!(crate::psd::build_txt2(&[(0, &t)], Some(&prev)) == prev, "an unedited save keeps the file's block");
+    for r in &mut t.runs {
+        r.style.kerning = Kerning::Optical;
+    }
+    let out = crate::psd::parse_txt2(&crate::psd::build_txt2(&[(0, &t)], Some(&prev))).unwrap();
+    let runs = out.path(&["1", "1"]).and_then(E::as_array).and_then(|o| o.first()).and_then(|o| o.path(&["0", "6", "0"])).and_then(E::as_array).unwrap();
+    assert!(runs.iter().all(|r| r.path(&["0", "0", "6", "11"]).and_then(E::as_i64) == Some(2)), "an Optical edit is written");
 }
 
 /// An edited auto-kern mode changes only `/11` (splitting the run it falls inside); the file's
@@ -1972,6 +2103,42 @@ fn legacy_origin_lines_up_ink_with_the_ink_bounding_box() {
         let baseline = imported.transform.apply(photocraft_geom::Point::new(0.0, 0.0));
         assert!((baseline.x - 100.0).abs() < 1e-6 && (baseline.y - 450.0).abs() < 1e-6, "{text:?}: {baseline:?}");
     }
+}
+
+// NTMapp: from upstream #13394.
+/// #11615: a correct point-text transform (centre x, first baseline) on a large canvas with a
+/// large font, whose `bounds` and `boundingBox` are the same layout box, carries no legacy-origin
+/// signature (a real writer's ink box differs from the layout box). It stays as stored.
+#[test]
+fn point_text_with_equal_boxes_keeps_its_stored_transform() {
+    use craft_psd::descriptor::{Descriptor, Id, Value as D};
+
+    let source = with_para(
+        styled("ELI", CharStyle { font_family: "Inter".into(), size_pt: 552.0, ..Default::default() }),
+        ParagraphStyle { align: TextAlign::Center, ..Default::default() },
+    );
+    let stored = Affine { m: [1.0, 0.0, 0.0, 1.0, 4430.0, 3360.0] };
+    let rect = |class| {
+        D::Descriptor(
+            Descriptor::new(class)
+                .with("Left", D::UnitFloat { unit: *b"#Pnt", value: -1022.53 })
+                .with("Top ", D::UnitFloat { unit: *b"#Pnt", value: -1265.67 })
+                .with("Rght", D::UnitFloat { unit: *b"#Pnt", value: 1022.53 })
+                .with("Btom", D::UnitFloat { unit: *b"#Pnt", value: 356.01 }),
+        )
+    };
+    let mut tysh = crate::psd::parse_tysh(&crate::psd::build_tysh(&source, 72.0, None).unwrap()).unwrap();
+    tysh.transform = stored;
+    tysh.text.items.retain(|(key, _)| !key.is("bounds") && !key.is("boundingBox"));
+    tysh.text.items.push((Id::new("bounds"), rect("bounds")));
+    tysh.text.items.push((Id::new("boundingBox"), rect("boundingBox")));
+    let data = crate::psd::write_tysh(&tysh).unwrap();
+
+    let mut engine = TextEngine::new();
+    let mut imported = crate::psd::text_layer_from_tysh(&data, 72.0).unwrap();
+    imported.psd_raw = Some(std::sync::Arc::new(data));
+    crate::psd::refine_legacy_point_origin(&mut imported, 72.0, &mut engine, None);
+    assert_transform_near(imported.transform, stored, 1e-6, "stored transform");
 }
 
 #[test]
@@ -2659,6 +2826,66 @@ fn txt2_frame_moves_box_text_onto_its_bounds() {
     let before = l.transform;
     crate::psd::apply_txt2_frame(&mut l, &built, &txt2);
     assert_eq!(l.transform, before);
+}
+
+// NTMapp: this and the next test are from upstream #24345.
+/// #8314, #1431: a `Txt2` frame whose matrix carries a uniform scale places the frame; the type
+/// keeps the size its EngineData holds (shown, and redrawn when an edit starts), while point text
+/// stays on its anchor and box text keeps the corner and extent Photoshop drew it at.
+#[test]
+fn txt2_frame_scale_leaves_the_type_size() {
+    for s in [2.0, 0.5] {
+        // Point text: frame anchor (1000, 2100) mapped onto the text-space anchor (1100, 2050).
+        let mut t = point("2", 100.0);
+        t.transform = Affine::translate(-1000.0, -2000.0);
+        let tysh = with_text_index(&crate::psd::build_tysh(&t, 72.0, Some([1100.0, 1980.0, 1160.0, 2050.0])).unwrap(), 0);
+        let txt2 = crate::psd::parse_txt2(&txt2_with_frame("2", Some([1000.0, 2100.0]), [s, 0.0, 0.0, s, 1100.0 - 1000.0 * s, 2050.0 - 2100.0 * s])).unwrap();
+        let mut l = crate::psd::text_layer_from_tysh(&tysh, 72.0).unwrap();
+        let file_size = l.size_pt;
+        crate::psd::apply_txt2_frame(&mut l, &tysh, &txt2);
+        let o = l.transform.apply(photocraft_geom::Point::new(0.0, 0.0));
+        assert!((o.x - 100.0).abs() < 1e-3 && (o.y - 50.0).abs() < 1e-3, "scale {s}: anchor at {o:?}");
+        let shown = l.size_pt * l.shown_scale();
+        assert!((shown - file_size).abs() < 1e-3, "scale {s}: point text shown at {shown} pt, the file's is {file_size} pt");
+
+        // Box text: frame-space box (500, 600) 300 x 90, drawn from text-space (960, 300).
+        let mut t = styled("Casemiro 45", CharStyle { size_pt: 25.0, ..Default::default() });
+        t.shape = TextShape::Box { x: 500.0, y: 600.0, width: 300.0, height: 90.0 };
+        t.transform = Affine::translate(-700.0, -300.0);
+        let built = with_text_index(&crate::psd::build_tysh(&t, 72.0, None).unwrap(), 0);
+        let drawn = [960.0, 300.0, 960.0 + 300.0 * s, 300.0 + 90.0 * s];
+        let tysh = with_bounds(&built, drawn);
+        let txt2 = crate::psd::parse_txt2(&txt2_with_frame("Casemiro 45", None, [s, 0.0, 0.0, s, 960.0 - 500.0 * s, 300.0 - 600.0 * s])).unwrap();
+        let mut l = crate::psd::text_layer_from_tysh(&tysh, 72.0).unwrap();
+        let file_size = l.size_pt;
+        crate::psd::apply_txt2_frame(&mut l, &tysh, &txt2);
+        let TextShape::Box { x, y, width, height } = l.shape else { panic!("not a box") };
+        let corner = |px: f32, py: f32| l.transform.apply(photocraft_geom::Point::new(f64::from(px), f64::from(py)));
+        let (tl, br) = (corner(x, y), corner(x + width, y + height));
+        // The canvas is the text space moved by (-700, -300).
+        assert!((tl.x - (drawn[0] - 700.0)).abs() < 1e-3 && (tl.y - (drawn[1] - 300.0)).abs() < 1e-3, "scale {s}: box top left at {tl:?}");
+        assert!((br.x - (drawn[2] - 700.0)).abs() < 1e-2 && (br.y - (drawn[3] - 300.0)).abs() < 1e-2, "scale {s}: box bottom right at {br:?}");
+        let shown = l.size_pt * l.shown_scale();
+        assert!((shown - file_size).abs() < 1e-3, "scale {s}: box text shown at {shown} pt, the file's is {file_size} pt");
+    }
+}
+
+/// A `Txt2` frame matrix that stretches or skews is no uniform scale: it keeps being folded whole
+/// into the layer transform, as before.
+#[test]
+fn txt2_frame_non_uniform_matrix_keeps_the_whole_matrix() {
+    for m in [[2.0, 0.0, 0.0, 1.0], [1.0, 0.0, 1.0, 1.0], [2.0, 0.0, 1.0, 1.0]] {
+        let mut t = point("2", 100.0);
+        t.transform = Affine::translate(-1000.0, -2000.0);
+        let tysh = with_text_index(&crate::psd::build_tysh(&t, 72.0, Some([1100.0, 1980.0, 1160.0, 2050.0])).unwrap(), 0);
+        let frame = [m[0], m[1], m[2], m[3], 1100.0 - 1000.0 * m[0] - 2100.0 * m[2], 2050.0 - 1000.0 * m[1] - 2100.0 * m[3]];
+        let txt2 = crate::psd::parse_txt2(&txt2_with_frame("2", Some([1000.0, 2100.0]), frame)).unwrap();
+        let mut l = crate::psd::text_layer_from_tysh(&tysh, 72.0).unwrap();
+        let before = l.transform;
+        crate::psd::apply_txt2_frame(&mut l, &tysh, &txt2);
+        let whole = Affine { m: frame }.mul(&Affine::translate(1000.0, 2100.0));
+        assert_eq!(l.transform, before.mul(&whole), "matrix {m:?}: the whole frame matrix is folded in");
+    }
 }
 
 /// Preferences ▸ Type ▸ Missing Glyph Protection: off, only the default family is in the

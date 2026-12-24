@@ -7,13 +7,15 @@ use craft::host::PickRequest;
 use photocraft_color::{ColorMode, SampleType};
 
 /// Everything File › Open reads: PhotoCraft, Photoshop, OpenRaster, Krita and Affinity documents, flat images, and
-/// Photoshop brushes (.abr), gradients (.grd), layer styles (.asl), swatches (.aco, .act, .ase) and keyboard shortcut sets
-/// (.kys), which go to the preset libraries and Edit › Keyboard Shortcuts.
+/// Photoshop brushes (.abr), gradients (.grd), layer styles (.asl), patterns (.pat), swatches (.aco, .act, .ase) and
+/// keyboard shortcut sets (.kys), which go to the preset libraries and Edit › Keyboard Shortcuts.
+// NTMapp: "apng" and the rest after it are from upstream #9123.
 pub(super) const OPEN_EXTS: &[&str] = &[
     "pcraft", "pdn", "ora", "xcf", "xcfgz", "gz", "kra", "krz", "psd", "psb", "psdt", "png", "jpg", "jpeg", "tif", "tiff", "tx", "webp", "gif", "bmp", "dib",
     "tga", "ico", "qoi", "exr", "hdr", "pbm", "pgm", "ppm", "pnm", "pam", "pfm", "pcx", "dds", "xpm", "fits", "fit", "fts", "dpx", "cin", "dcm", "dicom",
     "dc3", "iff", "lbm", "ilbm", "heic", "heif", "hif", "dng", "cr2", "cr3", "nef", "nrw", "arw", "pef", "orf", "rw2", "raf", "abr", "grd", "asl", "svg",
-    "svgz", "aco", "act", "ase", "kys", "af", "afdesign", "afphoto", "afpub", "raw",
+    "svgz", "aco", "act", "ase", "kys", "af", "afdesign", "afphoto", "afpub", "raw", "apng", "jpe", "jfif", "icb", "vda", "vst", "sr2", "3fr", "fff", "pat",
+    "jp2", "j2k", "j2c", "jpf", "jpx", "jls",
 ];
 const SVG_EXTS: &[&str] = &["svg", "svgz"];
 
@@ -37,7 +39,10 @@ pub(super) const OPEN_FILTERS: &[(&str, &[&str])] = &[
     ("GIMP", &["xcf", "xcfgz", "gz"]),
     ("HEIF", &["heic", "heif", "hif"]),
     ("ICO", &["ico"]),
-    ("JPEG", &["jpg", "jpeg"]),
+    // NTMapp: .jpe, .jfif and the other extensions of upstream #9123.
+    ("JPEG", &["jpg", "jpeg", "jpe", "jfif"]),
+    ("JPEG 2000", &["jp2", "j2k", "j2c", "jpf", "jpx"]),
+    ("JPEG-LS", &["jls"]),
     ("Krita", &["kra", "krz"]),
     ("OpenEXR", &["exr"]),
     ("OpenRaster", &["ora"]),
@@ -45,13 +50,13 @@ pub(super) const OPEN_FILTERS: &[(&str, &[&str])] = &[
     ("PCX", &["pcx"]),
     // Any file read as pixel bytes after Raw Options says how (#14051).
     ("Photoshop Raw", &["raw"]),
-    ("PNG", &["png"]),
+    ("PNG", &["png", "apng"]),
     ("Portable Bitmap", &["pbm", "pgm", "ppm", "pnm", "pam", "pfm"]),
     ("QOI", &["qoi"]),
     ("Radiance HDR", &["hdr"]),
-    ("RAW images", &["dng", "cr2", "cr3", "nef", "nrw", "arw", "pef", "orf", "rw2", "raf"]),
+    ("RAW images", &["dng", "cr2", "cr3", "nef", "nrw", "arw", "sr2", "pef", "orf", "rw2", "raf", "3fr", "fff"]),
     ("SVG", SVG_EXTS),
-    ("Targa", &["tga"]),
+    ("Targa", &["tga", "icb", "vda", "vst"]),
     ("TIFF", &["tif", "tiff"]),
     // maketx render textures (tiled, MIP-mapped TIFF); they open read-only.
     ("TX Texture", &["tx"]),
@@ -60,6 +65,7 @@ pub(super) const OPEN_FILTERS: &[(&str, &[&str])] = &[
     ("Brushes", &["abr"]),
     ("Gradients", &["grd"]),
     ("Styles", &["asl"]),
+    ("Patterns", &["pat"]),
     ("Swatches", &["aco", "act", "ase"]),
     ("Keyboard Shortcuts", &["kys"]),
 ];
@@ -121,10 +127,21 @@ const NETPBM_SUBTYPES: &[&str] = &["pbm", "pgm", "ppm", "pam", "pfm"];
 /// that reads one kind of file (`extensions` given), only those as "Supported Files", so it does
 /// not inherit the image formats.
 pub(super) fn open_filters(req: PickRequest, extensions: &[&str]) -> PickRequest {
+    open_filters_on(req, extensions, cfg!(windows))
+}
+
+/// [`open_filters`] for Windows (`windows`) or another system.
+///
+/// All Formats is every file on Windows. Where Explorer shows file extensions, Windows writes a type's patterns after
+/// its name, so the type box held all of [`OPEN_EXTS`] in one line; a click on the box then hung the dialog, and with
+/// it the app (#5126). The other systems show the name alone and keep the list, which leaves out what cannot be opened.
+// NTMapp: from upstream #5444 (open there), kept to Windows.
+pub(super) fn open_filters_on(req: PickRequest, extensions: &[&str], windows: bool) -> PickRequest {
     if !extensions.is_empty() {
         return req.filter("Supported Files", extensions);
     }
-    OPEN_FILTERS.iter().fold(req.filter("All Formats", OPEN_EXTS), |req, (name, exts)| req.filter(*name, exts))
+    let all: &[&str] = if windows { &["*"] } else { OPEN_EXTS };
+    OPEN_FILTERS.iter().fold(req.filter("All Formats", all), |req, (name, exts)| req.filter(*name, exts))
 }
 
 /// `suggested` with a Netpbm subtype's extension (an opened .pgm) as the neutral .pnm, the name

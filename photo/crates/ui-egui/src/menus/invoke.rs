@@ -430,7 +430,13 @@ fn invoke_file_commands(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, 
                             let name = crate::file_open::display_name(&path);
                             let title = crate::i18n::fmt(tl!("{name} can't keep everything in this document"), &[("name", name.as_str())]);
                             let mut lines = losses;
-                            lines.push(tl!("Choose a format that keeps it, such as Photoshop (PSD), or save a copy.").to_string());
+                            // NTMapp: PSD only while it keeps the document (upstream #22567).
+                            let advice = if photocraft_engine::file_cmds::holds(&d.doc, "psd") {
+                                tl!("Choose a format that keeps it, such as Photoshop (PSD), or save a copy.")
+                            } else {
+                                tl!("Choose a format that keeps it, such as PhotoCraft (.pcraft), or save a copy.")
+                            };
+                            lines.push(advice.to_string());
                             crate::notices::post(app, title, lines, craft::theme::variant::Tone::Neutral, None);
                             app.save_as_with(None, choices)
                         }

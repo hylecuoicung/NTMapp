@@ -1601,7 +1601,7 @@ pub fn export_preview_png_with_renderer(doc: &Document, renderer: Option<&mut dy
             Ok(img) => {
                 // Leave queued diagnostics in the renderer when encoding fails, as a flat
                 // export does, so the caller can still report the fallback reason.
-                let mut res = encode_image(&img, Format::Png, &ExportOptions::default(), warnings)?;
+                let mut res = encode_image(img, Format::Png, &ExportOptions::default(), warnings)?;
                 res.warnings.extend(r.drain_diagnostics());
                 return Ok(res);
             }
@@ -1628,7 +1628,7 @@ pub fn export_preview_png_with_renderer(doc: &Document, renderer: Option<&mut dy
     }
     let mut warnings = Vec::new();
     let img = document_to_preview_with_renderer(doc, &mut warnings, None)?;
-    encode_image(&img, Format::Png, &ExportOptions::default(), warnings)
+    encode_image(img, Format::Png, &ExportOptions::default(), warnings)
 }
 
 /// How a document becomes flat codec pixels, a band of rows at a time: [`document_to_image`]
@@ -1992,7 +1992,7 @@ pub fn export_flat_with_renderer(
                 strip_exif(&mut img, format, opts, &mut warnings);
                 // Drain only once encoding succeeded: if it fails, the queued diagnostics stay
                 // with the renderer for the caller to report alongside the error.
-                let mut res = encode_image(&img, format, opts, warnings)?;
+                let mut res = encode_image(img, format, opts, warnings)?;
                 res.warnings.extend(r.drain_diagnostics());
                 return Ok(res);
             }
@@ -2044,7 +2044,7 @@ pub fn export_flat_with_renderer(
         warnings.extend(crate::tiff_layers::flat_transparency_and_channels(doc, &mut img, opts.tiff_transparency, opts.preserve_alpha)?);
     }
     strip_exif(&mut img, format, opts, &mut warnings);
-    encode_image(&img, format, opts, warnings)
+    encode_image(img, format, opts, warnings)
 }
 
 /// Export As's Metadata: None drops the XMP packet, which lists the text of every type layer and
@@ -2234,18 +2234,19 @@ fn stream_png_with_renderer(
     if renderer.is_some() && src.native.is_some() {
         warnings.push(NATIVE_COPY_CPU_NOTICE.into());
     }
-    let mut encode = opts.encode.clone();
-    let mut late = Vec::new();
-    if encode.png_interlaced {
-        encode.png_interlaced = false;
-        late.push(format!("written without interlacing: a {w} × {h} px PNG is written a band of rows at a time"));
-    }
     // One blank row through the same steps as the bands gives the file's layout, profile and
     // metadata (and their warnings) before anything is rendered.
     let mut meta = src.meta();
     strip_xmp(&mut meta, opts);
     if opts.strip_exif {
         meta.exif = None;
+    }
+    // NTMapp: the resolution stays without the other metadata, as in `encode_image`.
+    let mut encode = keep_resolution(&mut meta, format, &opts.encode);
+    let mut late = Vec::new();
+    if encode.png_interlaced {
+        encode.png_interlaced = false;
+        late.push(format!("written without interlacing: a {w} × {h} px PNG is written a band of rows at a time"));
     }
     let row = try_buffer(w as usize, src.layout(alpha).channels() * src.sample.bytes()).map(|mut v| {
         v.resize(v.capacity(), 0);
@@ -2454,15 +2455,36 @@ fn strip_exif(img: &mut Image, format: Format, opts: &ExportOptions, warnings: &
 /// Encodes a flat codec image as `format`: the fidelity warnings, then the codec. The end of
 /// every flat export, and of a layered TIFF (whose composite is a flat image to other readers),
 /// so export-wide policies on the image's metadata apply to both.
-pub(crate) fn encode_image(img: &Image, format: Format, opts: &ExportOptions, mut warnings: Vec<String>) -> Result<ExportResult, IoError> {
-    for w in codecs::fidelity_warnings_with(img, format, &opts.encode) {
+pub(crate) fn encode_image(mut img: Image, format: Format, opts: &ExportOptions, mut warnings: Vec<String>) -> Result<ExportResult, IoError> {
+    let encode = keep_resolution(&mut img.meta, format, &opts.encode);
+    for w in codecs::fidelity_warnings_with(&img, format, &encode) {
         if w.is_fatal() {
             return Err(IoError::Unsupported(w.to_string()));
         }
         warnings.push(w.to_string());
     }
-    let bytes = codecs::encode(img, format, &opts.encode)?;
+    let bytes = codecs::encode(&img, format, &encode)?;
     Ok(ExportResult { bytes, warnings })
+}
+
+/// The encoder options for an image with `meta`. A JPEG, PNG or TIFF written without metadata (Export As's Metadata: None)
+/// still says its resolution: without it a 300 ppi picture opens and prints as 72 ppi. The encoders write the resolution
+/// only together with the metadata, so `meta` is cut down to it, plus what a TIFF holds as content (Photoshop resources,
+/// layers and extra channels), and encoded as metadata.
+// NTMapp: for the bug of upstream #13617, which changes the encoders in craft-libs instead.
+fn keep_resolution(meta: &mut codecs::Metadata, format: Format, encode: &codecs::EncodeOptions) -> codecs::EncodeOptions {
+    let mut encode = encode.clone();
+    if !encode.embed_metadata && matches!(format, Format::Jpeg | Format::Png | Format::Tiff) {
+        *meta = codecs::Metadata {
+            dpi: meta.dpi,
+            photoshop_resources: meta.photoshop_resources.take(),
+            photoshop_layers: meta.photoshop_layers.take(),
+            extra_samples: std::mem::take(&mut meta.extra_samples),
+            ..Default::default()
+        };
+        encode.embed_metadata = true;
+    }
+    encode
 }
 
 /// `img` with every band of rows mapped by `f` (normalized samples in, normalized `layout`
@@ -2682,8 +2704,8 @@ fn export_mode_specific(doc: &Document, format: Format, opts: &ExportOptions, ct
                 warnings.extend(gif_dropped_metadata(doc, opts));
                 return Ok(Some(ExportResult { bytes, warnings }));
             }
-            // Same rule as the ordinary PNG encoder: the resolution goes into `pHYs` with the metadata.
-            let dpi = opts.encode.embed_metadata.then_some((doc.resolution_dpi, doc.resolution_dpi));
+            // NTMapp: the resolution always goes into `pHYs`, as in the ordinary PNG (`keep_resolution`).
+            let dpi = Some((doc.resolution_dpi, doc.resolution_dpi));
             let bytes = codecs::encode_png_indexed(doc.size.width, doc.size.height, &idx, &table.colors, table.transparent, dpi, opts.encode.png_stereo)?;
             let mut warnings = vec![format!("written as an 8-bit palette PNG ({} colours)", table.colors.len())];
             if opts.encode.png_interlaced {
@@ -3023,6 +3045,21 @@ mod streamed_png_tests {
             let r = same_as_whole(&doc, 256, &ExportOptions { xmp, ..Default::default() });
             assert_eq!(decoded(&r.bytes).layout(), ChannelLayout::Rgb);
         }
+    }
+
+    // NTMapp: from upstream #13617.
+    /// Export As with Metadata "None" keeps the resolution in a streamed PNG too (#10105).
+    #[test]
+    fn a_streamed_png_keeps_the_resolution_with_metadata_off() {
+        let mut doc = Document::new("print", Size::new(40, 300), ColorMode::Rgb, SampleType::U8);
+        doc.resolution_dpi = 300.0;
+        doc.metadata.xmp = Some("<x:xmpmeta xmlns:x='adobe:ns:meta/'/>".into());
+        doc.metadata.text = vec![("Title".into(), "Tent".into())];
+        doc.layers = vec![layer(&doc, &[(doc.bounds(), &[0.9, 0.5, 0.1, 1.0])])].into();
+        let opts = ExportOptions { encode: codecs::EncodeOptions { embed_metadata: false, ..Default::default() }, xmp: XmpEmbed::None, ..Default::default() };
+        let back = decoded(&same_as_whole(&doc, 64, &opts).bytes);
+        assert_eq!(back.meta.dpi, Some((300.0, 300.0)));
+        assert!(back.meta.xmp.is_none() && back.meta.text.is_empty());
     }
 
     #[test]

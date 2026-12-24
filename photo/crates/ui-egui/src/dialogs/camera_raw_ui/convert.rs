@@ -256,9 +256,11 @@ fn open_session(
     let mut demosaic = None;
     let mut film = None;
     let mut save = None;
-    if let Some(start) = raw {
+    if let Some(mut start) = raw {
         if start.auto_tone {
             photocraft_algo::camera_raw::auto_tone(&source.proxy, &mut settings);
+            // NTMapp: from upstream #19269.
+            start.raw.initial_auto = Some(Arc::new(settings.clone()));
         }
         source.set_raw_curve(tone_curve(&start.raw));
         subject = start.raw.name.clone();
@@ -303,7 +305,9 @@ fn open_session(
             open = open.save_images(formats, inputs);
         }
         // OK is held: a failed filter command keeps the workspace open with its settings.
-        app.framework.dialogs.open(HostedWorkspace::new(RawDevelopWorkspace::new(open), dyn_source).held_ok());
+        // NTMapp: `Develop` holds back the Cancel of a workspace that opens raws.
+        let develop = super::close::Develop::new(RawDevelopWorkspace::new(open), target == Target::OpenRaw);
+        app.framework.dialogs.open(HostedWorkspace::new(develop, dyn_source).held_ok());
     }
     app.raw = Some(RawSession {
         layer,

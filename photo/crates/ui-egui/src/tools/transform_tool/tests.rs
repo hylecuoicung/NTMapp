@@ -1515,7 +1515,7 @@ fn full_resolution_unless_over_the_texture_limit() {
         }
     }
     let r = photocraft_geom::Rect::new(0, 0, 500, 300);
-    let full = super::preview::read_surface(&s, r, 8192);
+    let full = super::preview::read_surface(&s, r, 8192, None);
     assert_eq!(full.image.size, [500, 300]);
     assert_eq!(full.base_uv, [1.0, 1.0]);
     for (at, pixel) in full.image.pixels.iter().enumerate() {
@@ -1525,20 +1525,52 @@ fn full_resolution_unless_over_the_texture_limit() {
 
     // Over the limit: every complete 2 x 2 block has two opaque and two transparent pixels.
     let half = Color32::from_rgba_premultiplied(128, 128, 128, 128);
-    let small = super::preview::read_surface(&s, r, 256);
+    let small = super::preview::read_surface(&s, r, 256, None);
     assert_eq!(small.image.size, [250, 150]);
     assert!(small.image.pixels.iter().all(|color| *color == half));
     assert_eq!(small.base_uv, [1.0, 1.0]);
 
     // An unaligned rectangle crosses the tile boundary and ends with a partial batch and texels.
-    let odd = super::preview::read_surface(&s, photocraft_geom::Rect::new(0, 247, 301, 268), 256);
+    let odd = super::preview::read_surface(&s, photocraft_geom::Rect::new(0, 247, 301, 268), 256, None);
     assert_eq!(odd.image.size, [151, 11]);
     assert!(odd.base_uv[0] < 1.0 && odd.base_uv[1] < 1.0);
     let (corner, rest) = odd.image.pixels.split_last().unwrap();
     assert!(rest.iter().all(|color| *color == half));
     assert_eq!(*corner, Color32::TRANSPARENT);
     // Empty rect: a placeholder, no panic.
-    assert_eq!(super::preview::read_surface(&s, photocraft_geom::Rect::new(5, 5, 5, 9), 256).image.size, [1, 1]);
+    assert_eq!(super::preview::read_surface(&s, photocraft_geom::Rect::new(5, 5, 5, 9), 256, None).image.size, [1, 1]);
+}
+
+/// NTMapp: from upstream #28962, on our own helpers. The open box shows the pixels of a CMYK layer
+/// through the document's own profile, as the canvas does: whole layers and lifted selections.
+#[test]
+fn the_box_shows_inks_through_the_document_profile() {
+    // A point in each of the two colours, inside the selection too.
+    let points = [[180, 100], [260, 180]];
+    for (depth, selected) in [(8, false), (16, false), (8, true)] {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        let mut run = |command: &str, params| app.session.execute(command, params).unwrap();
+        run("file.new", json!({"width": 400, "height": 300, "mode": "cmyk", "depth": depth, "background": "transparent"}));
+        run("select.rect", json!({"x": 100, "y": 75, "width": 200, "height": 150}));
+        run("edit.fill", json!({"contents": "color", "color": "#c83c28"}));
+        run("select.rect", json!({"x": 150, "y": 75, "width": 60, "height": 60}));
+        run("edit.fill", json!({"contents": "color", "color": "#1e5adc"}));
+        run("select.deselect", json!({}));
+        run("edit.assignProfile", json!({"profile": "coated-fogra39"}));
+        if selected {
+            run("select.rect", json!({"x": 160, "y": 80, "width": 120, "height": 120}));
+        }
+        app.sync_views();
+        let canvas = points.map(|[x, y]| photocraft_compose::render(&app.session.active().unwrap().doc, photocraft_geom::Rect::new(x, y, x + 1, y + 1)).px[0]);
+        let ctx = app.ctx().clone();
+        begin(&mut app, &ctx).unwrap();
+        preview::finish_preview(&mut app, &ctx, true);
+        for (p, want) in points.into_iter().zip(canvas) {
+            let shown = moving_texel(&app, p).0.expect("the box covers the point").to_array().map(|v| f32::from(v) / 255.0);
+            let off = shown.iter().zip(want).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
+            assert!(off <= 2.5 / 255.0, "CMYK/{depth}, selection {selected}, {p:?}: the box shows {shown:?}, the canvas {want:?}");
+        }
+    }
 }
 
 #[test]

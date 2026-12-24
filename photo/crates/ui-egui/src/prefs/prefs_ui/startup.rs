@@ -118,6 +118,20 @@ pub(super) fn recovery(app: &mut PhotocraftApp) {
         }
     }
     start_next_recovery(app);
+    ask_about_failed_recovery(app);
+}
+
+/// Once every entry has been tried, asks about the ones that failed, one question at a time: each
+/// stays on disk and fails again at every start unless the user discards it (#22358).
+// NTMapp: from upstream #22362 (open there).
+fn ask_about_failed_recovery(app: &mut PhotocraftApp) {
+    if app.prefs_rt.recovery_pending.is_some() || !app.prefs_rt.recovery_queue.is_empty() {
+        return;
+    }
+    let Some(failed) = app.prefs_rt.recovery_failed.pop_front() else { return };
+    if !crate::dialogs::recovery_failed_prompt::ask(app, &failed.key, &failed.name, &failed.error) {
+        app.prefs_rt.recovery_failed.push_front(failed);
+    }
 }
 
 fn start_next_recovery(app: &mut PhotocraftApp) {
@@ -150,7 +164,7 @@ fn start_next_recovery(app: &mut PhotocraftApp) {
             },
         );
         match started {
-            Ok(Started::Job(job)) => app.prefs_rt.recovery_pending = Some((job, r.key)),
+            Ok(Started::Job(job)) => app.prefs_rt.recovery_pending = Some((job, r.key, r.name)),
             Ok(Started::Done(v)) => finish_recovery(app, &r.key, &v),
             Err(e) => crate::notices::error(app, format!("{label}: {e}")),
         }
@@ -184,12 +198,19 @@ fn finish_recovery(app: &mut PhotocraftApp, key: &str, v: &Value) {
 /// Recovery uses the existing job polling/progress/cancel path. Its successful result adopts
 /// the original entry on the UI thread, using identity rather than a mutable tab position.
 pub(crate) fn on_recovery_event(app: &mut PhotocraftApp, e: &JobEvent) -> bool {
-    if !app.prefs_rt.recovery_pending.as_ref().is_some_and(|(job, _)| *job == e.id) {
+    if !app.prefs_rt.recovery_pending.as_ref().is_some_and(|(job, ..)| *job == e.id) {
         return false;
     }
-    let Some((_, key)) = app.prefs_rt.recovery_pending.take() else { return false };
+    let Some((_, key, name)) = app.prefs_rt.recovery_pending.take() else { return false };
     match &e.outcome {
         JobOutcome::Done(v) => finish_recovery(app, &key, v),
+        // NTMapp: where the entry can be removed, the question says what failed; a notice beside it would say it twice.
+        JobOutcome::Failed(err) if app.services.discard_recovery_entry.is_some() => {
+            log::warn!("{}: {err}", e.label);
+            app.prefs_rt.recovery_failed.push_back(super::FailedRecovery { key, name, error: err.clone() });
+            // The question opens in the next frame.
+            app.ctx().request_repaint();
+        }
         JobOutcome::Failed(err) => crate::notices::error(app, format!("{}: {err}", e.label)),
         JobOutcome::Cancelled => {
             // Native bundle decoding cannot stop midway. Cancel admission and the rest of the

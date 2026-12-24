@@ -264,7 +264,8 @@ pub fn apply_one(doc: &Document, layer: Option<LayerId>, base: Option<Surface>, 
         (Some(s), None) => add.then_some(s),
         (Some(s), Some(o)) => {
             let out = if add { sel::combine_sparse(o, &s, canvas, f32::max) } else { sel::combine_sparse(o, &s, canvas, |a, b| (a - b).max(0.0)) };
-            (!out.content_bounds().is_empty()).then_some(out)
+            // NTMapp: a full result can have no tiles, as in Quick Selection (upstream #13483).
+            (sel::default_selected(&out) || !out.content_bounds().is_empty()).then_some(out)
         }
     };
     match edit {
@@ -405,6 +406,18 @@ mod tests {
         let mut all = Surface::new(photocraft_color::PixelFormat::GRAY8);
         all.fill_rect(canvas, &[1.0]);
         assert!(invert(Some(&all), canvas).is_none());
+    }
+
+    /// NTMapp: a stroke added over the only hole of a selection that covers everything else selects
+    /// everything. It left the selection with no tiles, which was taken for nothing selected.
+    #[test]
+    fn an_added_stroke_over_the_only_hole_selects_everything() {
+        let doc = Document::new("sel", photocraft_geom::Size::new(200, 150), photocraft_color::ColorMode::Rgb, photocraft_color::SampleType::U8);
+        let mut base = Surface::with_default(photocraft_color::PixelFormat::GRAY8, &[1.0]);
+        base.fill_rect(Rect::new(50, 50, 70, 70), &[0.0]);
+        let add = SelectionEdit::Lasso { points: vec![(40.0, 40.0), (80.0, 40.0), (80.0, 80.0), (40.0, 80.0)], add: true };
+        let out = apply(&doc, None, Some(base), &[add]).expect("everything stays selected");
+        assert!([(60, 60), (0, 0), (199, 149)].iter().all(|&(x, y)| out.sample_channel(x, y, 0) == 1.0));
     }
 
     /// Wall-clock bound for the huge-canvas tests, so a canvas-wide paint fails quickly.
