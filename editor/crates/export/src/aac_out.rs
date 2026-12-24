@@ -48,7 +48,7 @@ impl Sink {
 
     fn finish(self, settings: &ExportSettings) -> Result<u64> {
         match self {
-            Sink::Mp4 { mux, .. } => mux.finish().map_err(|e| ExportError::Io(e.to_string()))?.finish(settings),
+            Sink::Mp4 { mux, .. } => mux.finish().map_err(|e| ExportError::Io(e.to_string()))?.finish_movie(settings),
             Sink::Adts { out, .. } => out.finish(settings),
         }
     }

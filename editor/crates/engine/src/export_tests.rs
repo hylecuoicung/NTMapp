@@ -883,6 +883,21 @@ fn aac_audio_keeps_a_dot_aac_path_as_adts_and_adds_m4a_otherwise() {
     assert_eq!(&std::fs::read(&m4a).unwrap()[4..8], b"ftyp");
 }
 
+/// NTMapp: a movie is dated when it is exported (#6194); before, it said 1904.
+#[test]
+fn an_exported_movie_has_the_date_of_its_export() {
+    let mut s = demo();
+    let dir = Scratch::new("dated");
+    let now = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() + 2_082_844_800;
+    let (path, before) = (dir.path("Mix.m4a"), now());
+    s.execute("file.exportMedia", json!({"path": path, "format": "aac", "range": "custom", "startSeconds": 1.0, "endSeconds": 1.25, "wait": true})).unwrap();
+    let file = std::fs::read(&path).unwrap();
+    let moov = filmcraft_isobmff::boxes::find(&file, b"moov").unwrap();
+    let header = filmcraft_isobmff::boxes::find(moov, b"mvhd").unwrap();
+    let created = u64::from(u32::from_be_bytes(header[4..8].try_into().unwrap()));
+    assert!((before..=now()).contains(&created), "{created}");
+}
+
 /// H.264 bitrate control over one second of the demo: the adaptive Match Source preset targets
 /// width × height × fps × bpp, the 1080p delivery presets their fixed targets; ffprobe's measured
 /// video bitrate stays within the VBR maximum and close to the target. 0.5 to 1.5 s holds the

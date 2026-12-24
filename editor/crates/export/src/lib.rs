@@ -20,6 +20,7 @@ mod audio_out;
 mod job;
 mod mix_store;
 mod mkv_out;
+mod movie_date;
 mod mp3_out;
 mod mxf_out;
 mod pace;

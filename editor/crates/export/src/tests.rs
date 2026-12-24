@@ -314,6 +314,41 @@ fn timecode_track_starts_at_the_sequence_start_time_and_names_the_reel() {
     }
 }
 
+/// NTMapp: an exported movie says when it was made wherever it holds a date (#6194): the 0 the
+/// writer leaves means 1904, and some apps refuse such a file. Nothing else in it changes.
+#[test]
+fn a_movie_says_when_it_was_made() {
+    use filmcraft_isobmff::boxes::{BoxIter, BoxRef};
+    /// Where the dates of a movie, of its tracks and of their media are in `file[range]`.
+    fn date_places(file: &[u8], range: std::ops::Range<usize>) -> Vec<usize> {
+        let inside = |b: BoxRef<'_>| match &b.kind.0 {
+            b"moov" | b"trak" | b"mdia" => date_places(file, b.payload_range()),
+            // after the version and the flags
+            b"mvhd" | b"tkhd" | b"mdhd" => vec![b.payload_range().start + 4],
+            _ => vec![],
+        };
+        BoxIter::within(file, range).flat_map(|b| inside(b.unwrap())).collect()
+    }
+    let (p, seq, m) = project();
+    // 24 December 2026, 10:00 UTC, counted from 1970 and, as made and as last changed, from 1904
+    let (unix, in_file) = (1_798_106_400, [3_880_951_200u32.to_be_bytes(); 2].concat());
+    for (format, name, tracks) in [(Format::Mjpeg, "dated.mov", 3), (Format::H264, "dated.mp4", 3), (Format::Aac, "dated.m4a", 1)] {
+        let movie = |created| {
+            let s = ExportSettings { format, path: tmp(name), timecode_track: true, created, ..Default::default() };
+            export(&p, seq, &s, &m, &Progress::default()).unwrap();
+            std::fs::read(&s.path).unwrap()
+        };
+        let mut dated = movie(Some(unix));
+        let places = date_places(&dated, 0..dated.len());
+        assert_eq!(places.len(), 1 + 2 * tracks, "{name}");
+        for at in places {
+            assert_eq!(dated[at..at + 8], in_file, "{name}");
+            dated[at..at + 8].fill(0);
+        }
+        assert!(dated == movie(None), "{name}: more than its dates changed");
+    }
+}
+
 /// ProRes 4444 / 4444 XQ export (#342): 4:4:4 frames under the `ap4h` / `ap4x` codes, and with
 /// Include Alpha Channel the picture's alpha survives instead of being flattened over black.
 #[test]

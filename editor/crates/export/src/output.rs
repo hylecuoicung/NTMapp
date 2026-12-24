@@ -1,6 +1,6 @@
 use super::format::ExportSettings;
 use super::staged::{self, Staged};
-use super::{Arc, ExportError, Mutex, PoisonError, Result, Write, pcm};
+use super::{Arc, ExportError, Mutex, PoisonError, Result, Write, movie_date, pcm};
 
 /// Receives in-memory export output: `(path, bytes)` per finished file.
 #[derive(Clone)]
@@ -51,7 +51,9 @@ impl Out {
         let (f, staged) = match staged::replaceable(path) {
             Some(target) => {
                 staged::clear_left_over(&target);
-                Staged::create(target, read).map(|(f, staged)| (f, Some(staged)))
+                // read back to find where a movie holds its dates (`finish_movie`)
+                let dated = settings.created.is_some() && matches!(settings.format.extension(), "mp4" | "mov" | "m4a");
+                Staged::create(target, read || dated).map(|(f, staged)| (f, Some(staged)))
             }
             None => std::fs::OpenOptions::new().read(read).write(true).create(true).truncate(true).open(path).map(|f| (f, None)),
         }
@@ -69,6 +71,14 @@ impl Out {
     /// Flush (and hand in-memory output to the sink); returns the file size.
     pub(crate) fn finish(self, settings: &ExportSettings) -> Result<u64> {
         self.finish_path(settings, &settings.path)
+    }
+
+    /// NTMapp: [`Out::finish`] of an MPEG-4 or QuickTime file, which says when it was made.
+    pub(crate) fn finish_movie(mut self, settings: &ExportSettings) -> Result<u64> {
+        if let Some(date) = settings.created {
+            movie_date::write_date(&mut self, date).map_err(|e| ExportError::Io(e.to_string()))?;
+        }
+        self.finish(settings)
     }
 
     pub(crate) fn finish_path(mut self, settings: &ExportSettings, path: &str) -> Result<u64> {

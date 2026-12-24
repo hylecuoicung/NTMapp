@@ -652,6 +652,8 @@ pub fn spawn_export(
         settings.side_files.push((path, bytes.into()));
         report
     });
+    // NTMapp: some apps refuse a movie that does not say when it was made (#6194)
+    settings.created = u64::try_from(crate::autosave::unix_now()).ok().filter(|now| *now > 0);
     if let Some(dir) = Path::new(&settings.path).parent().filter(|d| !d.as_os_str().is_empty() && !s.services.export_in_memory()) {
         let _ = std::fs::create_dir_all(dir);
     }

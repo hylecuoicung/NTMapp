@@ -403,6 +403,11 @@ pub struct ExportSettings {
     /// written once it is in place, so an export that fails leaves earlier ones as they were.
     #[serde(skip)]
     pub side_files: Vec<(String, Arc<[u8]>)>,
+    /// NTMapp: when the export was started, in seconds since 1970 (UTC): the date that an MPEG-4 or
+    /// QuickTime file says it was made (#6194). None leaves it without one, so that the same project
+    /// and settings give the same file. An `output_file` has to be readable for it.
+    #[serde(skip)]
+    pub created: Option<u64>,
 }
 
 /// Colour description of the encoded stream (ITU-T H.273 code points).
@@ -508,6 +513,7 @@ impl Default for ExportSettings {
             sink: None,
             output_file: None,
             side_files: Vec::new(),
+            created: None,
         }
     }
 }
