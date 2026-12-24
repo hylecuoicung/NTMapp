@@ -261,9 +261,9 @@ fn quit_dialog(app: &mut FilmcraftApp, ui: &mut egui::Ui, b: &Busy, now: f64) {
         Kind::Render => (tl!("Quit while rendering?"), tl!("Previews are still rendering. Quitting stops the render; the parts already rendered are kept.")),
         Kind::Export if b.queue => (
             tl!("Quit while exporting?"),
-            tl!("An export is still running. Quitting stops it, leaves the file it was writing unfinished, and cancels the exports waiting in the queue."),
+            tl!("An export is still running. Quitting stops it before its file is finished, and cancels the exports waiting in the queue."),
         ),
-        Kind::Export => (tl!("Quit while exporting?"), tl!("An export is still running. Quitting stops it and leaves the file it was writing unfinished.")),
+        Kind::Export => (tl!("Quit while exporting?"), tl!("An export is still running. Quitting stops it before its file is finished.")),
     };
     let mut open = true;
     // Keep Working is the answer that loses nothing: the accented one, and what the close action gives.

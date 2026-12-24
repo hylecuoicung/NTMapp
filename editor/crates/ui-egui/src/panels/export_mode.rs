@@ -29,6 +29,7 @@ mod preview;
 mod queue;
 mod quick;
 mod settings;
+pub(crate) mod start;
 
 #[cfg(test)]
 pub(crate) use preview::RANGES;
@@ -75,6 +76,9 @@ pub struct ExportUi {
     /// The preset picker's state.
     #[serde(skip)]
     picker: craft::ui::patterns::presets::PresetState<craft::ui::patterns::presets::PresetKey<settings::PresetCopy>>,
+    /// NTMapp: the exports started here.
+    #[serde(skip)]
+    pub(super) started: start::Started,
 }
 /// A text value that cannot be committed blank.
 #[derive(Clone)]
@@ -103,6 +107,7 @@ impl ExportUi {
         self.queue_selection = old.queue_selection;
         self.manager_dialog = old.manager_dialog;
         self.picker = old.picker;
+        self.started = old.started;
     }
 }
 
@@ -126,6 +131,7 @@ impl Default for ExportUi {
             queue_selection: Default::default(),
             manager_dialog: None,
             picker: Default::default(),
+            started: Default::default(),
         }
     }
 }

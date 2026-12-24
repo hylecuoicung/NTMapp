@@ -316,6 +316,87 @@ fn export_button_and_quick_export_popup() {
     assert_eq!(d.app().session.export_queue.quick_preset.as_deref(), Some("Match Source – Adaptive Low Bitrate"));
 }
 
+/// NTMapp: an export over a file that is there asks once (#2793): Escape keeps the file and Enter
+/// replaces it, from the Export page, Send to Queue and Quick Export alike.
+#[test]
+fn an_export_over_an_earlier_file_asks_first() {
+    let mut d = Driver::new("replace");
+    let (file, loc) = (d.path("cut.wav"), d.dir.to_string_lossy().to_string());
+    std::fs::write(&file, b"earlier").unwrap();
+    d.exec("markers.markIn", json!({"seconds": 0.0}));
+    d.exec("markers.markOut", json!({"seconds": 0.2}));
+    d.ok("ui.set", json!({"mode": "export"}));
+    d.ok("ui.set", json!({"export": {"preset": "Waveform Audio 48 kHz 16-bit", "location": loc, "fileName": "cut", "range": "inOut"}}));
+    d.click("header.quickExport");
+    d.ok("ui.set", json!({"export": {"quickPreset": "Waveform Audio 48 kHz 16-bit", "quickPath": file}}));
+    d.frames(2);
+    for button in ["quickExport.go", "export.button", "export.sendToQueue"] {
+        d.click(button);
+        assert!(d.has("export.replace.ok"), "{button} asks");
+        d.ok("ui.key", json!({"key": "Escape"}));
+        d.frames(3);
+        assert!(!d.has("export.replace.ok"), "{button}: Escape is an answer");
+        assert!(d.app().session.jobs.is_empty() && d.queue().is_empty(), "{button}: nothing starts");
+        if button == "quickExport.go" {
+            assert!(d.has("quickExport.path"), "back where another name can be typed");
+            d.click("quickExport.close");
+        }
+    }
+    assert_eq!(std::fs::read(&file).unwrap(), b"earlier");
+    d.click("export.sendToQueue");
+    d.ok("ui.key", json!({"key": "Enter"}));
+    d.frames(3);
+    assert_eq!(d.queue().len(), 1);
+    d.exec("export.queue.clear", json!({"all": true}));
+    let ended = |d: &mut Driver| d.app().session.jobs.iter().all(|j| j.result.lock().unwrap().is_some());
+    d.click("export.button");
+    d.ok("ui.key", json!({"key": "Enter"}));
+    d.frames(3);
+    assert!(!d.has("export.replace.ok"), "asked once");
+    d.wait_until("the export", ended);
+    assert!(std::fs::read(&file).unwrap().starts_with(b"RIFF"));
+    // the save dialog has asked already
+    std::fs::write(&file, b"earlier").unwrap();
+    d.click("header.quickExport");
+    d.click("quickExport.location");
+    d.answer_pick(Picked::Saved { path: file.clone().into(), file_type: None });
+    d.click("quickExport.go");
+    assert!(!d.has("export.replace.ok"));
+    d.wait_until("quick export", ended);
+    assert!(std::fs::read(&file).unwrap().starts_with(b"RIFF"));
+    assert!(!d.has("export.failed.ok"));
+}
+
+/// NTMapp: an export started here that fails or is refused says why until that is answered, not only
+/// in the status line.
+#[test]
+fn an_export_that_fails_or_is_refused_says_why() {
+    let mut d = Driver::new("failed");
+    d.ok("ui.set", json!({"mode": "export"}));
+    let set = |d: &mut Driver, folder: String| {
+        let export =
+            json!({"preset": "Waveform Audio 48 kHz 16-bit", "location": folder, "fileName": "cut", "range": "custom", "customStart": 0.0, "customEnd": 0.25});
+        d.ok("ui.set", json!({"export": export}));
+        d.frames(2);
+    };
+    // the folder cannot be made: a file has its name
+    let blocker = d.path("blocker");
+    std::fs::write(&blocker, b"x").unwrap();
+    set(&mut d, blocker);
+    d.click("export.button");
+    d.wait_until("the message", |d| d.has("export.failed.ok"));
+    d.ok("ui.key", json!({"key": "Enter"}));
+    d.frames(3);
+    assert!(!d.has("export.failed.ok"));
+    // the project's own media: there is no question whether to replace it
+    let (file, folder) = (d.path("cut.wav"), d.dir.to_string_lossy().to_string());
+    d.exec("file.exportMedia", json!({"path": file, "format": "wav", "range": "custom", "startSeconds": 0, "endSeconds": 0.25, "wait": true}));
+    d.exec("file.import", json!({"paths": [file]}));
+    set(&mut d, folder);
+    d.click("export.button");
+    assert!(d.has("export.failed.ok") && !d.has("export.replace.ok"), "{}", d.app().ui.status);
+}
+
 /// A preset favourited after Quick Export was opened and closed is in its list when it opens again, as the popup is
 /// closed both by the app's state and by Escape.
 #[test]
