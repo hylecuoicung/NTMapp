@@ -121,10 +121,21 @@ const NETPBM_SUBTYPES: &[&str] = &["pbm", "pgm", "ppm", "pam", "pfm"];
 /// that reads one kind of file (`extensions` given), only those as "Supported Files", so it does
 /// not inherit the image formats.
 pub(super) fn open_filters(req: PickRequest, extensions: &[&str]) -> PickRequest {
+    open_filters_on(req, extensions, cfg!(windows))
+}
+
+/// [`open_filters`] for Windows (`windows`) or another system.
+///
+/// All Formats is every file on Windows. Where Explorer shows file extensions, Windows writes a type's patterns after
+/// its name, so the type box held all of [`OPEN_EXTS`] in one line; a click on the box then hung the dialog, and with
+/// it the app (#5126). The other systems show the name alone and keep the list, which leaves out what cannot be opened.
+// NTMapp: from upstream #5444 (open there), kept to Windows.
+pub(super) fn open_filters_on(req: PickRequest, extensions: &[&str], windows: bool) -> PickRequest {
     if !extensions.is_empty() {
         return req.filter("Supported Files", extensions);
     }
-    OPEN_FILTERS.iter().fold(req.filter("All Formats", OPEN_EXTS), |req, (name, exts)| req.filter(*name, exts))
+    let all: &[&str] = if windows { &["*"] } else { OPEN_EXTS };
+    OPEN_FILTERS.iter().fold(req.filter("All Formats", all), |req, (name, exts)| req.filter(*name, exts))
 }
 
 /// `suggested` with a Netpbm subtype's extension (an opened .pgm) as the neutral .pnm, the name
