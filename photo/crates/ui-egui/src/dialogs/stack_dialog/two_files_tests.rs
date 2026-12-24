@@ -36,7 +36,7 @@ fn pngs(tag: &str, names: &[&str]) -> (String, Vec<String>) {
     (dir.to_string_lossy().into_owned(), paths)
 }
 
-fn harness() -> Harness<'static, Box<PhotocraftApp>> {
+pub(super) fn harness() -> Harness<'static, Box<PhotocraftApp>> {
     let files: Arc<dyn craft::host::Files> = Arc::new(ScriptedFiles::answering(vec![]));
     Harness::builder().with_size(vec2(1440.0, 900.0)).with_max_steps(64).build_eframe(move |cc| {
         PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
@@ -49,7 +49,7 @@ fn fields<'a>(h: &'a Harness<'_, Box<PhotocraftApp>>, id: DialogId) -> &'a Dialo
 }
 
 /// Puts `files` in the Files row (with Use: Files or Folder and `folder`) and lets the dialog redraw.
-fn source(h: &mut Harness<'_, Box<PhotocraftApp>>, id: DialogId, files: &[String], folder: Option<&str>) {
+pub(super) fn source(h: &mut Harness<'_, Box<PhotocraftApp>>, id: DialogId, files: &[String], folder: Option<&str>) {
     let ctx = h.ctx.clone();
     let value = json!({"files": files, "folder": folder.unwrap_or(""), "useFolder": folder.is_some()});
     h.state_mut().framework.dialogs.set_json_field(&ctx, id, "files", value).unwrap();

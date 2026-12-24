@@ -1116,7 +1116,8 @@ pub(crate) fn batch_preview(app: &mut PhotocraftApp, ui: &mut egui::Ui) -> bool 
 /// long filters): title, status, bar, percentage and elapsed time, Cancel. Appears after
 /// [`DIALOG_DELAY_MS`]; Esc cancels (see [`tick`]). A save shows it only when it runs in the
 /// foreground (Save in Background off), and then at once, so nothing can be clicked meanwhile; a
-/// background save shows its progress in the tab and the status bar instead.
+/// background save shows its progress in the tab and the status bar instead. Load Files into Stack
+/// locks no document; its progress shows here while the Home screen is up ([`stack_on_home`]).
 pub fn dialog(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     if let Some(job) = app.session.jobs().into_iter().find(|job| job.command == "file.automate.batch" && app.session.batch_interrupt_waiting(job.id)) {
         ask_batch_interrupt(app, job.id);
@@ -1125,7 +1126,7 @@ pub fn dialog(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let j = match foreground_save(app) {
         Some(j) => j,
         None => {
-            let Some(j) = app.session.active_job() else {
+            let Some(j) = app.session.active_job().or_else(|| stack_on_home(app)) else {
                 return;
             };
             // A save shows its progress in the tab and the status bar; so does a place, which
@@ -1165,6 +1166,13 @@ pub fn dialog(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     if matches!(out.closed, Some(CloseReason::Requested | CloseReason::Escape)) {
         cancel(app, j.id);
     }
+}
+
+/// Load Files into Stack while the Home screen is up, which draws no status bar to follow the job in.
+// NTMapp: ours, beside upstream #27875.
+fn stack_on_home(app: &mut PhotocraftApp) -> Option<JobInfo> {
+    let j = app.session.jobs().into_iter().find(|j| j.command == crate::stack_dialog::COMMAND)?;
+    app.home_screen_up().then_some(j)
 }
 
 /// Tag of the Batch question: the job it decides.
