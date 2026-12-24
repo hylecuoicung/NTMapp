@@ -1,0 +1,199 @@
+name: "Checks: every test of both apps"
+
+# Every test of both apps on Linux, spread over many machines, so a change can be checked before a
+# Windows test build or a release. It builds nothing for people and publishes nothing.
+# It starts by hand, or when a branch named check/<anything> is pushed. "editor" or "photo" in the
+# branch name leaves the other app out; "windows" in it adds the Windows machines.
+on:
+  push:
+    branches: ['check/**']
+  workflow_dispatch:
+    inputs:
+      app:
+        description: 'What to check.'
+        type: choice
+        options: [both, editor, photo]
+        default: both
+      windows:
+        description: 'Also build and run the tests on Windows (about an hour more).'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: checks-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  NTM_BRAND: pixel
+  CARGO_TERM_COLOR: never
+  CARGO_INCREMENTAL: "0"
+  CARGO_NET_RETRY: "10"
+  # test programs without debug data: a third of the size; a panic still names its file and line
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_STRIP: symbols
+  RAYON_NUM_THREADS: "4"
+  PHOTOCRAFT_NO_PRINT: "1"
+  LPDEST: photocraft-no-such-printer
+  LINUX_PACKAGES: >-
+    pkg-config libxkbcommon-dev libwayland-dev libx11-dev libxcb1-dev libxcursor-dev libxrandr-dev
+    libxi-dev libgl1-mesa-dev libgtk-3-dev libfontconfig1-dev libfreetype-dev libasound2-dev
+    libvulkan1 mesa-vulkan-drivers
+
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    outputs:
+      apps: ${{ steps.plan.outputs.apps }}
+      tests: ${{ steps.plan.outputs.tests }}
+      windows: ${{ steps.plan.outputs.windows }}
+    steps:
+      - id: plan
+        env:
+          APP: ${{ inputs.app }}
+          WINDOWS: ${{ inputs.windows }}
+          BRANCH: ${{ github.ref_name }}
+        run: |
+          python3 - >> "$GITHUB_OUTPUT" <<'E'
+          import json, os
+          branch = os.environ["BRANCH"].lower()
+          app = os.environ["APP"] or ("editor" if "editor" in branch else "photo" if "photo" in branch else "both")
+          apps = ["editor", "photo"] if app == "both" else [app]
+          windows = os.environ["WINDOWS"] == "true" or "windows" in branch
+          shards = {"editor": 3, "photo": 5}
+          print("apps=" + json.dumps(apps))
+          print("tests=" + json.dumps([{"app": a, "shard": k, "of": shards[a]} for a in apps for k in range(1, shards[a] + 1)]))
+          print("windows=" + json.dumps(apps if windows else []))
+          E
+
+  lint:
+    needs: plan
+    strategy:
+      fail-fast: false
+      matrix:
+        app: ${{ fromJSON(needs.plan.outputs.apps) }}
+    name: lint (${{ matrix.app }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    defaults:
+      run:
+        working-directory: ${{ matrix.app }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Linux packages
+        run: sudo apt-get update -q && sudo apt-get install -qy --no-install-recommends $LINUX_PACKAGES
+      - name: Install Rust
+        run: rustup toolchain install stable --profile minimal -c clippy -c rustfmt && rustup show active-toolchain
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --workspace --all-targets --keep-going -- -D warnings
+      - name: Layers and assets
+        if: ${{ !cancelled() && matrix.app == 'editor' }}
+        run: cargo xtask layers && cargo xtask assets
+
+  build:
+    needs: plan
+    strategy:
+      fail-fast: false
+      matrix:
+        app: ${{ fromJSON(needs.plan.outputs.apps) }}
+    name: build the tests (${{ matrix.app }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    defaults:
+      run:
+        working-directory: ${{ matrix.app }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Linux packages
+        run: sudo apt-get update -q && sudo apt-get install -qy --no-install-recommends $LINUX_PACKAGES
+      - name: More swap for the big test programs
+        run: |
+          sudo fallocate -l 10G /mnt/checks-swap && sudo chmod 600 /mnt/checks-swap
+          sudo mkswap -q /mnt/checks-swap && sudo swapon /mnt/checks-swap; free -g; df -h / /mnt
+      - name: Install Rust
+        run: rustup toolchain install stable --profile minimal -c clippy -c rustfmt && rustup show active-toolchain
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest@0.9.150
+      - name: Build
+        run: |
+          skip=(); [ "$APP" = photo ] && skip=(--exclude photocraft-web --exclude photocraft-web-boot)
+          cargo nextest archive --locked --workspace "${skip[@]}" --lib --bins --tests --archive-file "$RUNNER_TEMP/tests.tar.zst"
+          ls -l "$RUNNER_TEMP/tests.tar.zst"; df -h /
+        env:
+          APP: ${{ matrix.app }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tests-${{ matrix.app }}
+          path: ${{ runner.temp }}/tests.tar.zst
+          retention-days: 1
+          compression-level: 0
+
+  test:
+    needs: [plan, build]
+    if: ${{ !cancelled() && needs.plan.result == 'success' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        part: ${{ fromJSON(needs.plan.outputs.tests) }}
+    name: test (${{ matrix.part.app }} ${{ matrix.part.shard }}/${{ matrix.part.of }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    defaults:
+      run:
+        working-directory: ${{ matrix.part.app }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Linux packages
+        run: sudo apt-get update -q && sudo apt-get install -qy --no-install-recommends $LINUX_PACKAGES
+      - name: Install Rust
+        run: rustup toolchain install stable --profile minimal && rustup show active-toolchain
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest@0.9.150
+      - uses: actions/download-artifact@v4
+        with:
+          name: tests-${{ matrix.part.app }}
+          path: ${{ runner.temp }}
+      - name: Test
+        run: |
+          # a test that hangs ends after ten minutes instead of holding the machine
+          printf '[profile.default]\nslow-timeout = { period = "60s", terminate-after = 10 }\n[profile.default.junit]\npath = "junit.xml"\n' > "$RUNNER_TEMP/limits.toml"
+          cargo nextest run --archive-file "$RUNNER_TEMP/tests.tar.zst" --workspace-remap . \
+            --tool-config-file "ntm:$RUNNER_TEMP/limits.toml" --no-fail-fast --status-level fail --final-status-level fail \
+            --partition "hash:${{ matrix.part.shard }}/${{ matrix.part.of }}"
+
+  windows:
+    needs: plan
+    if: ${{ needs.plan.outputs.windows != '[]' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        app: ${{ fromJSON(needs.plan.outputs.windows) }}
+    name: windows (${{ matrix.app }})
+    runs-on: windows-latest
+    timeout-minutes: 240
+    defaults:
+      run:
+        working-directory: ${{ matrix.app }}
+        shell: bash
+    env:
+      # one -L path per dependency: a short folder keeps the compiler's command line within the limit
+      CARGO_TARGET_DIR: 'D:\t'
+      CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER: rust-lld
+      CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: -Clink-arg=/OPT:NOICF -Clink-arg=/DEBUG:NONE
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust
+        run: rustup toolchain install stable --profile minimal -c clippy -c rustfmt && rustup show active-toolchain
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest@0.9.150
+      - name: Test
+        run: |
+          skip=(--exclude filmcraft-gpu); [ "${{ matrix.app }}" = photo ] && skip=(--exclude photocraft-web --exclude photocraft-web-boot --exclude photocraft-gpu)
+          printf '[profile.default]\nslow-timeout = { period = "60s", terminate-after = 10 }\n' > "$RUNNER_TEMP/limits.toml"
+          cargo nextest run --locked --workspace "${skip[@]}" --lib --bins --tests \
+            --tool-config-file "ntm:$(cygpath -m "$RUNNER_TEMP")/limits.toml" --no-fail-fast --status-level fail --final-status-level fail
