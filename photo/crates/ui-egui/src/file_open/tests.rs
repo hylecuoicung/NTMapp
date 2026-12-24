@@ -478,7 +478,9 @@ fn open_paths_reports_each_failure_without_panicking() {
     assert_eq!(n, 0);
     assert!(app.session.documents().is_empty());
     assert!(app.ui.status_error);
-    assert_eq!(open_error_messages(&app).len(), 4, "one modal alert per failure");
+    let messages = open_error_messages(&app);
+    assert_eq!(messages.len(), 1, "one grouped alert for the batch's failures: {messages:?}");
+    assert_eq!(messages[0].lines().count(), 4, "every failure is a line of it: {}", messages[0]);
     assert!(app.ui.notices.is_empty());
     // Bad control params error instead of panicking.
     let ctx = egui::Context::default();
@@ -871,6 +873,75 @@ fn a_background_place_that_fails_reports_it_and_the_queue_continues() {
     assert_eq!(layer_count(&app), layers + 1);
     assert_eq!(app.ui.transform.as_ref().and_then(|t| t.made), Some(crate::state::MadeLayer::Place));
     assert_eq!(app.ui.notices.iter().filter(|n| n.tone == craft::theme::variant::Tone::Bad).count(), 1);
+}
+
+/// #23908: opening more files than the background job limit queues the rest instead of failing
+/// them; they start as running opens end, and a queued file that cannot open reports once,
+/// grouped with its set's other failures.
+// NTMapp: from upstream #23920.
+#[test]
+fn batch_opens_past_the_job_limit_queue_instead_of_failing() {
+    let mut app = app_with_canvas();
+    let ctx = app.ctx().clone();
+    app.background_jobs = true;
+    let before = app.session.documents().len();
+    let dir = tempfile::Builder::new().prefix("photocraft-batch-limit-").tempdir().unwrap().keep();
+    let write = |name: &str| {
+        let path = dir.join(name);
+        std::fs::write(&path, png_bytes(800, 800)).unwrap();
+        path.to_string_lossy().into_owned()
+    };
+    let first: Vec<String> = (0..16).map(|i| write(&format!("img{i:02}.png"))).collect();
+    app.open_paths(&first);
+    // The second set starts while the first still runs: whatever has not finished is queued,
+    // never refused at the limit.
+    let mut second: Vec<String> = (16..20).map(|i| write(&format!("img{i:02}.png"))).collect();
+    second.push(dir.join("gone.png").to_string_lossy().into_owned());
+    app.open_paths(&second);
+    tick_until(&mut app, &ctx, |app| app.jobs.pending_opens.is_empty() && app.jobs.opens.is_empty());
+    assert_eq!(app.session.documents().len(), before + 20, "every queued file opened");
+    let messages = open_error_messages(&app);
+    assert_eq!(messages.len(), 1, "only the missing file reports, in one grouped alert: {messages:?}");
+    assert!(messages[0].contains("gone.png"), "{}", messages[0]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// NTMapp: a set opened while files of an earlier one still wait for their turn comes after them.
+#[test]
+fn a_set_opened_behind_waiting_files_keeps_their_order() {
+    let names: Vec<String> = (0..22).map(|i| format!("img{i:02}.png")).collect();
+    let (dir, paths) = files("behind-waiting", &names.iter().map(String::as_str).collect::<Vec<_>>(), &png_bytes(40, 40));
+    let (mut app, _) = app_with(Vec::new());
+    let ctx = app.ctx().clone();
+    app.background_jobs = true;
+    app.open_paths(&paths[..20]);
+    assert!(!app.jobs.pending_opens.is_empty(), "more files than open at once");
+    app.open_paths(&paths[20..]);
+    tick_until(&mut app, &ctx, |app| app.jobs.pending_opens.is_empty() && app.jobs.opens.is_empty());
+    assert_eq!(doc_names(&app), names);
+    assert!(app.jobs.batches.is_empty(), "nothing left opening");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// NTMapp: the files of a drop larger than the job limit wait and open too, one dropped on the tabs where it was
+/// dropped.
+#[test]
+fn files_dropped_past_the_job_limit_wait_and_open() {
+    let names: Vec<String> = (0..20).map(|i| format!("img{i:02}.png")).collect();
+    let (dir, paths) = files("drop-limit", &names.iter().map(String::as_str).collect::<Vec<_>>(), &png_bytes(40, 40));
+    let mut drops: Vec<_> = paths.iter().map(|p| dropped(p.clone(), Err("read from the path".into()))).collect();
+    let on_the_tabs = drops.split_off(19);
+    let (mut app, _) = app_with(Vec::new());
+    let ctx = app.ctx().clone();
+    app.background_jobs = true;
+    app.open_dropped(&ctx, drops, DropTo::Window);
+    app.open_dropped(&ctx, on_the_tabs, DropTo::Slot(0));
+    assert!(!app.jobs.pending_opens.is_empty(), "more files than open at once");
+    tick_until(&mut app, &ctx, |app| app.jobs.pending_opens.is_empty() && app.jobs.opens.is_empty());
+    assert_eq!(app.session.documents().len(), names.len(), "every file opened");
+    assert_eq!(doc_names(&app).first(), names.last(), "the file dropped before the first tab");
+    assert!(open_error_messages(&app).is_empty(), "{:?}", open_error_messages(&app));
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// Cancelling the place says so, places nothing and goes on with the queue.

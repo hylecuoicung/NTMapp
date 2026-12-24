@@ -779,6 +779,23 @@ fn raws_still_opening_in_the_background_join_the_filmstrip() {
     assert_eq!(tiles, app.session.documents().len(), "one tile per raw opened");
 }
 
+/// NTMapp: the dialog waits as well for a raw that is behind the job limit and has not started to open (upstream
+/// #23920 lets such files wait).
+#[test]
+fn raws_waiting_for_their_turn_to_open_join_the_filmstrip() {
+    let (mut app, dng) = raw_app();
+    let ctx = app.ctx().clone();
+    app.open_bytes("one.dng", &dng).unwrap();
+    let waiting = |path: &str| crate::jobs_ui::PendingOpen { path: path.into(), slot: None, order: None };
+    app.jobs.pending_opens.push_back(waiting("/photos/two.dng"));
+    take(&mut app, &ctx);
+    assert!(app.raw.is_none(), "the dialog waits for the second raw");
+    // A picture that is no raw does not hold it.
+    app.jobs.pending_opens = [waiting("/photos/two.png")].into();
+    take(&mut app, &ctx);
+    assert!(app.raw.is_some());
+}
+
 /// A raw whose Open fails stays in the filmstrip with its settings, and the dialog comes back
 /// for it; the raws that opened leave it.
 #[test]

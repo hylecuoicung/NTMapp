@@ -856,12 +856,7 @@ fn new_job<T: Send + 'static>(
     if s.jobs.pending.is_some() {
         return Err(EngineError::Other(format!("`{label}` started a second background job in one command")));
     }
-    #[cfg(not(target_arch = "wasm32"))]
-    s.reap_draining_jobs();
-    let admitted = s.jobs.running.len();
-    #[cfg(not(target_arch = "wasm32"))]
-    let admitted = admitted.saturating_add(s.jobs.draining.len());
-    if admitted >= MAX_BACKGROUND_JOBS {
+    if !s.job_slot_free() {
         return Err(EngineError::Other(format!(
             "too many background jobs ({MAX_BACKGROUND_JOBS}); wait for a running or cancelling job to finish before starting another"
         )));
@@ -1678,6 +1673,18 @@ impl Session {
     /// Is any job running? (Cheap: the UI asks every frame.)
     pub fn has_jobs(&self) -> bool {
         !self.jobs.running.is_empty()
+    }
+
+    /// Would another background job start now? At most `MAX_BACKGROUND_JOBS` run at a time, cancelled ones whose
+    /// worker has not returned included. (Cheap: the UI asks every frame while files wait to open.)
+    // NTMapp: moved out of `new_job` for the files waiting to open (upstream #23920).
+    pub fn job_slot_free(&mut self) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        self.reap_draining_jobs();
+        let admitted = self.jobs.running.len();
+        #[cfg(not(target_arch = "wasm32"))]
+        let admitted = admitted.saturating_add(self.jobs.draining.len());
+        admitted < MAX_BACKGROUND_JOBS
     }
 
     /// Running job `id`.
