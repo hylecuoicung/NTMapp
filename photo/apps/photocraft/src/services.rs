@@ -216,9 +216,8 @@ fn with_store<R>(store: &SharedRecovery, f: impl FnOnce(&mut RecoveryStore) -> R
 /// directory, so autosaves fail and nothing is recovered). Recovered documents keep their entries
 /// until a newer autosave replaces them or they're saved or closed (see [`RecoveryStore`]).
 fn recovery_services(dir: Option<PathBuf>) -> Services {
-    let recover_dir = dir.clone();
     let store: SharedRecovery = Rc::new(RefCell::new(dir.map(RecoveryStore::new)));
-    let (s1, s2, s4, s5) = (store.clone(), store.clone(), store.clone(), store.clone());
+    let (s1, s2, s3, s4, s5, s6) = (store.clone(), store.clone(), store.clone(), store.clone(), store.clone(), store.clone());
     Services {
         autosave: Some(Box::new(move |doc: &Arc<Document>, revision: u64, path: Option<&str>| {
             with_store(&s1, |s| s.autosave_checked(doc, revision, path.map(str::to_string)))?
@@ -229,8 +228,9 @@ fn recovery_services(dir: Option<PathBuf>) -> Services {
             let _ = with_store(&s2, |s| s.discard(id));
         })),
         recover: Some(Box::new(move || {
-            let Some(dir) = recover_dir.as_ref() else { return Vec::new() };
-            photocraft_format::list_recovery(dir)
+            // NTMapp: listed by the store, which remembers the entries for `discard_recovery_entry`.
+            with_store(&s6, RecoveryStore::list)
+                .unwrap_or_default()
                 .into_iter()
                 .map(|e| Recoverable {
                     key: e.info.key.clone(),
@@ -243,6 +243,8 @@ fn recovery_services(dir: Option<PathBuf>) -> Services {
         adopt_autosave: Some(Box::new(move |id: u64, key: &str| {
             let _ = with_store(&store, |s| s.adopt(id, key));
         })),
+        // NTMapp: from upstream #22362 (open there).
+        discard_recovery_entry: Some(Box::new(move |key: &str| with_store(&s3, |s| s.discard_entry(key))?)),
         ..Default::default()
     }
 }

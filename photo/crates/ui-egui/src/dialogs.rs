@@ -552,6 +552,7 @@ pub(crate) const PROMPTS: &[PromptRow] = &[
     delete_group_alert::answer,
     delete_layer_prompt::answer,
     mask_trash_prompt::answer,
+    recovery_failed_prompt::answer,
     disk_change_prompt::answer,
     rasterize_prompt::answer,
     crate::tools::perspective_crop_ui::answer,
@@ -1011,6 +1012,7 @@ pub(crate) mod pattern_fill_ui;
 pub mod preset_group_prompt;
 pub mod rasterize_prompt;
 pub(crate) mod raw_options_ui;
+pub(crate) mod recovery_failed_prompt;
 pub(crate) mod replace_layer_mask_prompt;
 pub(crate) mod replace_vector_mask_prompt;
 #[cfg(test)]
