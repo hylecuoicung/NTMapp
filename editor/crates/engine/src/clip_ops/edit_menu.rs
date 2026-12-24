@@ -220,9 +220,13 @@ fn wants_effect(sel: &AttrSel, e: &filmcraft_project::EffectInstance) -> bool {
 pub(super) fn paste_attributes(s: &mut Session, p: &Value) -> Result<Value> {
     let sel = attr_sel(p);
     let scale = bool_p(p, "scaleTimes").unwrap_or(true);
-    let src_v = s.state.clipboard.iter().find(|c| c.0 == TrackKind::Video).map(|c| c.2.clone());
+    let mut src_v = s.state.clipboard.iter().find(|c| c.0 == TrackKind::Video).map(|c| c.2.clone());
     let src_a = s.state.clipboard.iter().find(|c| c.0 == TrackKind::Audio).map(|c| c.2.clone());
     let targets = with_links(s, &clips_p(s, p));
+    // NTMapp: from upstream #6946 (open there).
+    if let (Some(c), Some(q)) = (&mut src_v, s.active_sequence()) {
+        filmcraft_edit::frame_size::keep_place(c, s.state.clipboard_frame, (q.settings.width, q.settings.height));
+    }
     let n = s.edit_sequence("Paste Attributes", |q, _, _| {
         let mut n = 0;
         for c in &targets {
