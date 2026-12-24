@@ -615,6 +615,7 @@ mod tests {
             )),
             par: (1, 1),
             reorder: 0,
+            h264_poc_type: Some(0),
         };
         let layout = layout(&info).expect("a layout");
         assert_eq!(layout.pixel_format, NV12_VIDEO, "the VUI says video range");

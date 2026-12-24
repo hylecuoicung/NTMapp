@@ -12,6 +12,7 @@
 //! - **Ingest.** With ingest enabled, `file.import` copies (verified by fingerprint), transcodes
 //!   and/or creates proxies.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -22,7 +23,7 @@ use filmcraft_time::{Tick, TimeRange};
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use crate::commands::{CommandSpec, always, bad, bool_p, str_p, u64_p};
+use crate::commands::{CommandSpec, always, bad, bool_p, str_p, target_items_p, u64_p};
 use crate::{EngineError, Result, Session};
 
 /// A proxy / transcode preset.
@@ -315,14 +316,18 @@ pub fn frame_count(clip: &MediaClip, range: Option<TimeRange>) -> u64 {
     if clip.info.video.is_none() { 1 } else { rate.frame_at(d).max(1) as u64 }
 }
 
-/// `<dir>/<stem><suffix>.<ext>`, numbered when the name is taken.
-pub fn unique_path(dir: &Path, stem: &str, suffix: &str, ext: &str, taken: &[String]) -> PathBuf {
+// NTMapp: from upstream #7039 (open there).
+/// `<dir>/<stem><suffix>.<ext>`, or without the dot when `ext` is empty; numbered when the name is taken: on the disk, or
+/// by one of the paths in `given`, to which the new one is added. They are kept in lowercase, as names that differ only in
+/// case are one file on many volumes.
+pub fn unique_path(dir: &Path, stem: &str, suffix: &str, ext: &str, given: &mut HashSet<String>) -> PathBuf {
+    let ext = if ext.is_empty() { String::new() } else { format!(".{ext}") };
     let mut n = 1;
     loop {
-        let name = if n == 1 { format!("{stem}{suffix}.{ext}") } else { format!("{stem}{suffix} {n}.{ext}") };
+        let name = if n == 1 { format!("{stem}{suffix}{ext}") } else { format!("{stem}{suffix} {n}{ext}") };
         let p = dir.join(name);
         // a dangling symbolic link is taken too: writing through it would create the file where it points
-        if std::fs::symlink_metadata(&p).is_err() && !taken.contains(&p.to_string_lossy().into_owned()) {
+        if std::fs::symlink_metadata(&p).is_err() && given.insert(p.to_string_lossy().to_lowercase()) {
             return p;
         }
         n += 1;
@@ -968,7 +973,8 @@ pub fn commands() -> Vec<CommandSpec> {
             params: r#"{"items":[id]?}"#,
             enabled: has_file_media,
             run: |s, p| {
-                let items = items_param(s, p);
+                // NTMapp: from upstream #6494.
+                let items = target_items_p(p, "media.detachProxies")?.unwrap_or_else(|| s.state.project_selection.clone());
                 let n = s.edit("Detach Proxies", |proj, _| {
                     let mut n = 0;
                     for i in &items {

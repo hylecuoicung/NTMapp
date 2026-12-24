@@ -77,6 +77,89 @@ fn mjpeg_mov_roundtrip() {
     }
 }
 
+/// The files in `dir` and what is in them.
+fn files_in(dir: &str) -> std::collections::BTreeMap<String, Vec<u8>> {
+    std::fs::read_dir(dir).unwrap().flatten().map(|e| (e.file_name().to_string_lossy().into_owned(), std::fs::read(e.path()).unwrap())).collect()
+}
+
+/// NTMapp: an export takes the names it writes to only once all of it is there (#2793): cancelled
+/// while it writes, it leaves the earlier files as they were and nothing of its own.
+#[test]
+fn a_cancelled_export_leaves_the_earlier_files_as_they_were() {
+    let (p, seq, m) = project();
+    let dir = tmp("cancelled-over-earlier");
+    for (format, path, written) in [
+        (Format::Mjpeg, "clip.mov", &["clip.mov"][..]),
+        (Format::Wav, "clip.wav", &["clip.wav"]),
+        (Format::Gif, "clip.gif", &["clip.gif"]),
+        (Format::MxfOpAtom, "clip.mxf", &["clip.mxf", "clip_A1.mxf", "clip_A2.mxf"]),
+        (Format::PngSequence, "clip.png", &["clip000.png", "clip023.png"]),
+    ] {
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        for name in written.iter().chain(&["clip.srt"]) {
+            std::fs::write(format!("{dir}/{name}"), b"earlier").unwrap();
+        }
+        let earlier = files_in(&dir);
+        // two threads: batches of two frames, so that some are still to come once it writes
+        let captions = (format!("{dir}/clip.srt"), Arc::from(&b"captions"[..]));
+        let s = ExportSettings { format, path: format!("{dir}/{path}"), max_threads: 2, side_files: vec![captions], ..Default::default() };
+
+        // cancelled by the first source asked for once the export has a file of its own (a GIF has
+        // none before its last frame)
+        let cancelled = Progress::default();
+        let cancel_once_writing = |item| {
+            if format == Format::Gif || std::fs::read_dir(&dir).unwrap().count() > earlier.len() {
+                cancelled.cancel.store(true, Ordering::Relaxed);
+            }
+            m.source(item)
+        };
+        let r = export(&p, seq, &s, &cancel_once_writing, &cancelled);
+        assert!(matches!(r, Err(ExportError::Cancelled)), "{format:?}: {r:?}");
+        assert!(!cancelled.finished.load(Ordering::Relaxed));
+        assert!(files_in(&dir) == earlier, "{format:?}: {:?}", files_in(&dir).keys());
+
+        // left alone, it replaces them and leaves nothing else
+        let r = export(&p, seq, &s, &m, &Progress::default()).unwrap();
+        let mut now = files_in(&dir);
+        assert!(earlier.keys().all(|name| now[name] != b"earlier"), "{format:?}");
+        assert_eq!(now.remove("clip.srt").unwrap(), b"captions");
+        assert_eq!(now.len(), if format == Format::PngSequence { 24 } else { written.len() }, "{format:?}: {:?}", now.keys());
+        assert_eq!(now.values().map(|v| v.len() as u64).sum::<u64>(), r.bytes, "{format:?}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// NTMapp: a file that may not be written refuses the export before anything is rendered: replacing
+/// it needs the right to its folder only, and Windows would refuse that after the whole render.
+#[cfg(unix)]
+#[test]
+fn an_export_over_a_write_protected_file_is_refused_before_it_renders() {
+    use std::os::unix::fs::PermissionsExt;
+    let (p, seq, m) = project();
+    let dir = tmp("write-protected");
+    std::fs::create_dir_all(&dir).unwrap();
+    for (format, path, protected) in [(Format::Mjpeg, "clip.mov", "clip.mov"), (Format::PngSequence, "clip.png", "clip003.png")] {
+        let file = format!("{dir}/{protected}");
+        std::fs::write(&file, b"earlier").unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o444)).unwrap();
+        if std::fs::OpenOptions::new().write(true).open(&file).is_ok() {
+            return; // root may write it all the same
+        }
+        let rendered = std::sync::atomic::AtomicBool::new(false);
+        let watched = |item| {
+            rendered.store(true, Ordering::Relaxed);
+            m.source(item)
+        };
+        let s = ExportSettings { format, path: format!("{dir}/{path}"), ..Default::default() };
+        let r = export(&p, seq, &s, &watched, &Progress::default());
+        assert!(matches!(&r, Err(ExportError::Io(e)) if e.contains(protected)), "{r:?}");
+        assert!(!rendered.load(Ordering::Relaxed), "{format:?} rendered first");
+        assert_eq!(std::fs::read(&file).unwrap(), b"earlier");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// The export result says which encoder wrote the file, so a file the hardware encoder
 /// declined - and the software encoder took instead - is visible (#3952).
 #[test]
@@ -228,6 +311,41 @@ fn timecode_track_starts_at_the_sequence_start_time_and_names_the_reel() {
         assert_eq!(filmcraft_codecs::open_bytes(name, bytes).unwrap().info().start_timecode, Some(107_892), "{name}");
         export(&p, seq, &ExportSettings { format, path: path.clone(), ..Default::default() }, &m, &Progress::default()).unwrap();
         assert_eq!(timecode(&path), None, "{name}: no timecode track unless asked for");
+    }
+}
+
+/// NTMapp: an exported movie says when it was made wherever it holds a date (#6194): the 0 the
+/// writer leaves means 1904, and some apps refuse such a file. Nothing else in it changes.
+#[test]
+fn a_movie_says_when_it_was_made() {
+    use filmcraft_isobmff::boxes::{BoxIter, BoxRef};
+    /// Where the dates of a movie, of its tracks and of their media are in `file[range]`.
+    fn date_places(file: &[u8], range: std::ops::Range<usize>) -> Vec<usize> {
+        let inside = |b: BoxRef<'_>| match &b.kind.0 {
+            b"moov" | b"trak" | b"mdia" => date_places(file, b.payload_range()),
+            // after the version and the flags
+            b"mvhd" | b"tkhd" | b"mdhd" => vec![b.payload_range().start + 4],
+            _ => vec![],
+        };
+        BoxIter::within(file, range).flat_map(|b| inside(b.unwrap())).collect()
+    }
+    let (p, seq, m) = project();
+    // 24 December 2026, 10:00 UTC, counted from 1970 and, as made and as last changed, from 1904
+    let (unix, in_file) = (1_798_106_400, [3_880_951_200u32.to_be_bytes(); 2].concat());
+    for (format, name, tracks) in [(Format::Mjpeg, "dated.mov", 3), (Format::H264, "dated.mp4", 3), (Format::Aac, "dated.m4a", 1)] {
+        let movie = |created| {
+            let s = ExportSettings { format, path: tmp(name), timecode_track: true, created, ..Default::default() };
+            export(&p, seq, &s, &m, &Progress::default()).unwrap();
+            std::fs::read(&s.path).unwrap()
+        };
+        let mut dated = movie(Some(unix));
+        let places = date_places(&dated, 0..dated.len());
+        assert_eq!(places.len(), 1 + 2 * tracks, "{name}");
+        for at in places {
+            assert_eq!(dated[at..at + 8], in_file, "{name}");
+            dated[at..at + 8].fill(0);
+        }
+        assert!(dated == movie(None), "{name}: more than its dates changed");
     }
 }
 

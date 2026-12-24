@@ -199,14 +199,14 @@ pub fn quick_export(app: &mut FilmcraftApp, ui: &mut egui::Ui, opener: &egui::Re
         app.pick_ui(request, |app, picked| {
             if let Some(path) = picked.first_path() {
                 app.ui.export.quick_path = path.to_string_lossy().to_string();
+                // NTMapp: the dialog asked before it gave the name of a file that is there
+                app.ui.export.started.asked = Some(app.ui.export.quick_path.clone());
             }
         });
     }
     if go && !busy {
-        match app.session.execute("export.quick", json!({"preset": app.ui.export.quick_preset, "path": app.ui.export.quick_path})) {
-            Ok(v) => app.ui.status = tlf!("Quick Export: {path}", path = v["path"].as_str().unwrap_or("")),
-            Err(e) => app.ui.status = e.to_string(),
-        }
+        let p = json!({"preset": app.ui.export.quick_preset, "path": app.ui.export.quick_path});
+        super::start::start(app, ui.ctx(), "export.quick", p);
         close = true;
     }
     if close {

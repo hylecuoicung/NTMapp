@@ -651,10 +651,11 @@ impl Exporter {
                     // Upload services and progressive players need the MP4 metadata before media.
                     // The muxer relocates data in bounded chunks and adjusts every sample offset.
                     let w = if self.brand == Brand::Mp4 { mux.finish_faststart() } else { mux.finish() }.map_err(|e| ExportError::Io(e.to_string()))?;
-                    (w.finish(&self.settings)?, Vec::new())
+                    (w.finish_movie(&self.settings)?, Vec::new())
                 }
             },
         };
+        crate::output::write_side_files(&self.settings)?;
         note_stage(Stage::Finish, finishing.elapsed());
         let secs = self.t0.elapsed().as_secs_f64();
         let nframes = self.frames();

@@ -1,5 +1,6 @@
 use super::format::ExportSettings;
-use super::{Arc, ExportError, Mutex, PoisonError, Result, Write, pcm};
+use super::staged::{self, Staged};
+use super::{Arc, ExportError, Mutex, PoisonError, Result, Write, movie_date, pcm};
 
 /// Receives in-memory export output: `(path, bytes)` per finished file.
 #[derive(Clone)]
@@ -19,7 +20,9 @@ pub(crate) enum AudioWriter {
 
 /// An export's output file: on disk, or in memory for an [`OutputSink`].
 pub(crate) enum Out {
-    File(std::io::BufWriter<std::fs::File>),
+    /// NTMapp: with the place a temporary file takes once it is complete ([`Staged`]). After the
+    /// file, which is closed before `Staged` removes it.
+    File(std::io::BufWriter<std::fs::File>, Option<Staged>),
     Mem(std::io::Cursor<Vec<u8>>),
 }
 
@@ -27,7 +30,7 @@ impl Out {
     pub(crate) fn create(settings: &ExportSettings) -> Result<Out> {
         if let Some(file) = &settings.output_file {
             let file = file.try_clone().map_err(|e| ExportError::Io(e.to_string()))?;
-            return Ok(Out::File(std::io::BufWriter::new(file)));
+            return Ok(Out::File(std::io::BufWriter::new(file), None));
         }
         Out::create_path(settings, &settings.path)
     }
@@ -41,16 +44,28 @@ impl Out {
             && let Some(file) = &settings.output_file
         {
             let file = file.try_clone().map_err(|e| ExportError::Io(e.to_string()))?;
-            return Ok(Out::File(std::io::BufWriter::new(file)));
+            return Ok(Out::File(std::io::BufWriter::new(file), None));
         }
-        let f = std::fs::OpenOptions::new()
-            .read(settings.format.is_mp4_with(settings.effective_multiplexer()))
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .open(path)
-            .map_err(|e| ExportError::Io(format!("{path}: {e}")))?;
-        Ok(Out::File(std::io::BufWriter::new(f)))
+        let read = settings.format.is_mp4_with(settings.effective_multiplexer());
+        // NTMapp: written beside `path`, which keeps an earlier file until this one is complete
+        let (f, staged) = match staged::replaceable(path) {
+            Some(target) => {
+                staged::clear_left_over(&target);
+                // read back to find where a movie holds its dates (`finish_movie`)
+                let dated = settings.created.is_some() && matches!(settings.format.extension(), "mp4" | "mov" | "m4a");
+                Staged::create(target, read || dated).map(|(f, staged)| (f, Some(staged)))
+            }
+            None => std::fs::OpenOptions::new().read(read).write(true).create(true).truncate(true).open(path).map(|f| (f, None)),
+        }
+        .map_err(|e| ExportError::Io(format!("{path}: {e}")))?;
+        Ok(Out::File(std::io::BufWriter::new(f), staged))
+    }
+
+    /// NTMapp: everything is written: have it all in the file, so that what can still fail does so
+    /// before the first of several files takes its place.
+    pub(crate) fn complete(&mut self) -> Result<()> {
+        let Out::File(w, staged) = self else { return Ok(()) };
+        w.flush().and_then(|()| staged.as_ref().map_or(Ok(()), |s| s.complete(w.get_ref()))).map_err(|e| ExportError::Io(e.to_string()))
     }
 
     /// Flush (and hand in-memory output to the sink); returns the file size.
@@ -58,10 +73,21 @@ impl Out {
         self.finish_path(settings, &settings.path)
     }
 
-    pub(crate) fn finish_path(self, settings: &ExportSettings, path: &str) -> Result<u64> {
+    /// NTMapp: [`Out::finish`] of an MPEG-4 or QuickTime file, which says when it was made.
+    pub(crate) fn finish_movie(mut self, settings: &ExportSettings) -> Result<u64> {
+        if let Some(date) = settings.created {
+            movie_date::write_date(&mut self, date).map_err(|e| ExportError::Io(e.to_string()))?;
+        }
+        self.finish(settings)
+    }
+
+    pub(crate) fn finish_path(mut self, settings: &ExportSettings, path: &str) -> Result<u64> {
+        self.complete()?;
         match self {
-            Out::File(mut w) => {
-                w.flush().map_err(|e| ExportError::Io(e.to_string()))?;
+            Out::File(w, staged) => {
+                // closed before it is moved: Windows moves no open file
+                drop(w);
+                staged.map_or(Ok(()), Staged::put)?;
                 Ok(std::fs::metadata(path).map(|m| m.len()).unwrap_or(0))
             }
             Out::Mem(c) => write_output(settings, path, c.into_inner()),
@@ -108,22 +134,31 @@ pub(crate) fn write_output(settings: &ExportSettings, path: &str, data: Vec<u8>)
                 Err(std::io::Error::other(format!("{path} was replaced while the export was written; the export was not saved there")))
             }
         })(),
-        (None, _) => std::fs::write(path, &data),
+        // NTMapp: a file already at `path` stays until this one is complete
+        (None, _) => match staged::replaceable(path) {
+            Some(target) => return Staged::holding(target, &data).map_err(|e| ExportError::Io(format!("{path}: {e}")))?.put().map(|()| n),
+            None => std::fs::write(path, &data),
+        },
     }
     .map_err(|e| ExportError::Io(e.to_string()))?;
     Ok(n)
 }
 
+/// NTMapp: write [`ExportSettings::side_files`], now that the export itself is in place.
+pub(crate) fn write_side_files(settings: &ExportSettings) -> Result<()> {
+    settings.side_files.iter().try_for_each(|(path, data)| write_output(settings, path, data.to_vec()).map(|_| ()))
+}
+
 impl Write for Out {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
         match self {
-            Out::File(w) => w.write(buf),
+            Out::File(w, _) => w.write(buf),
             Out::Mem(w) => w.write(buf),
         }
     }
     fn flush(&mut self) -> std::io::Result<()> {
         match self {
-            Out::File(w) => w.flush(),
+            Out::File(w, _) => w.flush(),
             Out::Mem(w) => w.flush(),
         }
     }
@@ -132,7 +167,7 @@ impl Write for Out {
 impl std::io::Seek for Out {
     fn seek(&mut self, pos: std::io::SeekFrom) -> std::io::Result<u64> {
         match self {
-            Out::File(w) => w.seek(pos),
+            Out::File(w, _) => w.seek(pos),
             Out::Mem(w) => w.seek(pos),
         }
     }
@@ -141,7 +176,7 @@ impl std::io::Seek for Out {
 impl std::io::Read for Out {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
         match self {
-            Out::File(w) => {
+            Out::File(w, _) => {
                 // Fast-start muxing reads media back to shift it in place. Commit buffered
                 // writes before reading through the same file handle and cursor.
                 w.flush()?;

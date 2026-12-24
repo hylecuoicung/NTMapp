@@ -27,7 +27,7 @@ use std::sync::atomic::Ordering;
 
 use filmcraft_export::presets::{DEFAULT_PRESET, preset_key};
 use filmcraft_export::{BitrateMode, ExportPreset, ExportSettings, Format, GpuRendering, HardwareEncoding};
-use filmcraft_project::{ItemId, Project};
+use filmcraft_project::{ItemId, MediaRef, Project};
 use filmcraft_time::{FrameRate, Tick, TimeRange};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -503,10 +503,10 @@ fn output_path(s: &Session, p: &Value, seq: ItemId, settings: &ExportSettings, s
     }
 }
 
-/// Write the caption sidecar (`settings.caption_sidecar`) next to `path` for `range` of `seq`.
-/// Returns what `captions.export` reports for the file: `path`, `format`, `captions` and `warnings`
-/// (what the format could not hold as it is).
-fn write_sidecar(s: &Session, project: &Project, seq: ItemId, settings: &ExportSettings) -> Result<Option<Value>> {
+/// The caption sidecar (`settings.caption_sidecar`) next to the export of `settings.range` of `seq`: its
+/// path, its bytes, and what `captions.export` reports for the file: `path`, `format`, `captions`
+/// and `warnings` (what the format could not hold as it is).
+fn sidecar(project: &Project, seq: ItemId, settings: &ExportSettings) -> Result<Option<(String, Vec<u8>, Value)>> {
     let Some(kind) = settings.caption_sidecar.as_deref() else { return Ok(None) };
     let q = project.sequence(seq).ok_or(EngineError::NoSequence)?;
     let Some(track) = q.caption_tracks.first() else { return Ok(None) };
@@ -534,14 +534,101 @@ fn write_sidecar(s: &Session, project: &Project, seq: ItemId, settings: &ExportS
     );
     let warnings = filmcraft_captions::charset_warnings(&doc, format, opts);
     let bytes = filmcraft_captions::write(&doc, format, opts);
-    let ext = if format == filmcraft_captions::Format::WebVtt { "vtt" } else { kind };
-    let path = format!("{}.{ext}", settings.path.rsplit_once('.').map_or(settings.path.as_str(), |x| x.0));
-    s.services.write_file(&path, &bytes).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
-    Ok(Some(json!({"path": path, "format": format.name(), "captions": doc.cues.len(), "warnings": warnings})))
+    let path = sidecar_path(settings, kind);
+    let report = json!({"path": path, "format": format.name(), "captions": doc.cues.len(), "warnings": warnings});
+    Ok(Some((path, bytes, report)))
+}
+
+/// The name of the caption sidecar of kind `kind` (`srt`, `vtt`, …) beside the export.
+fn sidecar_path(settings: &ExportSettings, kind: &str) -> String {
+    let ext = if filmcraft_captions::Format::from_name(kind) == Some(filmcraft_captions::Format::WebVtt) { "vtt" } else { kind };
+    format!("{}.{ext}", settings.path.rsplit_once('.').map_or(settings.path.as_str(), |x| x.0))
+}
+
+/// NTMapp: the files an export of `seq` writes ([`filmcraft_export::output_files`]) and its caption
+/// sidecar.
+fn output_files(project: &Project, seq: ItemId, settings: &ExportSettings) -> Vec<String> {
+    let mut files = filmcraft_export::output_files(project, seq, settings);
+    let captioned = project.sequence(seq).is_some_and(|q| !q.caption_tracks.is_empty());
+    files.extend(settings.caption_sidecar.as_deref().filter(|_| captioned).map(|kind| sidecar_path(settings, kind)));
+    files
+}
+
+/// NTMapp: refuse to write over a file that is media in the project now or in the version `project`
+/// of it (upstream issue #2793): the export would replace the footage it is made from.
+pub(crate) fn refuse_own_media(s: &Session, project: &Project, files: &[String]) -> Result<()> {
+    if s.services.export_in_memory() {
+        return Ok(());
+    }
+    let Some((file, name)) = own_media(s, project, files).or_else(|| own_media(s, &s.project, files)) else { return Ok(()) };
+    Err(EngineError::Other(format!(
+        "{file} is used in this project as “{name}”: exporting there would replace the project's own media. Choose another file name."
+    )))
+}
+
+/// The first of `files` that is there and is the media or the proxy of an item of `project`, and that
+/// item's name. A project has thousands of items, often on a network share, so only those whose file
+/// has the same name are looked at on the disk.
+fn own_media(s: &Session, project: &Project, files: &[String]) -> Option<(String, String)> {
+    let name = |p: &str| file_name(p).to_lowercase();
+    // where a path leads, in the file system's own spelling; its text where the drive cannot tell (some RAM disks)
+    let real = |p: &str| {
+        let path = std::fs::canonicalize(p).or_else(|_| std::path::absolute(p)).unwrap_or_else(|_| PathBuf::from(p)).to_string_lossy().into_owned();
+        if cfg!(windows) { path.to_lowercase() } else { path }
+    };
+    let there: Vec<(&String, String)> = files.iter().filter(|f| Path::new(f.as_str()).exists()).map(|f| (f, real(f))).collect();
+    if there.is_empty() {
+        return None;
+    }
+    let is = |path: &str, read: Option<&str>| {
+        let names = [name(path), read.map(name).unwrap_or_default()];
+        there.iter().find(|(f, at)| names.iter().any(|n| *n == name(f) || *n == name(at)) && real(path) == *at)
+    };
+    // an image sequence stores its first still only, and every later number beside it is a frame of it
+    let is_frame = |first: &str| {
+        let numbered = filmcraft_media::sequence::Numbered::parse(first)?;
+        let folder = |p: &str| Path::new(p).parent().map(|d| real(&d.to_string_lossy()));
+        let is_later = |p: &str| numbered.number_of(&file_name(p)).is_some_and(|n| n >= numbered.number);
+        there.iter().find(|(f, _)| is_later(f) && folder(f) == folder(first))
+    };
+    project.items.values().find_map(|item| {
+        let m = item.as_media()?;
+        let path = |media: &MediaRef| match media {
+            MediaRef::File { path } => Some(s.media.follow(path).unwrap_or_else(|_| path.clone())),
+            MediaRef::Generator(_) => None,
+        };
+        let sequence = m.info.kind == filmcraft_media::MediaKind::ImageSequence;
+        let read = m.last_read.as_ref().map(|r| r.file.as_str());
+        let media = path(&m.media).and_then(|p| is(&p, read).or_else(|| sequence.then(|| is_frame(&p)).flatten()));
+        let (file, _) = media.or_else(|| m.proxy.as_ref().and_then(path).and_then(|p| is(&p, None)))?;
+        Some(((*file).clone(), item.name.clone()))
+    })
+}
+
+/// NTMapp: the files that are there and that the export command `cmd` would replace with the parameters
+/// `p`, for the app to ask about first. None when it would be refused: the command says why itself.
+pub fn replaces(s: &Session, cmd: &str, p: &Value) -> Vec<String> {
+    if s.services.export_in_memory() {
+        return Vec::new();
+    }
+    let files = || -> Result<Vec<String>> {
+        let quick = quick_params(s, p).1;
+        let p = if cmd == "export.quick" { &quick } else { p };
+        let (seq, _, mut settings, _) = planned(s, p, cmd)?;
+        if cmd == "export.queue.add"
+            && let Some(path) = QueueClaims::of(s, None).free_path(s, &s.project, seq, &settings)
+        {
+            settings.path = path;
+        }
+        let files = output_files(&s.project, seq, &settings);
+        refuse_own_media(s, &s.project, &files)?;
+        Ok(files)
+    };
+    files().unwrap_or_default().into_iter().filter(|f| Path::new(f).exists()).collect()
 }
 
 /// Run an export of `seq` in `project` as a background job (or now, with `wait`); returns the job id
-/// and the caption sidecar it wrote first, as [`write_sidecar`] reports it.
+/// and the caption sidecar it writes last, as [`sidecar`] reports it.
 pub fn spawn_export(
     s: &mut Session,
     project: Arc<Project>,
@@ -559,10 +646,17 @@ pub fn spawn_export(
         let services = s.services.clone();
         settings.sink = Some(filmcraft_export::OutputSink(Arc::new(move |path: &str, data: Vec<u8>| services.write_file(path, &data))));
     }
+    // NTMapp: a queued export renders the project as it was when it was queued; media imported since counts too
+    refuse_own_media(s, &project, &output_files(&project, seq, &settings))?;
+    let sidecar = sidecar(&project, seq, &settings)?.map(|(path, bytes, report)| {
+        settings.side_files.push((path, bytes.into()));
+        report
+    });
+    // NTMapp: some apps refuse a movie that does not say when it was made (#6194)
+    settings.created = u64::try_from(crate::autosave::unix_now()).ok().filter(|now| *now > 0);
     if let Some(dir) = Path::new(&settings.path).parent().filter(|d| !d.as_os_str().is_empty() && !s.services.export_in_memory()) {
         let _ = std::fs::create_dir_all(dir);
     }
-    let sidecar = write_sidecar(s, &project, seq, &settings)?;
     let id = s.next_job_id();
     let job = crate::Job::new(id, label, kind);
     // Export always renders full-resolution media, whatever the proxy toggle says, from its own
@@ -658,18 +752,25 @@ fn output_json(out: &mut Value, path: &str, files: Option<(String, String)>) {
     }
 }
 
+/// What a command that exports one sequence is asked for with `p`: the sequence, the preset, the
+/// settings with their range and path, and the range's warnings.
+fn planned(s: &Session, p: &Value, cmd: &str) -> Result<(ItemId, Option<ExportPreset>, ExportSettings, Vec<&'static str>)> {
+    let seq = sequence_param(s, p, cmd)?;
+    let (preset, mut settings) = settings_from_params(s, p, cmd)?;
+    let (range, warnings) = range_with_warnings(s, &s.project, seq, p.get("range"), p, cmd)?;
+    settings.range = range;
+    settings.path = output_path(s, p, seq, &settings, None);
+    Ok((seq, preset, settings, warnings))
+}
+
 /// `file.exportMedia`: export the active (or `sequence`) sequence now.
 pub fn export_media(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "file.exportMedia";
-    let seq = sequence_param(s, p, cmd)?;
-    let (preset, mut settings) = settings_from_params(s, p, cmd)?;
+    let (seq, preset, settings, warnings) = planned(s, p, cmd)?;
     if str_p(p, "path").is_none() {
         return Err(bad(cmd, "need `path`"));
     }
     let project = s.project.clone();
-    let (range, warnings) = range_with_warnings(s, &project, seq, p.get("range"), p, cmd)?;
-    settings.range = range;
-    settings.path = output_path(s, p, seq, &settings, None);
     let wait = bool_p(p, "wait").unwrap_or(false);
     let path = settings.path.clone();
     let files = sequence_files(&project, seq, &settings);
@@ -1049,12 +1150,16 @@ fn queue_add(s: &mut Session, p: &Value) -> Result<Value> {
         }
     }
     let mut claims = QueueClaims::of(s, None);
-    for (seq, mut st) in items {
-        if let Some(path) = claims.free_path(s, &project, seq, &st) {
+    for (seq, st) in &mut items {
+        if let Some(path) = claims.free_path(s, &project, *seq, st) {
             st.path = path;
             warnings.push(RENAMED_WARNING);
         }
-        claims.add(&project, seq, &st);
+        claims.add(&project, *seq, st);
+        // NTMapp: refused now, not when its turn comes
+        refuse_own_media(s, &project, &output_files(&project, *seq, st))?;
+    }
+    for (seq, st) in items {
         s.export_queue.next_id += 1;
         let id = s.export_queue.next_id;
         let name = s.project.item(seq).map(|i| i.name.clone()).unwrap_or_default();
@@ -1205,20 +1310,21 @@ fn queue_clear(s: &mut Session, p: &Value) -> Result<Value> {
 // quick export, resolve, presets commands
 // ---------------------------------------------------------------------------------------------
 
-fn quick(s: &mut Session, p: &Value) -> Result<Value> {
-    let cmd = "export.quick";
+/// Quick Export's preset, the last one used unless `p` names one, and `p` with it.
+fn quick_params(s: &Session, p: &Value) -> (String, Value) {
     let name = str_p(p, "preset").map(str::to_string).or_else(|| s.export_queue.quick_preset.clone()).unwrap_or_else(|| DEFAULT_PRESET.to_string());
     let mut q = p.clone();
     if !q.is_object() {
         q = json!({});
     }
     q["preset"] = json!(name);
-    let seq = sequence_param(s, &q, cmd)?;
-    let (preset, mut settings) = settings_from_params(s, &q, cmd)?;
+    (name, q)
+}
+
+fn quick(s: &mut Session, p: &Value) -> Result<Value> {
+    let (name, q) = quick_params(s, p);
+    let (seq, preset, settings, warnings) = planned(s, &q, "export.quick")?;
     let project = s.project.clone();
-    let (range, warnings) = range_with_warnings(s, &project, seq, q.get("range"), &q, cmd)?;
-    settings.range = range;
-    settings.path = output_path(s, &q, seq, &settings, None);
     let wait = bool_p(p, "wait").unwrap_or(false);
     let path = settings.path.clone();
     let files = sequence_files(&project, seq, &settings);

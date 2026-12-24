@@ -376,6 +376,52 @@ fn auto_save_ring_rotates_and_can_save_the_project() {
     let _ = std::fs::remove_dir_all(&d);
 }
 
+/// NTMapp: the recovery journal and the auto-saves keep the last state that can be opened when the
+/// project has grown too big for that (#6780). It is told once, not at every try.
+#[test]
+fn a_project_too_big_to_be_opened_again_is_not_auto_saved() {
+    let d = temp_dir("auto-too-big");
+    let mut s = demo();
+    let file = d.join("cut.fcproj");
+    s.execute("file.saveAs", json!({"path": file.to_string_lossy()})).unwrap();
+    let size = std::fs::read(&file).unwrap().len();
+    let mut cfg = autosave::AutosaveConfig::new(&d);
+    cfg.journal_debounce = std::time::Duration::from_millis(20);
+    cfg.max_project_bytes = 2 * size as u64;
+    s.start_autosave(cfg).unwrap();
+    s.execute("sequence.addEdit", json!({"seconds": 1.0})).unwrap();
+    let edited = s.revision;
+    wait_for("the journal", || journaled(&mut s) == edited);
+    let journal = s.persistence.as_ref().unwrap().session_dir.join("snapshot.fcproj");
+    let earlier = std::fs::read(&journal).unwrap();
+    s.drain_events();
+
+    let lut = filmcraft_color::Lut::from_cube(filmcraft_color::Lut3d::from_fn(2, |c| c)).to_cube();
+    std::fs::write(d.join("look.cube"), format!("# {}\n{lut}", "x".repeat(2 * size))).unwrap();
+    let id = s.execute("lut.import", json!({"path": d.join("look.cube").to_string_lossy()})).unwrap()["id"].clone();
+    let mut told = 0;
+    let mut hear = |s: &mut Session| {
+        s.poll_persistence();
+        let error = |e: &Event| matches!(e, Event::Toast { message, error: true } if message.contains("too big to be opened again"));
+        told += s.drain_events().iter().filter(|e| error(e)).count();
+        told
+    };
+    wait_for("the error", || hear(&mut s) > 0);
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    assert_eq!(hear(&mut s), 1);
+    let e = s.execute("file.autoSaveNow", json!({})).unwrap_err().to_string();
+    assert!(e.contains("too big to be opened again"), "{e}");
+    assert!(s.persistence.as_ref().unwrap().flush().is_err(), "the journal does not hold the last change");
+    assert!(std::fs::read(&journal).unwrap() == earlier);
+    assert!(!d.join("Auto-Save").exists());
+
+    s.execute("lut.remove", json!({"id": id})).unwrap();
+    let smaller = s.revision;
+    wait_for("the journal", || journaled(&mut s) == smaller);
+    s.shutdown();
+    let _ = std::fs::remove_dir_all(&d);
+}
+
 #[test]
 fn scan_keeps_snapshot_when_session_metadata_is_unreadable() {
     // #894: a stale session with a snapshot must not be deleted because session.json is missing

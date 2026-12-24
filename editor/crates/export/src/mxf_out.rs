@@ -210,12 +210,23 @@ impl MxfMux {
 
     /// Finish every file; returns (total bytes, extra files written besides `settings.path`).
     pub fn finish(self, settings: &ExportSettings) -> Result<(u64, Vec<String>)> {
-        let mut total = self.video.finish().map_err(io)?.finish_path(settings, &settings.path)?;
-        let mut extra = Vec::new();
+        // NTMapp: the files belong together: all are complete before the first replaces an earlier
+        // one, and one that cannot do that keeps none of the others from their places
+        let mut video = self.video.finish().map_err(io)?;
+        video.complete()?;
+        let mut audio = Vec::new();
         for (path, w) in self.audio {
-            total += w.finish().map_err(io)?.finish_path(settings, &path)?;
+            let mut out = w.finish().map_err(io)?;
+            out.complete()?;
+            audio.push((path, out));
+        }
+        let mut written = vec![video.finish_path(settings, &settings.path)];
+        let mut extra = Vec::new();
+        for (path, out) in audio {
+            written.push(out.finish_path(settings, &path));
             extra.push(path);
         }
+        let total = written.into_iter().sum::<Result<u64>>()?;
         Ok((total, extra))
     }
 }

@@ -61,7 +61,12 @@
       <Component Id="FilmcraftApp" Guid="$(var.ComponentGuid)">
         <File Id="FilmcraftNotice" Source="$(var.BinDir)\NOTICE" KeyPath="no" />
         <File Id="FilmcraftExe" Source="$(var.BinDir)\$(var.ExeName)" KeyPath="yes">
-          <Shortcut Id="StartMenuShortcut" Directory="ProgramMenuFolder" Name="$(var.ProductName)" Description="$(var.ProductName), a video editor" WorkingDirectory="INSTALLFOLDER" Advertise="yes" Icon="FilmcraftIcon.exe" IconIndex="0" />
+          <!-- NTMapp: a plain shortcut to the exe, with the icon that is in it (apps/filmcraft/build.rs), as
+               upstream has it in PhotoCraft #21427. An advertised one names the package by its ProductCode and
+               takes its icon from %WINDIR%\Installer\{ProductCode}. Every update is a major upgrade with a new
+               ProductCode, so a copy of it on the desktop or the taskbar stopped working after each update.
+               The exe keeps its path, so a copy of this one goes on working. -->
+          <Shortcut Id="StartMenuShortcut" Directory="ProgramMenuFolder" Name="$(var.ProductName)" Description="$(var.ProductName), a video editor" WorkingDirectory="INSTALLFOLDER" Advertise="no" />
         </File>
 
         <!-- .fcproj, the project files Save writes: shown with the app's icon and opened by a
