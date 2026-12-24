@@ -74,8 +74,11 @@ pub(crate) fn strip(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which, ctx
     };
     let playing = if which == Which::Source { app.source_playback.clock.playing } else { app.playback.playing };
     let draft = monitor::runtime(app, which).range;
+    let source = item.filter(|_| which == Which::Source).and_then(|item| source_view(&app.session, item));
+    let (set_in, set_out) = source.as_ref().map_or((true, true), |view| (view.mark_in.is_some(), view.mark_out.is_some()));
     // A subclip's range is fixed: its band is drawn but its ends and body scrub like the rest of the bar.
-    let fixed = which == Which::Source && item.and_then(|item| source_view(&app.session, item)).is_some_and(|view| view.subclip.is_some());
+    // NTMapp: and so do those of a clip with no mark, whose band is the whole bar (upstream #6489).
+    let fixed = source.is_some_and(|view| view.subclip.is_some()) || !(set_in || set_out);
     let marks = draft.map(|d| (Some(d.preview.start), Some(d.preview.end() - ctx.rate.frame_duration()))).unwrap_or_else(|| {
         if which == Which::Source {
             (Some(ctx.mark_in.unwrap_or(ctx.origin)), Some(ctx.mark_out.unwrap_or(ctx.end - ctx.rate.frame_duration())))
@@ -83,6 +86,8 @@ pub(crate) fn strip(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which, ctx
             (ctx.mark_in, ctx.mark_out)
         }
     });
+    // NTMapp: of a clip with one mark the ruler gets that mark alone: its end drags and the rest of the bar scrubs.
+    let marks = if set_in == set_out { marks } else { (marks.0.filter(|_| set_in), marks.1.filter(|_| set_out)) };
     let mut marker_output = None;
     let mut ruler_output = None;
     TimelineView::new(tl!("Time"), Bind::bound(&mut time_view), ctx.format, ctx.end)
