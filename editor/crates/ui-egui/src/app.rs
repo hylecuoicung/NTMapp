@@ -12,6 +12,7 @@ mod input;
 mod keys;
 mod playback;
 mod prefs;
+mod space_key;
 mod textures;
 mod window;
 
@@ -441,6 +442,8 @@ impl FilmcraftApp {
         self.theme.sync();
         appearance::save_accepted(self);
         self.drain_control(ctx);
+        // NTMapp: before the fired commands run, so a clicked control's Space runs with them.
+        self.space_plays(ctx);
         self.handle_shortcuts(ctx);
         self.logic_background(ctx, now);
         self.logic_session_events();

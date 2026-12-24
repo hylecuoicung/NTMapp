@@ -517,13 +517,8 @@ fn assert_key(d: &mut Driver, undock: bool, key: egui::Key, replay: bool) {
     }
 }
 
-/// Keys pressed in a floating Timeline run their commands, once: the dock hands over the keys
-/// nothing in the window took, and the app runs them as the main window's. Docked before
-/// undocking, floating and after redocking behave alike; a text field keeps its own keys.
-#[test]
-fn floating_timeline_keys_run_their_commands_once() {
-    let keys = [egui::Key::J, egui::Key::K, egui::Key::L, egui::Key::Space, egui::Key::ArrowLeft, egui::Key::ArrowRight];
-    let mut d = Driver::new(5);
+/// Opens the demo's own sequence in place of the empty one [`Driver::new`] made.
+fn open_demo_sequence(d: &mut Driver) {
     let main = d
         .app()
         .session
@@ -534,6 +529,16 @@ fn floating_timeline_keys_run_their_commands_once() {
         .map(|item| item.id.0)
         .expect("the demo sequence");
     d.ok("engine.execute", json!({"command": "sequence.open", "params": {"item": main}}));
+}
+
+/// Keys pressed in a floating Timeline run their commands, once: the dock hands over the keys
+/// nothing in the window took, and the app runs them as the main window's. Docked before
+/// undocking, floating and after redocking behave alike; a text field keeps its own keys.
+#[test]
+fn floating_timeline_keys_run_their_commands_once() {
+    let keys = [egui::Key::J, egui::Key::K, egui::Key::L, egui::Key::Space, egui::Key::ArrowLeft, egui::Key::ArrowRight];
+    let mut d = Driver::new(5);
+    open_demo_sequence(&mut d);
     d.ok("ui.set", json!({"focused": "Timeline"}));
     d.frames(2);
     for key in keys {
@@ -571,6 +576,19 @@ fn floating_timeline_keys_run_their_commands_once() {
     d.frames(2);
     assert_eq!(d.element("project.search")["value"], json!("s"), "the floating search field typed the key");
     assert_eq!(d.app().session.state.snapping, snap, "S is not a shortcut while a text field has the keys");
+}
+
+/// NTMapp: a click on a clip in a floating Timeline leaves Space with the transport, as it does in the main window.
+#[test]
+fn space_plays_after_a_click_on_a_clip_in_a_floating_timeline() {
+    let mut d = Driver::new(5);
+    open_demo_sequence(&mut d);
+    d.float("Timeline", [900.0, 120.0, 680.0, 420.0]);
+    let clip = d.app().session.active_sequence().unwrap().video_tracks[0].items[0].id;
+    let at = rect(&d.element(&format!("timeline.clip.{}", clip.0))).center();
+    click_in(&mut d, true, at);
+    assert_eq!(d.app().session.state.selection, vec![clip], "premise: the click is on the clip");
+    assert_key(&mut d, true, egui::Key::Space, false);
 }
 
 /// `ui.screenshot {panel}` of a panel floated into its own OS window finds the panel there, as `ui.elements` does,
