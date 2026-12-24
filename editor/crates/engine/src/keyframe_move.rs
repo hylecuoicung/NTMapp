@@ -390,7 +390,7 @@ mod tests {
         assert_eq!(reply["keyframes"][1]["time"], other.source_in.0);
         assert_eq!(values(&s, &keys[0]).len(), 2, "the key at that time gave way, the other stayed");
         assert_eq!(values(&s, &keys[0])[0], key);
-        assert_eq!(values(&s, &there), [moved.clone()]);
+        assert_eq!(values(&s, &there), std::slice::from_ref(&moved));
         assert_eq!(s.history.undo.len(), undo + 1);
         s.undo();
         assert_eq!(serde_json::to_value(&s.project).unwrap(), serde_json::to_value(&project).unwrap());
