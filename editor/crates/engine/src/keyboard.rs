@@ -654,6 +654,8 @@ fn export_frame(s: &mut Session, p: &Value) -> Result<Value> {
             candidate.ok_or_else(|| bad("file.exportFrame", "choose a path: all default still names already exist"))?
         }
     };
+    // NTMapp: not over a picture the project uses
+    crate::export_tools::refuse_own_media(s, &s.project, std::slice::from_ref(&path))?;
     let provider = s.media.full_res_provider(s.project.clone(), s.services.clone());
     // On the web a frame can still be decoding (WebCodecs) or its bytes loading (Blob reads): the
     // render then leaves that clip out, so saving it would pass a blank or partial picture off as

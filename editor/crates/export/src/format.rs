@@ -399,6 +399,10 @@ pub struct ExportSettings {
     /// MP4 video outputs require read and write access for fast-start finalization.
     #[serde(skip)]
     pub output_file: Option<Arc<std::fs::File>>,
+    /// NTMapp: further files, as (path, content), that belong to the export (its captions). They are
+    /// written once it is in place, so an export that fails leaves earlier ones as they were.
+    #[serde(skip)]
+    pub side_files: Vec<(String, Arc<[u8]>)>,
 }
 
 /// Colour description of the encoded stream (ITU-T H.273 code points).
@@ -503,6 +507,7 @@ impl Default for ExportSettings {
             signal: ColorSignal::default(),
             sink: None,
             output_file: None,
+            side_files: Vec::new(),
         }
     }
 }

@@ -65,6 +65,91 @@ fn export_without_wait_says_where_to_poll() {
     assert!(r.get("poll").is_none() && r["result"].is_object(), "{r}");
 }
 
+const WAV: &str = "Waveform Audio 48 kHz 16-bit";
+const PNG: &str = "PNG Sequence";
+
+/// NTMapp: an export never writes over a file the project uses as media (#2793), however the path is
+/// spelled, and the file stays as it was. The first case is that of upstream #3532 (open there).
+#[test]
+fn an_export_over_the_projects_own_media_is_refused() {
+    let mut s = demo();
+    let dir = Scratch::new("own-media");
+    let to = |preset: &str, name: &str| json!({"path": dir.path(name), "preset": preset, "scale": 0.25, "range": "custom", "startSeconds": 0, "endSeconds": 0.1, "wait": true});
+    let import = |s: &mut Session, name: &str| {
+        s.execute("file.import", json!({"paths": [dir.path(name)]})).unwrap();
+        (dir.path(name), std::fs::read(dir.path(name)).unwrap())
+    };
+    let refused = |s: &mut Session, command: &str, p: Value| {
+        let e = s.execute(command, p.clone()).unwrap_err().to_string();
+        assert!(e.contains("is used in this project"), "{command} {p}: {e}");
+    };
+    s.execute("file.exportMedia", to(WAV, "clip.wav")).unwrap();
+    let mut media = vec![import(&mut s, "clip.wav")];
+    for command in ["file.exportMedia", "export.quick", "export.queue.add"] {
+        refused(&mut s, command, to(WAV, "clip.wav"));
+        assert!(crate::export_tools::replaces(&s, command, &to(WAV, "clip.wav")).is_empty(), "the app does not ask whether to replace it");
+    }
+    refused(&mut s, "file.exportMedia", to(WAV, "./clip.wav"));
+    assert!(queue(&mut s).is_empty());
+    s.execute("file.exportMedia", to(WAV, "other.wav")).unwrap();
+
+    // imported while the export waited in the queue
+    s.execute("file.exportMedia", to(WAV, "later.wav")).unwrap();
+    s.execute("export.queue.add", to(WAV, "later.wav")).unwrap();
+    media.push(import(&mut s, "later.wav"));
+    s.execute("export.queue.start", json!({"wait": true})).unwrap();
+    let item = queue(&mut s).remove(0);
+    assert!(item["status"] == "failed" && item["error"].as_str().unwrap().contains("is used in this project"), "{item}");
+
+    // a still among those of an image sequence; the name they are numbered from is never written
+    s.execute("file.exportMedia", to(PNG, "shot.png")).unwrap();
+    media.push(import(&mut s, "shot001.png"));
+    refused(&mut s, "file.exportMedia", to(PNG, "shot.png"));
+    std::fs::copy(dir.path("shot000.png"), dir.path("base.png")).unwrap();
+    media.push(import(&mut s, "base.png"));
+    s.execute("file.exportMedia", to(PNG, "base.png")).unwrap();
+
+    // every still of an imported sequence is media, though the project names the first one only
+    std::fs::create_dir(dir.path("reel")).unwrap();
+    for still in ["reel/still000.png", "reel/still001.png", "reel/still002.png"] {
+        std::fs::copy(dir.path("shot000.png"), dir.path(still)).unwrap();
+        media.push((dir.path(still), std::fs::read(dir.path(still)).unwrap()));
+    }
+    s.execute("file.import", json!({"paths": [dir.path("reel/still000.png")], "imageSequence": true})).unwrap();
+    refused(&mut s, "file.exportFrame", json!({"target": "program", "path": dir.path("reel/still002.png")}));
+    s.execute("file.exportFrame", json!({"target": "program", "path": dir.path("reel/still.png")})).unwrap();
+    for (path, before) in media {
+        assert!(std::fs::read(&path).unwrap() == before, "{path} changed");
+    }
+}
+
+/// NTMapp: what the app asks about before it starts an export: the files that would go, the captions'
+/// and an earlier image sequence's among them.
+#[test]
+fn the_files_an_export_would_replace_are_known_before_it_starts() {
+    let mut s = demo();
+    let dir = Scratch::new("replaces");
+    let would = |s: &Session, command: &str, preset: &str, name: &str| {
+        let p = json!({"path": dir.path(name), "preset": preset, "captionSidecar": "srt", "range": "custom", "startSeconds": 0, "endSeconds": 0.25});
+        let files = crate::export_tools::replaces(s, command, &p);
+        files.iter().map(|f| Path::new(f).file_name().unwrap().to_string_lossy().to_string()).collect::<Vec<_>>()
+    };
+    assert!(would(&s, "file.exportMedia", WAV, "cut.wav").is_empty());
+    for earlier in ["cut.wav", "cut.srt", "cut002.png", "cut900.png"] {
+        std::fs::write(dir.path(earlier), b"earlier").unwrap();
+    }
+    for command in ["file.exportMedia", "export.quick", "export.queue.add"] {
+        assert_eq!(would(&s, command, WAV, "cut.wav"), ["cut.wav"], "{command}: the sequence has no captions to write");
+    }
+    s.execute("captions.add", json!({"seconds": 0.0, "durationSeconds": 1.0, "text": "New"})).unwrap();
+    assert_eq!(would(&s, "file.exportMedia", WAV, "cut.wav"), ["cut.wav", "cut.srt"]);
+    assert_eq!(would(&s, "file.exportMedia", PNG, "cut.png"), ["cut002.png", "cut.srt"], "six stills, from cut000 to cut005");
+    // the queue gives another name to an output one of its exports writes already
+    s.execute("export.queue.add", json!({"path": dir.path("cut.wav"), "preset": WAV})).unwrap();
+    assert!(would(&s, "export.queue.add", WAV, "cut.wav").is_empty());
+    assert_eq!(would(&s, "file.exportMedia", WAV, "cut.wav"), ["cut.wav", "cut.srt"]);
+}
+
 /// An export reads its own copy of each file, not the source the monitors read: the two would
 /// otherwise take turns on one decoder, seeking it between the export's frame and the playhead's
 /// (93 % of a 4K60 playback's frames dropped while an export of the same file ran).

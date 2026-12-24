@@ -655,6 +655,7 @@ impl Exporter {
                 }
             },
         };
+        crate::output::write_side_files(&self.settings)?;
         note_stage(Stage::Finish, finishing.elapsed());
         let secs = self.t0.elapsed().as_secs_f64();
         let nframes = self.frames();

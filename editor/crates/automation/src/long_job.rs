@@ -99,13 +99,15 @@ impl FilmcraftMcp {
         }
         // Cancelled: stop the encode at the next batch, wait for the worker, delete the partial file.
         let _ = self.run_on(&on, "jobs.cancel", json!({"job": job})).await;
+        let mut last = None;
         for _ in 0..600 {
-            if self.job_state(&on, job).await.is_none_or(|j| j["finished"].as_bool() == Some(true)) {
+            last = self.job_state(&on, job).await;
+            if last.as_ref().is_none_or(|j| j["finished"].as_bool() == Some(true)) {
                 break;
             }
             tokio::time::sleep(POLL).await;
         }
-        remove_partial(&out, started);
+        clean_up(&out, last.as_ref(), started);
         CallToolResult::error(vec![Content::text("cancelled")])
     }
 
@@ -148,6 +150,17 @@ fn still_numbering(base: &str, last: &str) -> Option<(usize, u64)> {
         return None;
     }
     Some((digits.len(), digits.parse().ok()?))
+}
+
+/// NTMapp: delete what an export that was cancelled has left; `job` is its last `jobs.list` entry. A
+/// movie or an audio file takes its name only once it is complete, so what has the name is an earlier
+/// file, which stays. An image sequence has written stills; when it was done before the cancel reached
+/// it they may have replaced earlier ones, so they stay too.
+fn clean_up(out: &Output, job: Option<&Value>, since: SystemTime) {
+    let done = job.is_some_and(|j| j["finished"] == true && j["result"]["error"].is_null());
+    if out.stills.is_some() && !done {
+        remove_partial(out, since);
+    }
 }
 
 /// Delete what an interrupted export wrote, and nothing else: the output file itself (a movie or
@@ -230,6 +243,28 @@ mod tests {
         }
         for f in theirs {
             assert!(dir.join(f).exists(), "{f} must not be removed");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// NTMapp: a file with the name of a cancelled movie export is an earlier one (#2793), also when
+    /// it was saved within the second that file times are taken for.
+    #[test]
+    fn a_cancelled_export_keeps_what_it_did_not_write() {
+        let dir = std::env::temp_dir().join(format!("fc-clean-up-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let started = SystemTime::now();
+        let cancelled = json!({"finished": true, "result": {"error": "cancelled"}});
+        std::fs::write(dir.join("clip.mp4"), b"earlier").unwrap();
+        clean_up(&output(&dir, "clip.mp4", None), Some(&cancelled), started);
+        assert!(dir.join("clip.mp4").exists());
+        // the stills of a cancelled sequence go, those of one that was done all the same stay
+        let done = json!({"finished": true, "result": {"path": "shot000.png"}});
+        for (job, kept) in [(done, true), (cancelled, false)] {
+            std::fs::write(dir.join("shot000.png"), b"x").unwrap();
+            clean_up(&output(&dir, "shot.png", Some((3, 5))), Some(&job), started);
+            assert_eq!(dir.join("shot000.png").exists(), kept, "{job}");
         }
         let _ = std::fs::remove_dir_all(&dir);
     }

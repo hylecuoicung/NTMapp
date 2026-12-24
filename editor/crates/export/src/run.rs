@@ -1,5 +1,6 @@
 use super::format::{ExportSettings, Format};
-use super::output::{AudioWriter, Out, SharedBuf, write_output};
+use super::output::{AudioWriter, Out, SharedBuf, write_output, write_side_files};
+use super::staged::{self, Staged};
 use super::still_encode::encode_still_with;
 use super::{
     Arc, ExportError, Exporter, FrameRate, IntoParallelIterator, ItemId, Ordering, ParallelIterator, PoisonError, Progress, Project, Report, Result,
@@ -117,9 +118,32 @@ pub fn export(project: &Arc<Project>, seq: ItemId, settings: &ExportSettings, so
     }
 }
 
+/// NTMapp: the files an export of `seq` writes: `settings.path`, the audio files beside an OP-Atom's
+/// picture, and of an image sequence, which never writes `settings.path` itself and can have any
+/// number of stills, those that replace one that is there.
+pub fn output_files(project: &Project, seq: ItemId, settings: &ExportSettings) -> Vec<String> {
+    let Some(q) = project.sequence(seq) else { return Vec::new() };
+    let out = settings.resolve(q.settings.width, q.settings.height, q.settings.frame_rate, q.settings.sample_rate);
+    if settings.format.is_image_sequence() {
+        let Ok(range) = export_range(project, seq, settings) else { return Vec::new() };
+        let (f0, f1) = frame_span(out.rate, range);
+        return pcm::earlier_stills(&settings.path, u64::try_from(f1.saturating_sub(f0)).unwrap_or(0));
+    }
+    let mut files = vec![settings.path.clone()];
+    if settings.format == Format::MxfOpAtom && settings.has_audio() {
+        files.extend(super::opatom_audio_paths(&settings.path, out.channels as usize));
+    }
+    files
+}
+
 /// [`export`] on the threads it is called from.
 fn export_here(project: &Arc<Project>, seq: ItemId, settings: &ExportSettings, sources: &dyn SourceProvider, progress: &Progress) -> Result<Report> {
     settings.validate()?;
+    // NTMapp: a file that may not be replaced refuses the export now, not after it has rendered
+    let named = settings.sink.is_none() && settings.output_file.is_none();
+    let files = if named { output_files(project, seq, settings) } else { Vec::new() };
+    let side_files = settings.side_files.iter().filter(|_| named).map(|(path, _)| path);
+    files.iter().chain(side_files).try_for_each(|file| staged::check_writable(file))?;
     if stepped(settings.format) {
         let mut ex = Exporter::new(project.clone(), seq, settings, progress)?;
         loop {
@@ -222,6 +246,9 @@ fn export_here(project: &Arc<Project>, seq: ItemId, settings: &ExportSettings, s
             } else {
                 None
             };
+            // NTMapp: stills that replace an earlier sequence's wait beside them for the last one: a
+            // cancelled export would leave a mix of both that looks complete
+            let waiting = (settings.format.is_image_sequence() && !files.is_empty()).then(|| std::sync::Mutex::new(Vec::new()));
             let mut f = f0;
             while f < f1 {
                 if cancelled() {
@@ -259,7 +286,16 @@ fn export_here(project: &Arc<Project>, seq: ItemId, settings: &ExportSettings, s
                                 settings.quality,
                                 settings.exr_compression,
                             )?;
-                            write_output(settings, &pcm::image_sequence_path(&settings.path, (fi - f0) as u64, count), data)
+                            let path = pcm::image_sequence_path(&settings.path, (fi - f0) as u64, count);
+                            match (&waiting, staged::replaceable(&path)) {
+                                (Some(waiting), Some(target)) => {
+                                    let n = data.len() as u64;
+                                    let still = Staged::holding(target, &data).map_err(|e| ExportError::Io(format!("{path}: {e}")))?;
+                                    waiting.lock().unwrap_or_else(PoisonError::into_inner).push(still);
+                                    Ok(n)
+                                }
+                                _ => write_output(settings, &path, data),
+                            }
                         })
                         .collect();
                     for r in written {
@@ -275,6 +311,15 @@ fn export_here(project: &Arc<Project>, seq: ItemId, settings: &ExportSettings, s
                 let data = std::mem::take(&mut *buf.0.lock().unwrap_or_else(PoisonError::into_inner));
                 total = write_output(settings, &settings.path, data)?;
             }
+            if let Some(waiting) = waiting {
+                if cancelled() {
+                    return Err(ExportError::Cancelled);
+                }
+                // one that cannot take its place keeps none of the others from theirs
+                let stills = waiting.into_inner().unwrap_or_else(PoisonError::into_inner);
+                let put: Vec<Result<()>> = stills.into_par_iter().map(Staged::put).collect();
+                put.into_iter().collect::<Result<()>>()?;
+            }
             (total, count)
         }
         _ => {
@@ -282,6 +327,7 @@ fn export_here(project: &Arc<Project>, seq: ItemId, settings: &ExportSettings, s
             return Err(ExportError::Unsupported(format!("{:?} must run as a stepped export", settings.format)));
         }
     };
+    write_side_files(settings)?;
     let secs = t0.elapsed().as_secs_f64();
     if !settings.part_of_batch {
         progress.finished.store(true, Ordering::Relaxed);
