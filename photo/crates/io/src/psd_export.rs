@@ -803,6 +803,8 @@ impl Ex<'_> {
         {
             let keys: &[&[u8; 4]] = if raw.iter().any(|(k, _)| k == b"SoLd") { &[b"SoLd"] } else { &[b"SoLE", b"SoLd"] };
             match keys.iter().find_map(|k| raw.iter().position(|(rk, _)| rk == *k)) {
+                // NTMapp: the file's own record, which the import counted in the contents' pixels, says the same.
+                Some(i) if crate::smart_map::restated_from(data, &raw[i].1) => {}
                 Some(i) => raw[i].1 = data.to_vec(),
                 None => raw.push((*b"SoLd", data.to_vec())),
             }
