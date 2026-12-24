@@ -56,6 +56,39 @@ fn pathless_psd_and_psb_saves_clear_dirty() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// NTMapp: a PSD that can't hold the document any more is not written over. A save without a path
+/// says what would go, one with a path writes a copy, and either way the document stays unsaved in
+/// its own file (upstream #22567).
+#[test]
+fn a_psd_that_would_drop_something_is_left_alone() {
+    let dir = tmp("losses");
+    let run = |headless: &mut Headless, command: &str, params: serde_json::Value| {
+        headless.handle("engine.execute", json!({"command": command, "params": params})).unwrap();
+    };
+    for ext in ["psd", "psb"] {
+        let (own, copy) = (dir.join(format!("own.{ext}")), dir.join(format!("copy.{ext}")));
+        let mut headless = Headless::trusted_local();
+        headless.handle("doc.new", json!({"width": 8, "height": 8, "background": "white"})).unwrap();
+        run(&mut headless, "layer.smartObjects.convertToSmartObject", json!({}));
+        run(&mut headless, "filter.blur.gaussianBlur", json!({"radius": 1}));
+        run(&mut headless, "layer.new.layer", json!({"mode": "Multiply"}));
+        headless.handle("doc.save", json!({"path": own.to_str().unwrap()})).unwrap();
+        assert!(!headless.session.active().unwrap().is_dirty(), "{ext} holds all of this");
+        let saved = std::fs::read(&own).unwrap();
+
+        run(&mut headless, "layer.new.layer", json!({"mode": "Reflect"}));
+        let error = headless.handle("doc.save", json!({})).unwrap_err().to_string();
+        assert!(error.contains("Reflect"), "{error}");
+        assert!(std::fs::read(&own).unwrap() == saved, "the {ext} is left as it was");
+
+        headless.handle("doc.save", json!({"path": copy.to_str().unwrap()})).unwrap();
+        assert!(copy.is_file(), "a copy is written where it is asked for");
+        let state = headless.session.active().unwrap();
+        assert_eq!((state.is_dirty(), state.path.as_deref()), (true, own.to_str()), "{ext}: still unsaved in its own file");
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// The control from the issue: exporting a flat copy is not a document save, so it must neither
 /// clear `dirty` nor retarget the document's path. A `.pcraft` save sets the path on both the old
 /// and the new code, so this test isolates the flat-export behaviour.

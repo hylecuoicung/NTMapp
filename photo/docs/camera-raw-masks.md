@@ -103,8 +103,9 @@ session has the two commands above.
 ## PSD
 
 Masks have no verified Camera Raw Filter mapping. A PSD save that would write a filter with active
-masks reports the usual warning and leaves that filter out, and neutral masks are the default, so
-they are written as nothing. They survive `.pcraft`, undo, and an edit of the filter in the dialog.
+masks reports the usual warning and leaves that filter out, so File › Save offers a `.pcraft` file
+instead of writing over the document's PSD. Neutral masks are the default, so they are written as
+nothing. Masks survive `.pcraft`, undo, and an edit of the filter in the dialog.
 
 ## Not yet
 

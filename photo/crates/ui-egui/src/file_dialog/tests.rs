@@ -1134,6 +1134,44 @@ fn openraster_save_never_overwrites_what_it_cannot_hold() {
     assert!(!st.is_dirty());
 }
 
+/// NTMapp: the same for a PSD, which would turn Reflect into Normal (upstream #22567): the notice
+/// names it, Save As offers .pcraft instead of the PSD, and a PSD asked for by name is a copy.
+#[test]
+fn psd_save_never_overwrites_what_it_cannot_hold() {
+    for path in ["/pics/art.psd", "/pics/art.PSB"] {
+        let (mut app, files, written) = app();
+        let ctx = egui::Context::default();
+        app.session.active_mut().unwrap().path = Some(path.into());
+        app.run("layer.new.layer", json!({"mode": "Multiply"})).unwrap();
+        menus::invoke(&mut app, &ctx, "file.save", json!({})).unwrap();
+        assert_eq!(*written.borrow(), [path], "Multiply saves in place");
+        assert!(!app.session.active().unwrap().is_dirty());
+
+        app.run("layer.new.layer", json!({"mode": "Reflect"})).unwrap();
+        menus::invoke(&mut app, &ctx, "file.save", json!({})).unwrap();
+        assert_eq!(written.borrow().len(), 1, "{path} is not overwritten");
+        assert_eq!(asked_save(&files), "/pics/art.pcraft");
+        let lines = app.ui.notices.last().unwrap().lines.clone();
+        assert!(lines.iter().any(|l| l.contains("Reflect")), "{lines:?}");
+        assert!(lines.last().is_some_and(|advice| advice.contains(".pcraft") && !advice.contains("PSD")), "{lines:?}");
+        cancel(&files);
+        app.poll_file_dialog();
+        assert!(app.session.active().unwrap().is_dirty(), "the edits are still unsaved");
+        assert!(app.save_automation(None).is_err() && app.replay_save("file.save", &json!({})).is_err());
+
+        menus::invoke(&mut app, &ctx, "file.saveAs", json!({"path": "/pics/copy.psd"})).unwrap();
+        assert_eq!(*written.borrow(), [path, "/pics/copy.psd"]);
+        let st = app.session.active().unwrap();
+        assert_eq!((st.path.as_deref(), st.is_dirty()), (Some(path), true), "the document keeps its file and its edits");
+
+        menus::invoke(&mut app, &ctx, "file.save", json!({})).unwrap();
+        answer(&files, chose("/pics/art.pcraft"));
+        app.poll_file_dialog();
+        let st = app.session.active().unwrap();
+        assert_eq!((st.path.as_deref(), st.is_dirty()), (Some("/pics/art.pcraft"), false));
+    }
+}
+
 /// Save As to OpenRaster of a document it can't hold writes a copy, as Photoshop does for formats
 /// that can't keep everything: the document keeps its file and its unsaved state. An automation
 /// save without a path won't overwrite such an .ora either.

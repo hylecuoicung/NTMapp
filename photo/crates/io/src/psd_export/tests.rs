@@ -1057,6 +1057,9 @@ fn a_type_layer_without_a_writable_tysh_drops_its_imported_block() {
     let written = file.layer_info.as_ref().unwrap().layers.iter().find(|l| l.name == b"T").unwrap();
     assert!(!written.blocks.iter().any(|b| b.key == *b"TySh"), "the stale imported TySh is dropped");
     assert!(warnings.iter().any(|w| w.contains("no TySh data")), "{warnings:?}");
+    // NTMapp: and a save that writes type as pixels doesn't hold the document (upstream #22567).
+    let lost = losses(&doc, &str::to_owned);
+    assert!(lost.iter().any(|l| l.contains("editable text")), "{lost:?}");
 }
 
 /// `embed_icc: false` leaves the ICC profile resource out of the file (the document keeps it);
