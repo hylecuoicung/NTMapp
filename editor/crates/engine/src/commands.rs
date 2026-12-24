@@ -4269,6 +4269,16 @@ fn build() -> Vec<CommandSpec> {
             has_seq,
             crate::keyframe_move::move_many
         ),
+        // NTMapp: for Paste of copied keyframes in Effect Controls.
+        cmd!(
+            "effects.pasteKeyframes",
+            "Paste Keyframes",
+            [],
+            None,
+            r#"{"keyframes":[{"clip":id,"effect":index,"param":str,"mask":n?,"keyframe":{"time":mediaTicks,"value":Value,"interp":Interpolation}}]}"#,
+            has_seq,
+            crate::keyframe_move::paste_many
+        ),
         cmd!(
             "effects.setInterpolation",
             "Keyframe Interpolation",

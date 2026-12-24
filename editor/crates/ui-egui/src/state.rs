@@ -540,6 +540,21 @@ pub struct KeyframeRef {
     pub time: filmcraft_time::Tick,
 }
 
+// NTMapp: for Copy and Paste in Effect Controls.
+/// A keyframe copied in Effect Controls. It holds the key itself, so it can be pasted on another clip, and after the key it was
+/// copied from has moved or gone.
+#[derive(Clone, Debug)]
+pub struct CopiedKeyframe {
+    pub effect: String,
+    /// Which one of the clip's effects of that id, from 0: the second text layer's keys go to the second text layer.
+    pub nth: usize,
+    pub mask: Option<usize>,
+    pub param: String,
+    /// How long after the first copied key it is, in the sequence.
+    pub after: filmcraft_time::Tick,
+    pub key: filmcraft_project::Keyframe,
+}
+
 /// The Color Grading panel's session state, never saved.
 #[derive(Clone, Debug)]
 pub struct LumetriView {
@@ -718,6 +733,9 @@ pub struct UiState {
     /// Effect Controls: the selected keyframes, highlighted in the keyframe lane (a click selects one).
     #[serde(default)]
     pub keyframe_selection: Vec<KeyframeRef>,
+    /// NTMapp: the keyframes last copied or cut in Effect Controls; a copy of clips empties it. Never saved.
+    #[serde(skip)]
+    pub copied_keyframes: Vec<CopiedKeyframe>,
     /// Essential Sound sub-tab: "Edit" or "Browse".
     #[serde(default)]
     pub essential_sound_tab: String,
@@ -939,6 +957,7 @@ impl Default for UiState {
             caption_export_warnings: None,
             eyedropper: None,
             keyframe_selection: Vec::new(),
+            copied_keyframes: Vec::new(),
             essential_sound_tab: "Edit".into(),
             tts: Default::default(),
             export: Default::default(),

@@ -530,6 +530,10 @@ pub(crate) fn state_of(app: &FilmcraftApp, id: &str) -> (bool, Option<bool>) {
         // clipboard says nothing about either.
         "edit.copy" if app.ui.focused == PanelKind::Script => app.ui.script.selected_lines.is_some(),
         "edit.paste" if app.ui.focused == PanelKind::Script => true,
+        // NTMapp: Effect Controls copies, cuts and pastes keyframes (`route_keyframe_copy`), which the engine knows nothing of.
+        "edit.copy" if app.ui.focused == PanelKind::EffectControls && !app.ui.keyframe_selection.is_empty() => true,
+        "edit.cut" if app.ui.focused == PanelKind::EffectControls => !app.ui.keyframe_selection.is_empty(),
+        _ if pastes_keyframes(app, id) => true,
         // Help's practice has its own history, and its example clip is no project clip.
         "edit.undo" | "edit.redo" if app.ui.focused == PanelKind::Script && crate::panels::script::history_enabled(app, id).is_some() => {
             crate::panels::script::history_enabled(app, id).unwrap_or(false)
@@ -865,6 +869,9 @@ fn route_command(
             return crate::panels::script::copy_paste_section(app, false);
         }
         return Ok(Value::Null);
+    }
+    if let Some(result) = route_keyframe_copy(app, ctx, id) {
+        return result;
     }
     // Select All while a text field holds the keyboard selects the field's text, as its own ⌘A
     // does: the menu's click and an automation client's invoke reach the field, not the panel
@@ -1381,6 +1388,10 @@ fn route_command(
         }
         _ => {}
     }
+    // NTMapp: after the system clipboard (above), which a file or an image copied since the keyframes took.
+    if !app.engine_call && params.as_object().is_none_or(|m| m.is_empty()) && pastes_keyframes(app, id) && !ctx.text_edit_focused() {
+        return crate::panels::effect_controls::keys::paste(app);
+    }
     if id == "view.appearanceMode.next" {
         crate::panels::settings::cycle_appearance(app, ctx);
         return Ok(json!({"appearanceMode": app.session.prefs.appearance.appearance_mode}));
@@ -1459,9 +1470,39 @@ fn route_command(
         _ => false,
     };
     if filled_clipboard {
+        app.ui.copied_keyframes.clear(); // NTMapp: Paste is for what was copied last
         put_clip_names_on_system_clipboard(app, ctx);
     }
     r
+}
+
+// NTMapp: keyframes for Copy, Cut and Paste, from the keys, the menu and the command palette alike (after upstream's open #6493).
+/// Copy and Cut with keyframes selected in Effect Controls take those keyframes, not the clip they are on. With none selected Cut
+/// does nothing there, as Delete does. `None` where the command is not for the panel; an `engine.execute` keeps the engine's.
+fn route_keyframe_copy(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str) -> Option<Result<Value, String>> {
+    use craft::ui::runtime::commands::{ClipItem, ClipboardHandle};
+
+    if app.engine_call || app.ui.focused != PanelKind::EffectControls || !matches!(id, "edit.copy" | "edit.cut") {
+        return None;
+    }
+    if !crate::panels::effect_controls::keys::copy_selection(app) {
+        return (id == "edit.cut").then_some(Ok(Value::Null));
+    }
+    let count = app.ui.copied_keyframes.len();
+    // As a copy of clips does: Paste in the Timeline then sees whether a file or an image was copied since.
+    ClipboardHandle::of(ctx).put(&[ClipItem::Text(format!("{count} keyframes").into())]);
+    if id == "edit.cut" {
+        crate::panels::effect_controls::keys::delete_selection(app);
+    }
+    Some(Ok(json!({"keyframes": count})))
+}
+
+/// Whether the command `id` pastes the keyframes copied in Effect Controls: from there, and from the Timeline, where the clip to
+/// paste them on is picked.
+fn pastes_keyframes(app: &FilmcraftApp, id: &str) -> bool {
+    matches!(id, "edit.paste" | "edit.pasteInsert")
+        && matches!(app.ui.focused, PanelKind::EffectControls | PanelKind::Timeline)
+        && !app.ui.copied_keyframes.is_empty()
 }
 
 // Keep the write outcome for apply_language, which runs when the in-memory preference takes

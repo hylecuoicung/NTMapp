@@ -3,7 +3,7 @@
 //! itself is a UI concern.
 use std::collections::{BTreeMap, HashSet};
 
-use filmcraft_project::{ClipId, Keyframe, Param, Sequence, TrackItem};
+use filmcraft_project::{ClipId, Keyframe, Param, ParamKind, ParamValue, Sequence, TrackItem};
 use filmcraft_time::Tick;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -22,6 +22,18 @@ struct Key {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     mask: Option<usize>,
     time: Tick,
+}
+
+// NTMapp: a copied key on its way to the parameter it is pasted on; its time is media time there already.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PastedKey {
+    clip: u64,
+    effect: usize,
+    param: String,
+    #[serde(default)]
+    mask: Option<usize>,
+    keyframe: Keyframe,
 }
 
 type Lane = (u64, usize, Option<usize>, String);
@@ -114,6 +126,63 @@ pub(crate) fn move_many(s: &mut Session, p: &Value) -> Result<Value> {
         Ok(())
     })?;
     Ok(json!({"delta":delta,"keyframes":keys}))
+}
+
+/// The hard range of the lane's parameter, as `effects.setParam` checks it (a mask's own parameters have none).
+fn hard_range(sequence: &Sequence, lane: &Lane) -> Option<(f64, f64)> {
+    if lane.2.is_some() {
+        return None;
+    }
+    let (_, it) = sequence.find_item(ClipId(lane.0))?;
+    match it.effects.get(lane.1)?.def()?.param(&lane.3)?.kind {
+        ParamKind::Float { min, max, .. } => Some((min, max)),
+        _ => None,
+    }
+}
+
+// NTMapp: after the engine half of upstream's open #5980.
+/// `effects.pasteKeyframes`: puts whole keyframes on the parameters named with them, in one edit. A key that is already at the
+/// time of a pasted one gives way to it; the parameter's other keys stay.
+pub(crate) fn paste_many(s: &mut Session, p: &Value) -> Result<Value> {
+    const PASTE: &str = "effects.pasteKeyframes";
+    let raw = p.get("keyframes").and_then(Value::as_array).ok_or_else(|| bad(PASTE, "need keyframes"))?;
+    if raw.is_empty() || raw.len() > MAX_KEYS {
+        return Err(bad(PASTE, "keyframe count must be between 1 and 4096"));
+    }
+    let pasted: Vec<PastedKey> = serde_json::from_value(Value::Array(raw.clone())).map_err(|_| bad(PASTE, "invalid keyframe"))?;
+    let mut keys = Vec::with_capacity(pasted.len());
+    let mut lanes: BTreeMap<Lane, Vec<Keyframe>> = BTreeMap::new();
+    let mut unique = HashSet::new();
+    for PastedKey { clip, effect, param, mask, keyframe } in pasted {
+        let key = Key { clip, effect, param, mask, time: keyframe.time };
+        if key.param.len() > 256 || !unique.insert(key.clone()) {
+            return Err(bad(PASTE, "duplicate or invalid keyframe"));
+        }
+        lanes.entry((clip, effect, mask, key.param.clone())).or_default().push(keyframe);
+        keys.push(key);
+    }
+    s.edit_sequence("Paste Keyframes", |sequence, _, _| {
+        for (lane, pasted) in lanes {
+            let range = hard_range(sequence, &lane);
+            let param = param_mut(sequence, &lane, PASTE)?;
+            for key in &pasted {
+                if std::mem::discriminant(&key.value) != std::mem::discriminant(&param.value) {
+                    return Err(bad(PASTE, "value has the wrong type"));
+                }
+                if let (Some((min, max)), ParamValue::Float(x)) = (range, &key.value)
+                    && !(min..=max).contains(x)
+                {
+                    return Err(bad(PASTE, format!("`{}` must be between {min} and {max}, got {x}", lane.3)));
+                }
+            }
+            let times: HashSet<_> = pasted.iter().map(|k| k.time).collect();
+            param.keyframes.retain(|k| !times.contains(&k.time));
+            param.keyframes.extend(pasted);
+            param.keyframes.sort_by_key(|k| k.time);
+        }
+        Ok(())
+    })?;
+    Ok(json!({"keyframes": keys}))
 }
 
 /// `effects.setInterpolation` given a `keyframes` list: every listed key changes in one undo step,
@@ -301,6 +370,42 @@ mod tests {
             assert!(s.execute(SET, request).is_err());
             assert!(Arc::ptr_eq(&before, &s.project));
         }
+    }
+
+    /// Pasted keys keep their value and easing, land on another clip as well as on their own, take the place of a key at
+    /// the same time, and go back in one undo. A request that names one bad key changes nothing.
+    #[test]
+    fn pasting_whole_keys_is_one_edit_on_every_clip_it_names() {
+        const PASTE: &str = "effects.pasteKeyframes";
+        let (mut s, keys) = fixture();
+        let other = s.active_sequence().unwrap().video_tracks[0].items[1].clone();
+        let mut key = values(&s, &keys[0])[0].clone();
+        (key.value, key.interp, key.out_influence) = (ParamValue::Float(150.0), Interpolation::EaseIn, 0.8);
+        let there = json!({"clip": other.id.0, "effect": keys[0]["effect"], "param": "scale", "time": other.source_in.0});
+        let paste = |on: &Value, keyframe: &Keyframe| json!({"clip": on["clip"], "effect": on["effect"], "param": on["param"], "keyframe": keyframe});
+        let moved = Keyframe { time: other.source_in, ..key.clone() };
+        let (project, undo) = (s.project.clone(), s.history.undo.len());
+
+        let reply = s.execute(PASTE, json!({"keyframes": [paste(&keys[0], &key), paste(&there, &moved)]})).unwrap();
+        assert_eq!(reply["keyframes"][1]["time"], other.source_in.0);
+        assert_eq!(values(&s, &keys[0]).len(), 2, "the key at that time gave way, the other stayed");
+        assert_eq!(values(&s, &keys[0])[0], key);
+        assert_eq!(values(&s, &there), [moved.clone()]);
+        assert_eq!(s.history.undo.len(), undo + 1);
+        s.undo();
+        assert_eq!(serde_json::to_value(&s.project).unwrap(), serde_json::to_value(&project).unwrap());
+
+        let before = s.project.clone();
+        let (mut missing, mut wild) = (there.clone(), moved.clone());
+        missing["param"] = json!("missing");
+        wild.value = ParamValue::Float(1e9);
+        for bad in [paste(&missing, &moved), paste(&there, &wild), paste(&there, &Keyframe::new(moved.time, ParamValue::Bool(true))), json!({"clip": 1})] {
+            assert!(s.execute(PASTE, json!({"keyframes": [paste(&keys[0], &key), bad]})).is_err());
+            assert!(Arc::ptr_eq(&before, &s.project));
+        }
+        assert!(s.execute(PASTE, json!({"keyframes": [paste(&there, &moved), paste(&there, &moved)]})).is_err(), "one place takes one key");
+        assert!(s.execute(PASTE, json!({"keyframes": []})).is_err());
+        assert!(Arc::ptr_eq(&before, &s.project));
     }
 
     #[test]
