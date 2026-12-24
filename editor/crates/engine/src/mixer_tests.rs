@@ -441,7 +441,9 @@ fn audio_gain_modes_and_peak() {
 fn normalizing_leaves_the_gain_of_a_silent_clip_alone() {
     let dir = crate::media_test_util::tmp_dir("normalize-silence");
     let mut s = demo();
-    let silence = s.execute("file.import", json!({"paths": [crate::media_test_util::write_wav(&dir.join("silence.wav"), 1.0)]})).unwrap()["items"][0].clone();
+    let wav = dir.join("silence.wav");
+    std::fs::write(&wav, crate::voiceover::write_wav_f32(&vec![0.0; 48_000], 48_000)).unwrap();
+    let silence = s.execute("file.import", json!({"paths": [wav.to_string_lossy()]})).unwrap()["items"][0].clone();
     let sounding = a1(&s).items[0].id.0;
     let end = s.active_sequence().unwrap().duration();
     s.execute("timeline.place", json!({"item": silence, "track": "A1", "time": end.0})).unwrap();
