@@ -67,7 +67,7 @@ jobs:
         run: |
           mkdir -p "$NTM_PICTURES"
           package=filmcraft-ui-egui; [ "${{ matrix.app }}" = photo ] && package=photocraft-ui-egui
-          cargo nextest run --locked -p "$package" --lib --test it --no-fail-fast --run-ignored all --no-capture -E 'test(laptop)'
+          cargo nextest run --locked -p "$package" --lib --test it --no-fail-fast --run-ignored all --failure-output final -E 'test(laptop)'
       - uses: actions/upload-artifact@v4
         if: ${{ !cancelled() }}
         with:
