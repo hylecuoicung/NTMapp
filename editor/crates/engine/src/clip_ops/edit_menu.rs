@@ -256,7 +256,8 @@ pub(super) fn paste_attributes(s: &mut Session, p: &Value) -> Result<Value> {
 
 pub(super) fn remove_attributes(s: &mut Session, p: &Value) -> Result<Value> {
     let sel = attr_sel(p);
-    let targets = with_links(s, &clips_p(s, p));
+    // NTMapp: from upstream #6494.
+    let targets = with_links(s, &crate::commands::target_clips_p(s, p, "edit.removeAttributes")?.unwrap_or_else(|| s.state.selection.clone()));
     let seq = s.active_sequence().ok_or(EngineError::NoSequence)?;
     let frame = (seq.settings.width, seq.settings.height);
     let sizes: BTreeMap<ClipId, (u32, u32)> =
