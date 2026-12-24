@@ -43,6 +43,7 @@ pub mod control;
 pub mod dialogs;
 pub mod dock;
 pub(crate) mod edit_session;
+mod field_keys;
 pub mod file_dialog;
 mod file_info_ui;
 pub mod file_open;

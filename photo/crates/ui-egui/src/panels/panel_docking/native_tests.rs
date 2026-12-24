@@ -290,3 +290,37 @@ fn a_floated_toolbar_stays_in_the_main_window_while_other_panels_get_os_windows(
     assert!(desktop.window(TOOLBAR).is_none(), "the toolbar floats in the main window");
     assert!(desktop.window("layers").is_some(), "the Layers panel floats in its own OS window");
 }
+
+/// NTMapp: a number entered in a panel's own window gives the window's keyboard up: its next letter picks a tool.
+#[test]
+fn enter_and_escape_in_a_panel_windows_field_free_the_keyboard() {
+    let mut desktop = Desktop::new(app_with_document());
+    desktop.h.state_mut().run("layer.new.layer", json!({})).unwrap();
+    let viewport = desktop.float_and_focus("layers");
+    desktop.steps(3);
+    let opacity = |desktop: &Desktop| {
+        let state = desktop.h.state().session.active().unwrap();
+        state.doc.layer(state.active_layer.unwrap()).unwrap().opacity
+    };
+    for (end, entered) in [(Key::Enter, 0.3), (Key::Escape, 0.3)] {
+        desktop.h.state_mut().ui.tool = crate::state::Tool::Move;
+        let field = {
+            let host = desktop.host.borrow();
+            let bounds = host.windows[&viewport]
+                .nodes
+                .values()
+                .find(|node| node.role() == egui::accesskit::Role::SpinButton && node.label().is_some_and(|label| label.trim_end_matches(':') == "Opacity"))
+                .and_then(egui::accesskit::Node::bounds)
+                .expect("the Layers window shows Opacity");
+            pos2(((bounds.x0 + bounds.x1) / 2.0) as f32, ((bounds.y0 + bounds.y1) / 2.0) as f32)
+        };
+        desktop.click(viewport, field);
+        desktop.key(viewport, Key::A, Modifiers::COMMAND);
+        let typed = if end == Key::Enter { "30" } else { "60" };
+        desktop.send(viewport, vec![Event::Text(typed.into())]);
+        desktop.key(viewport, end, Modifiers::NONE);
+        assert!((opacity(&desktop) - entered).abs() < 1e-3, "{end:?} leaves {entered}: {}", opacity(&desktop));
+        desktop.key(viewport, Key::B, Modifiers::NONE);
+        assert_eq!(desktop.h.state().ui.tool, crate::state::Tool::Brush, "B picks the Brush after {end:?}");
+    }
+}

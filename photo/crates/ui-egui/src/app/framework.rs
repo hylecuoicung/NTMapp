@@ -157,6 +157,9 @@ pub struct Framework {
     /// The brush-tip step key held down, so the runtime keeps key repeats on through the idle passes
     /// before the OS repeat starts ([`brush_shortcut_repeats`](crate::shortcut_dispatch::brush_shortcut_repeats)).
     pub(crate) brush_step_held: Option<egui::Key>,
+    /// NTMapp: this frame's Escape is for a field outside a dialog, which gives the keyboard up with it
+    /// ([`escape_leaves`](crate::field_keys::escape_leaves)).
+    pub(crate) escape_leaves_fields: bool,
     /// The suite's theme selection, shared with the other Craft apps.
     suite: SuiteClient,
     /// The theme slots and mode as PhotoCraft's preferences and the suite last agreed on them.
@@ -373,6 +376,7 @@ impl Framework {
             refused: false,
             delivered: Vec::new(),
             brush_step_held: None,
+            escape_leaves_fields: false,
             suite: SuiteClient::memory(),
             synced: None,
             synced_rev: None,
@@ -426,6 +430,7 @@ impl Framework {
         // Read each frame, so a preference change shows at once.
         root.canvas_pattern = session.prefs().interface.show_canvas_dots;
         root.shortcuts_repeat = shortcuts_repeat;
+        root.escape_leaves_fields = self.escape_leaves_fields;
         // Framework tooltips do not consult the egui style delay used by legacy controls.
         root.tooltips = session.prefs().interface.show_tooltips && session.prefs().tools.show_tooltips;
         root.values.set(craft::ui::canvas::ShowReadouts(session.prefs().tools.show_transformation_values));

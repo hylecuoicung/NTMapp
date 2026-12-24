@@ -317,7 +317,8 @@ impl DockPanels<String> for Panels<'_> {
         if panel == CANVAS {
             body(self.app, ui, panel);
         } else {
-            super::region_versions::show_panel(self.app, ui, panel);
+            // NTMapp: Enter and Escape in a field of a panel window give the keyboard back (`field_keys`).
+            crate::field_keys::show_panel(self.app, ui, panel);
         }
     }
 

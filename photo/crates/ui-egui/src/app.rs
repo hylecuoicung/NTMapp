@@ -323,6 +323,8 @@ impl eframe::App for PhotocraftApp {
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
         let frame_start = gpu_canvas::now_ms();
         let brush_repeats = crate::shortcut_dispatch::brush_shortcut_repeats(self, raw_input);
+        // NTMapp: Escape in a field of a bar or a panel puts its value back and gives the keyboard up (`field_keys`).
+        self.framework.escape_leaves_fields = crate::field_keys::escape_leaves(self, ctx, raw_input);
         self.framework_before_input_with_repeat(ctx, brush_repeats);
         #[cfg(not(target_arch = "wasm32"))]
         crate::text::installed_fonts::on_input(raw_input);
@@ -338,6 +340,8 @@ impl eframe::App for PhotocraftApp {
         native_menu::poll(self, ctx);
         // Arrows on Layers panel rows a click focused move the layers, as on the canvas.
         crate::panels::layers_arrows_to_tool(self, ctx, raw_input);
+        // NTMapp: Enter in a field gives the keyboard back to the picture, and Free Transform takes it (`field_keys`).
+        crate::field_keys::before_input(self, ctx, raw_input);
         // NTMapp: arrows move the layer after Alt+wheel and after a click on a panel or list (`canvas_keys`).
         crate::canvas_keys::before_input(self, ctx, raw_input);
         shortcuts::clipboard_keys(ctx, ctx.text_edit_focused() || self.ui.text_edit.is_some(), raw_input);

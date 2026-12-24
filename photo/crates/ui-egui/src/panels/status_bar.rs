@@ -205,7 +205,7 @@ fn body_members(props: &mut StatusProps<'_>, ui: &mut egui::Ui) {
             if let Some(picked) = out.item {
                 props.out.send(StatusEvent::Item(picked));
             }
-            if let Some(zoom) = out.zoom_edits.value() {
+            if let Some(zoom) = crate::option_cells::left(&out.zoom_edits) {
                 props.out.send(StatusEvent::Zoom(*zoom));
             }
             if let Some(invalid) = out.invalid_zoom {
@@ -236,7 +236,7 @@ pub(crate) fn document_window_status(app: &mut PhotocraftApp, ui: &mut egui::Ui,
         if let (Some(size), Some(view)) = (size, view) {
             let out = StatusReadout::new(Bind::given(view.zoom), size, item, &values).clamp_out_of_range(true).colon_ratio(true).show(ui);
             picked = out.item;
-            edited = out.zoom_edits.value().map(|zoom| {
+            edited = crate::option_cells::left(&out.zoom_edits).map(|zoom| {
                 let mut zoomed = view;
                 zoomed.zoom = *zoom;
                 zoomed
