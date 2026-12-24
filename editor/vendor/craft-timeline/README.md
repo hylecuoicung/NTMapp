@@ -13,6 +13,7 @@ and for every craft-libs crate that uses it. The folder is excluded from the wor
 
 - `Cargo.toml`: the keys the crate inherits from its workspace are written out, and the craft-libs
   crates it uses are git dependencies at the pinned revision.
+- `rustfmt.toml` is craft-libs' own, so that the sources keep its line width.
 - `tests/` and the crate's development dependencies are left out. The editor's own tests cover the
   patches.
 - `src/`: only the patches. Each patched place says `NTMapp:`; every other file is as it is at the
@@ -23,6 +24,10 @@ and for every craft-libs crate that uses it. The folder is excluded from the wor
 - `src/ui/stack.rs`, from craft-libs #8300 (merged as `06a049c47a`): on a track header with two lines
   the eye, sync lock, Mute and Solo buttons take their clicks. The area for the header's double click
   covered them.
+- `src/fcp7.rs`, as it is at craft-libs `a754ce614e` (`786d17c3f2`, `3c15993495`, `f3c1c68e94`,
+  `f9fa1467f3` and `6fd80b8926`): a clip edge that the XML leaves to a transition (`-1`) comes from
+  that transition. Clips between two transitions were skipped, and a clip after one got a wrong
+  in-point or speed. Changes to `src/fcpxml.rs` up to that commit are not here.
 
 ## When the folder can go
 
