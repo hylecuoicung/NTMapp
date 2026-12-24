@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use craft::host::{Files, PickKind, Picked, ScriptedFiles};
 
-use crate::support::{Drive, Launch, builder, demo_session, driver, with_snapshots};
+use crate::support::{Drive, Launch, builder, demo_session, driver, egui_rect, pointer_drag_by, reveal_in_panel, with_snapshots};
 use serde_json::{Value, json};
 
 driver!(Driver);
@@ -67,6 +67,33 @@ fn lumetri_lut_menus_and_section_switches() {
     d.exec("edit.undo", json!({}));
     let e = lumetri(&mut d, clip);
     assert_eq!(e["params"]["creative_on"]["value"], json!("Bool(true)"), "{e}");
+}
+
+/// The panel rounded each value of a drag before it stored it, the slider took the rounded one for a change made under the
+/// drag, and the drag ended after its first step.
+#[test]
+fn a_lumetri_slider_follows_the_pointer_through_the_whole_drag() {
+    let mut d = Driver::demo();
+    d.ok("ui.set", json!({"workspace": "Color"}));
+    d.frames(3);
+    let clip = select_first_clip(&mut d);
+    d.exec("effects.apply", json!({"clips": [clip], "effect": "lumetri"}));
+    d.frames(3);
+    reveal_in_panel(&mut d, "lumetri.param.exposure");
+    let exposure = |d: &mut Driver| {
+        let item = d.app().session.active_sequence().unwrap().find_item(filmcraft_project::ClipId(clip)).unwrap().1.clone();
+        item.effect("lumetri").unwrap().param("exposure").unwrap().value.as_f64().unwrap()
+    };
+    let steps = d.app().session.history.undo.len();
+    // Exposure runs from -5 to 5, so 0 is at the slider's middle and a quarter of its width is two and a half stops.
+    let slider = egui_rect(d.expect_rect("lumetri.param.exposure"));
+    pointer_drag_by(&mut d, slider.center(), slider.width() / 4.0, 0.0, 9, 3);
+    let dragged = exposure(&mut d);
+    assert!(dragged > 2.0, "the value goes on to where the pointer lets go: {dragged}");
+    assert_eq!(dragged, (dragged * 10.0).round() / 10.0, "the value kept has the parameter's one decimal");
+    assert_eq!(d.app().session.history.undo.len(), steps + 1, "one drag is one undo step");
+    d.exec("edit.undo", json!({}));
+    assert_eq!(exposure(&mut d), 0.0);
 }
 
 #[test]
