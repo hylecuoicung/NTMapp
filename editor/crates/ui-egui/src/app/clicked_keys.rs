@@ -71,7 +71,7 @@ impl FilmcraftApp {
     /// Runs the presses this pass claimed and claims the next ones. Every pass of a window calls it: the main window's
     /// before its fired commands run, a floating window's from the panels it shows.
     pub(crate) fn clicked_keys(&mut self, ctx: &egui::Context) {
-        let at = egui::Id::new("filmcraft.clicked_keys").with(ctx.viewport_id());
+        let at = egui::Id::unique("filmcraft.clicked_keys").with(ctx.viewport_id());
         let mut held = ctx.data(|data| data.get_temp::<KeyFocus>(at)).unwrap_or_default();
         let pass = Some((ctx.cumulative_pass_nr(), ctx.input(|input| input.time)));
         if held.pass == pass {
@@ -131,14 +131,16 @@ impl FilmcraftApp {
             }
     }
 
-    /// The command the keymap gives `chord` in the focused panel, while it can run.
+    /// The command the keymap gives `chord` in the focused panel. One that cannot run now is passed over, as it is for
+    /// any key press.
     fn key_command(&self, ctx: &egui::Context, chord: &Chord) -> Option<CommandRef> {
-        let command = match commands::keymap(ctx)?.lookup(chord, false, &Active::panel(self.ui.focused.context_name())) {
-            Lookup::Run(command) => command,
-            Lookup::Cycle(commands) => commands.into_iter().next()?,
-            _ => return None,
-        };
-        commands::resolve(ctx, command.clone()).enabled.then_some(command)
+        let focused = Active::panel(self.ui.focused.context_name());
+        let runs = |command: &CommandRef| commands::resolve(ctx, command.clone()).enabled;
+        match commands::keymap(ctx)?.lookup_where(chord, false, &focused, &[], &runs) {
+            Lookup::Run(command) => Some(command),
+            Lookup::Cycle(commands) => commands.into_iter().next(),
+            _ => None,
+        }
     }
 
     /// Fires the command of `chord` for the claimed press at `place` among the pass's events.
