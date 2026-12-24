@@ -1,0 +1,76 @@
+name: "Pictures: both apps at laptop sizes"
+
+# Opens every dialog and tool of an app at laptop screen sizes, checks that its buttons are on the
+# screen and that Enter and Esc answer it, and saves pictures to look at before a release.
+# It starts by hand, or when a branch named pictures/<anything> is pushed ("editor" or "photo" in the
+# name leaves the other app out). Nothing is published; the pictures are artifacts of the run.
+on:
+  push:
+    branches: ['pictures/**']
+  workflow_dispatch:
+    inputs:
+      app:
+        description: 'Which app.'
+        type: choice
+        options: [both, editor, photo]
+        default: both
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pictures-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  NTM_BRAND: pixel
+  CARGO_TERM_COLOR: never
+  CARGO_INCREMENTAL: "0"
+  CARGO_NET_RETRY: "10"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_STRIP: symbols
+  PHOTOCRAFT_NO_PRINT: "1"
+  LPDEST: photocraft-no-such-printer
+  LINUX_PACKAGES: >-
+    pkg-config libxkbcommon-dev libwayland-dev libx11-dev libxcb1-dev libxcursor-dev libxrandr-dev
+    libxi-dev libgl1-mesa-dev libgtk-3-dev libfontconfig1-dev libfreetype-dev libasound2-dev
+    libvulkan1 mesa-vulkan-drivers
+
+jobs:
+  pictures:
+    strategy:
+      fail-fast: false
+      matrix:
+        app: ${{ fromJSON((inputs.app == 'editor' || (!inputs.app && contains(github.ref_name, 'editor'))) && '["editor"]' || (inputs.app == 'photo' || (!inputs.app && contains(github.ref_name, 'photo'))) && '["photo"]' || '["editor","photo"]') }}
+    name: pictures (${{ matrix.app }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    defaults:
+      run:
+        working-directory: ${{ matrix.app }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Linux packages
+        run: sudo apt-get update -q && sudo apt-get install -qy --no-install-recommends $LINUX_PACKAGES
+      - name: More swap for the big test program
+        run: |
+          sudo fallocate -l 10G /mnt/pictures-swap && sudo chmod 600 /mnt/pictures-swap
+          sudo mkswap -q /mnt/pictures-swap && sudo swapon /mnt/pictures-swap
+      - name: Install Rust
+        run: rustup toolchain install stable --profile minimal -c clippy -c rustfmt && rustup show active-toolchain
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest@0.9.150
+      - name: Open everything
+        env:
+          NTM_PICTURES: ${{ github.workspace }}/pictures-out
+        run: |
+          mkdir -p "$NTM_PICTURES"
+          package=filmcraft-ui-egui; [ "${{ matrix.app }}" = photo ] && package=photocraft-ui-egui
+          cargo nextest run --locked -p "$package" --lib --test it --no-fail-fast --run-ignored all --no-capture -E 'test(laptop)'
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: pictures-${{ matrix.app }}
+          path: pictures-out
+          retention-days: 3
