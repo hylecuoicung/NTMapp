@@ -2,8 +2,6 @@ use std::sync::Arc;
 
 use craft::host::{PickKind, Picked, ScriptedFiles};
 use craft::imaging::raw::RawDevelopSettings as CameraRaw;
-use craft::imaging::ui::raw_develop::RawDevelopWorkspace;
-use craft::ui::dialog::HostedWorkspace;
 use egui::Color32;
 use photocraft_geom::Rect;
 use serde_json::{Value, json};
@@ -28,7 +26,7 @@ fn frame(app: &mut PhotocraftApp) {
 /// The settings the open RAW Develop workspace holds. The workspace's session is `CameraRaw`
 /// itself, so there is no conversion.
 fn shown(app: &PhotocraftApp) -> CameraRaw {
-    app.framework.dialogs.get::<HostedWorkspace<RawDevelopWorkspace>>().expect("RAW Develop is open").workspace().session().clone()
+    app.framework.dialogs.get::<Hosted>().expect("RAW Develop is open").workspace().session().clone()
 }
 
 /// The app's state beside the hosted workspace.
@@ -777,7 +775,7 @@ fn raws_still_opening_in_the_background_join_the_filmstrip() {
     assert!(app.raw.is_none(), "the dialog waits while the second raw opens");
     land(&mut app);
     take(&mut app, &ctx);
-    let tiles = app.framework.dialogs.get::<HostedWorkspace<RawDevelopWorkspace>>().expect("RAW Develop is open").workspace().items().len();
+    let tiles = app.framework.dialogs.get::<Hosted>().expect("RAW Develop is open").workspace().items().len();
     assert_eq!(tiles, app.session.documents().len(), "one tile per raw opened");
 }
 

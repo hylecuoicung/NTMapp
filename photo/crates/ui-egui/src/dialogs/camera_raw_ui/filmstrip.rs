@@ -578,6 +578,26 @@ fn trash_marked(app: &mut PhotocraftApp, raws: &[RawOpen]) -> (Vec<String>, Vec<
     (moved, kept)
 }
 
+/// The names of the raws whose edits closing the dialog would lose, as the workspace has them now: settings, a demosaic
+/// choice, a rating, a label or a deletion mark that no Open or Done has stored.
+// NTMapp: for the question before Cancel closes the raws (upstream issue #27671).
+pub(super) fn unsaved(app: &mut PhotocraftApp) -> Vec<String> {
+    use super::sidecar::shown_marks;
+    sync_marks(app);
+    take_workspace_items(app);
+    let edited = |raw: &RawOpen, settings: Option<(&CameraRaw, &CameraRaw)>| {
+        has_done_edits(raw, settings) || raw.trash || shown_marks(&raw.marks) != shown_marks(&raw.read_marks)
+    };
+    let (Some(session), Some(shown)) = (app.raw.as_ref(), hosted(app)) else { return Vec::new() };
+    let Some(raw) = &session.raw_open else { return Vec::new() };
+    let mut raw = raw.clone();
+    raw.demosaic = workspace_demosaic(shown).unwrap_or(raw.demosaic);
+    let current = edited(&raw, Some((shown.workspace().session(), &session.original))).then(|| raw.name.clone());
+    let others = app.raw_shelf.iter().filter(|held| held.raw.document != raw.document);
+    let others = others.filter(|held| edited(&held.raw, held.kept.as_ref().map(|(settings, original)| (settings, original))));
+    current.into_iter().chain(others.map(|held| held.raw.name.clone())).collect()
+}
+
 /// Whether `raw` was edited since it opened: its (current, original) settings differ, those Auto gave it counting as
 /// the original, or its demosaic was changed.
 // NTMapp: from upstream #19269.

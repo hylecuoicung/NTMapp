@@ -305,7 +305,9 @@ fn open_session(
             open = open.save_images(formats, inputs);
         }
         // OK is held: a failed filter command keeps the workspace open with its settings.
-        app.framework.dialogs.open(HostedWorkspace::new(RawDevelopWorkspace::new(open), dyn_source).held_ok());
+        // NTMapp: `Develop` holds back the Cancel of a workspace that opens raws.
+        let develop = super::close::Develop::new(RawDevelopWorkspace::new(open), target == Target::OpenRaw);
+        app.framework.dialogs.open(HostedWorkspace::new(develop, dyn_source).held_ok());
     }
     app.raw = Some(RawSession {
         layer,

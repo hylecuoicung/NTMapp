@@ -49,6 +49,7 @@ use crate::dialogs::camera_raw_scope_ui as scope_ui;
 use crate::dialogs::shared_picture::SharedPicture;
 use crate::dialogs::window_fit;
 
+mod close;
 mod convert;
 mod filmstrip;
 mod menu;
@@ -57,6 +58,7 @@ pub(crate) mod proxy;
 mod save_images;
 mod sidecar;
 
+pub(crate) use close::answer as answer_discard;
 pub use filmstrip::HeldRaw;
 pub use menu::menu;
 pub use open::{
@@ -82,7 +84,7 @@ const PROXY_SIDE: usize = 900;
 pub(crate) const PARALLEL_MIN_PIXELS: usize = 16 * 1024;
 
 /// The hosted workspace this module opens.
-pub(crate) type Hosted = HostedWorkspace<RawDevelopWorkspace>;
+pub(crate) type Hosted = HostedWorkspace<close::Develop>;
 
 /// What a develop leaves for the canvas and the readers: its counts, timings and settings. A newer develop replaces it.
 pub(crate) struct Developed {
@@ -789,6 +791,10 @@ pub(crate) fn take_with(app: &mut PhotocraftApp, ctx: &egui::Context) -> Option<
         }
         reply = Some(outcome);
     }
+    // NTMapp: Cancel, Escape and the window's close button ask before unsaved edits are lost (upstream issue #27671).
+    if hosted_mut(app).is_some_and(|hosted| hosted.workspace_mut().take_cancelled()) {
+        close::request(app, ctx);
+    }
     match app.framework.dialogs.take::<Hosted>() {
         Some(DialogResult::Cancel) => {
             open::cancel(app);
@@ -896,6 +902,9 @@ mod visible_part_tests;
 
 #[cfg(test)]
 mod retone_cache_tests;
+
+#[cfg(test)]
+mod cancel_asks_tests;
 
 #[cfg(test)]
 mod cancel_tests;
