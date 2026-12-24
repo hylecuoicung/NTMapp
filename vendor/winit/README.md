@@ -19,7 +19,15 @@ of the pinned crate for the app and for every library that uses winit.
 
 ## Patches
 
-None yet: the fix follows in its own commit.
+- `src/platform_impl/windows/drop_handler.rs` (with `Win32_System_Memory` among the features of
+  `windows-sys` in `Cargo.toml`), ours, after the `StgMedium` of rust-windowing/winit #4571: dropping
+  files from a browser, a chat program, Bridge or an archive program no longer closes the app
+  (storytold/photocraft #23691). The memory a drag lends goes back with `ReleaseStgMedium`, after each
+  look at it; `DragFinish` freed it under the program it belongs to, and a look at the start of a drag
+  never gave it back. The answer to a drop is "copied", so that the program keeps its files. A list that
+  is empty or damaged is no files, and `QueryInterface` answers instead of panicking. The tests are at
+  the end of the file and run on Windows: `cargo test --locked -p winit --lib drop_handler` in `editor/`
+  or `photo/`.
 
 ## When the folder can go
 
