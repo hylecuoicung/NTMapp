@@ -186,6 +186,24 @@ fn smart_objects_and_filters_survive_psd() {
     }
 }
 
+/// NTMapp: a raw opens in ProPhoto, whose transfer curve the command notes beside the settings.
+#[test]
+fn a_camera_raw_filter_on_a_prophoto_picture_survives_a_psd() {
+    let mut s = session(16);
+    s.execute("edit.assignProfile", json!({"profile": "prophoto-compat"})).unwrap();
+    s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    s.execute("filter.cameraRaw", json!({"shadows": 40, "whites": -30})).unwrap();
+    let before = s.active().unwrap().doc.clone();
+    let out = photocraft_io::export(&before, "psd", &Default::default()).unwrap();
+    let back = photocraft_io::import("raw.psd", &out.bytes).unwrap().document;
+    let settings = |doc: &Document| {
+        let filters = smart(doc).1.smart_filters;
+        filters.iter().map(|f| photocraft_engine::lens_cmds::raw_params(&f.command, &f.params).unwrap()).collect::<Vec<_>>()
+    };
+    assert_eq!(settings(&before).len(), 1);
+    assert_eq!(settings(&back), settings(&before), "{:?}", out.warnings);
+}
+
 #[test]
 fn camera_raw_psd_filters_survive_re_editing_native_save_and_undo() {
     for depth in [8, 16, 32] {
