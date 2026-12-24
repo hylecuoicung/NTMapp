@@ -23,7 +23,7 @@ use std::io::Write as _;
 mod asking;
 mod windows_marks;
 
-pub use asking::{Answer, Answered, Lists, SettingsAsk, dialog_lists, dialog_settings, forget_answers, kept_lists, settings_open, waiting};
+pub use asking::{Answer, Answered, ChosenSettings, Lists, SettingsAsk, dialog_lists, dialog_settings, forget_answers, kept_lists, settings_open, waiting};
 
 use photocraft_color::ColorMode;
 use photocraft_doc::{Document, LayerContent, SmartSource};
@@ -546,6 +546,11 @@ fn system_printers_of(source: Option<&PrinterSource>, p: &Value) -> Result<Value
 }
 
 // ---------- PDF ----------
+
+/// The paper a print starts on when none was chosen: the Print dialog's before the first print, and
+/// Print One Copy's.
+// NTMapp: A4, the paper of this fork's users; upstream starts on US Letter.
+pub const START_PAPER: &str = "a4";
 
 /// Paper sizes in points (portrait). The original list keeps its order and sizes; the Japanese
 /// photo, postcard and JIS sizes follow it (millimetres × 72/25.4).
@@ -1131,12 +1136,13 @@ fn driver_printable(p: &Value) -> Option<Value> {
     let (pw, ph) = paper(p, "file.print").ok()?;
     // The page `print_windows` prints on, turned as it turns it for the layout's orientation.
     let (_, pg) = settings_for_layout(&printer, printer_settings(p).ok()?, (pw, ph)).ok()?;
-    // Only for the paper the driver is set to, either way round: a print laid out on another
-    // paper keeps the fixed margin (and `print_windows` refuses it), as before.
-    if (pg.paper.0 - pw).abs() > 2.0 || (pg.paper.1 - ph).abs() > 2.0 {
+    // Only for the paper the driver prints on: a print laid out on a paper it does not take keeps
+    // the fixed margin (and `print_windows` refuses it), as before.
+    if !same_sheet(pg.paper, (pw, ph)) {
         return None;
     }
-    Some(json!([pg.printable.0, pg.printable.1, pg.printable.2, pg.printable.3]))
+    let (x, y, w, h) = printable_on_paper(&pg, (pw, ph))?;
+    Some(json!([x, y, w, h]))
 }
 
 /// The document's tab title without a view (#14142): "name (Layer 1, RGB/8)", the name, the active layer unless it
@@ -1422,6 +1428,143 @@ pub fn turned_settings(settings: &craft_print::rgb::DevMode, landscape: bool) ->
     craft_print::rgb::DevMode::from_bytes(b).map_err(other)
 }
 
+// NTMapp: reading the paper of the driver's settings is from upstream #23986, writing it (`settings_on_paper`) is ours.
+/// `dmPaperSize`, `dmPaperLength` and `dmPaperWidth` in DEVMODEW (after `dmOrientation`), and their
+/// `dmFields` bits. The length and width are tenths of a millimetre.
+const DM_PAPER_SIZE_AT: usize = 78;
+const DM_PAPER_LENGTH_AT: usize = 80;
+const DM_PAPER_WIDTH_AT: usize = 82;
+const DM_PAPERSIZE: u32 = 0x2;
+const DM_PAPERLENGTH: u32 = 0x4;
+const DM_PAPERWIDTH: u32 = 0x8;
+/// The `dmFields` bit of `dmFormName`, a form the driver knows by name.
+const DM_FORMNAME: u32 = 0x1_0000;
+/// `DMPAPER_USER`: a paper given by its width and length.
+const DMPAPER_USER: i16 = 256;
+
+/// The standard `DMPAPER_` codes (wingdi.h) a driver may name its paper by alone, with their
+/// portrait sizes in millimetres. Codes from `DMPAPER_USER` (256) on are a driver's own forms.
+const DMPAPER_SIZES_MM: &[(i16, f64, f64)] = &[
+    (1, 215.9, 279.4),    // DMPAPER_LETTER
+    (2, 215.9, 279.4),    // DMPAPER_LETTERSMALL
+    (3, 279.4, 431.8),    // DMPAPER_TABLOID
+    (5, 215.9, 355.6),    // DMPAPER_LEGAL
+    (6, 139.7, 215.9),    // DMPAPER_STATEMENT
+    (7, 184.15, 266.7),   // DMPAPER_EXECUTIVE
+    (8, 297.0, 420.0),    // DMPAPER_A3
+    (9, 210.0, 297.0),    // DMPAPER_A4
+    (10, 210.0, 297.0),   // DMPAPER_A4SMALL
+    (11, 148.0, 210.0),   // DMPAPER_A5
+    (12, 257.0, 364.0),   // DMPAPER_B4 (JIS)
+    (13, 182.0, 257.0),   // DMPAPER_B5 (JIS)
+    (14, 215.9, 330.2),   // DMPAPER_FOLIO
+    (17, 279.4, 431.8),   // DMPAPER_11X17
+    (20, 104.775, 241.3), // DMPAPER_ENV_10
+    (27, 110.0, 220.0),   // DMPAPER_ENV_DL
+    (28, 162.0, 229.0),   // DMPAPER_ENV_C5
+    (43, 100.0, 148.0),   // DMPAPER_JAPANESE_POSTCARD
+    (66, 420.0, 594.0),   // DMPAPER_A2
+    (70, 105.0, 148.0),   // DMPAPER_A6
+];
+
+/// The paper the driver settings print on, portrait (width, length) in points, read from the
+/// public DEVMODE fields as [`turned_settings`] writes the orientation: `dmPaperWidth` and
+/// `dmPaperLength` when both are set (they override `dmPaperSize`), else a standard
+/// `dmPaperSize`. `None` when the settings don't say (a driver's own form named by its code
+/// alone, a size of zero or less, or settings too short to hold the fields).
+pub fn settings_paper(settings: &craft_print::rgb::DevMode) -> Option<(f64, f64)> {
+    let b = settings.as_bytes();
+    let word = |at: usize| b.get(at..at + 2).map(|w| i16::from_le_bytes([w[0], w[1]]));
+    let fields = u32::from_le_bytes(b.get(DM_FIELDS_AT..DM_FIELDS_AT + 4)?.try_into().ok()?);
+    let pt = |mm: f64| mm * 72.0 / 25.4;
+    let both = DM_PAPERLENGTH | DM_PAPERWIDTH;
+    if fields & both == both {
+        let (width, length) = (word(DM_PAPER_WIDTH_AT)?, word(DM_PAPER_LENGTH_AT)?);
+        // Below the half inch `file.print` takes as a paper, the size is not a paper.
+        let (w, l) = (pt(f64::from(width) / 10.0), pt(f64::from(length) / 10.0));
+        if w > 36.0 && l > 36.0 {
+            return Some((w, l));
+        }
+    }
+    if fields & DM_PAPERSIZE == 0 {
+        return None;
+    }
+    let code = word(DM_PAPER_SIZE_AT)?;
+    DMPAPER_SIZES_MM.iter().find(|p| p.0 == code).map(|p| (pt(p.1), pt(p.2)))
+}
+
+/// Whether the settings turn the page landscape (`dmOrientation` set to `DMORIENT_LANDSCAPE`).
+pub fn settings_landscape(settings: &craft_print::rgb::DevMode) -> bool {
+    let b = settings.as_bytes();
+    let fields = b.get(DM_FIELDS_AT..DM_FIELDS_AT + 4).and_then(|s| <[u8; 4]>::try_from(s).ok()).map_or(0, u32::from_le_bytes);
+    fields & DM_ORIENTATION != 0 && b.get(DM_ORIENTATION_AT..DM_ORIENTATION_AT + 2) == Some(DMORIENT_LANDSCAPE.to_le_bytes().as_slice())
+}
+
+/// Driver settings on the layout's `paper` (points, in the orientation printed): turned to it as
+/// [`turned_settings`] turns them, with the paper in the public fields, by its `DMPAPER_` code when
+/// Windows has one of that size, else by its width and length. Settings on that paper already keep
+/// the driver's own form of it (a borderless one), and every other byte is kept. The driver
+/// validates the result when it lays out the page; one without that paper gives another page.
+pub fn settings_on_paper(settings: &craft_print::rgb::DevMode, paper: (f64, f64)) -> Result<craft_print::rgb::DevMode> {
+    let turned = turned_settings(settings, paper.0 > paper.1)?;
+    let portrait = (paper.0.min(paper.1), paper.0.max(paper.1));
+    if settings_paper(&turned).is_some_and(|set| driver_paper_matches(set, portrait)) {
+        return Ok(turned);
+    }
+    let pt = |mm: f64| mm * 72.0 / 25.4;
+    let standard = DMPAPER_SIZES_MM.iter().find(|p| driver_paper_matches((pt(p.1), pt(p.2)), portrait)).map(|p| p.0);
+    let tenths = |points: f64| {
+        let v = (points * 254.0 / 72.0).round();
+        if (1.0..=f64::from(i16::MAX)).contains(&v) { Ok(v as i16) } else { Err(other("the paper is larger than printer settings can say")) }
+    };
+    let (width, length) = (tenths(portrait.0)?, tenths(portrait.1)?);
+    // The width and length override the code, and a form name is another paper's.
+    let sizes = DM_PAPERLENGTH | DM_PAPERWIDTH;
+    let named = if standard.is_some() { DM_PAPERSIZE } else { DM_PAPERSIZE | sizes };
+    let mut b = turned.as_bytes().to_vec();
+    let short = || other("printer settings are too short to hold a paper");
+    let fields: [u8; 4] = b.get(DM_FIELDS_AT..DM_FIELDS_AT + 4).and_then(|s| s.try_into().ok()).ok_or_else(short)?;
+    let fields = (u32::from_le_bytes(fields) & !(sizes | DM_FORMNAME)) | named;
+    b.get_mut(DM_FIELDS_AT..DM_FIELDS_AT + 4).ok_or_else(short)?.copy_from_slice(&fields.to_le_bytes());
+    for (at, v) in [(DM_PAPER_SIZE_AT, standard.unwrap_or(DMPAPER_USER)), (DM_PAPER_LENGTH_AT, length), (DM_PAPER_WIDTH_AT, width)] {
+        b.get_mut(at..at + 2).ok_or_else(short)?.copy_from_slice(&v.to_le_bytes());
+    }
+    craft_print::rgb::DevMode::from_bytes(b).map_err(other)
+}
+
+/// Whether the driver's page of `driver` points is the layout's `paper` (both in the orientation
+/// printed), within the 2 pt a driver's paper may differ from the named size by.
+pub fn driver_paper_matches(driver: (f64, f64), paper: (f64, f64)) -> bool {
+    (driver.0 - paper.0).abs() <= 2.0 && (driver.1 - paper.1).abs() <= 2.0
+}
+
+/// Whether a print laid out on `paper` may go to a driver page of `driver` points: the page is that
+/// sheet, though its size may differ by half an inch in all (a tenth of a small paper). A print
+/// without borders reports a page some millimetres larger than its paper, some drivers one without
+/// its margins, and 10 × 15 cm stands in for 4 × 6 in. Letter and A4 are 0.7 in apart.
+// NTMapp: upstream refuses what is more than 2 pt off, also with the same paper chosen on both
+// sides (upstream #25034, #23929).
+fn same_sheet(driver: (f64, f64), paper: (f64, f64)) -> bool {
+    let near = |a: f64, b: f64| (a - b).abs() <= (b * 0.1).min(36.0);
+    near(driver.0, paper.0) && near(driver.1, paper.1)
+}
+
+/// Where the layout's `paper` starts on the driver's page when it lies centred on it, in points from
+/// the page's top-left corner (negative when the page is the smaller).
+fn paper_on_page(driver: (f64, f64), paper: (f64, f64)) -> (f64, f64) {
+    ((driver.0 - paper.0) / 2.0, (driver.1 - paper.1) / 2.0)
+}
+
+/// The driver's printable area on the layout's `paper`: moved from the driver's page to the paper
+/// centred on it, and cut to the paper. `None` when nothing is left of it.
+fn printable_on_paper(page: &craft_print::rgb::Page, paper: (f64, f64)) -> Option<(f64, f64, f64, f64)> {
+    let (dx, dy) = paper_on_page(page.paper, paper);
+    let (x, y, w, h) = page.printable;
+    let (x0, y0) = ((x - dx).max(0.0), (y - dy).max(0.0));
+    let (w, h) = ((x - dx + w).min(paper.0) - x0, (y - dy + h).min(paper.1) - y0);
+    (w > 0.0 && h > 0.0).then_some((x0, y0, w, h))
+}
+
 /// Whether a driver page of `driver` points is the layout's `paper` turned the other way round
 /// (within the 2 pt the driver and layout may differ by): then turning the driver settings, not
 /// choosing another paper, makes them agree. A square paper is never turned.
@@ -1432,25 +1575,32 @@ fn turned_paper(driver: (f64, f64), paper: (f64, f64)) -> bool {
 }
 
 /// The driver settings and page for printing a layout of `paper` points on `printer`: the given
-/// settings (or the printer's own) as they are, or turned to the layout's orientation when the
-/// driver has that paper the other way round. A landscape layout so prints landscape with portrait
-/// Print Settings, as a script or another app asking for landscape expects.
+/// settings (or the printer's own) as they are when they give that page, turned to the layout's
+/// orientation when the driver has that paper the other way round, and otherwise put on the
+/// layout's paper. A landscape layout so prints landscape with portrait Print Settings, as a script
+/// or another app asking for landscape expects, and the paper chosen in Print is the one the driver
+/// is given. The page returned is the driver's answer, which the caller checks ([`same_sheet`]).
 fn settings_for_layout(
     printer: &str,
     settings: Option<craft_print::rgb::DevMode>,
     paper: (f64, f64),
 ) -> Result<(Option<craft_print::rgb::DevMode>, craft_print::rgb::Page)> {
     let page = with_spooler(|| craft_print::rgb::page(printer, settings.as_ref())).map_err(other)?;
-    if !turned_paper(page.paper, paper) {
+    if driver_paper_matches(page.paper, paper) {
         return Ok((settings, page));
     }
     let base = match settings {
         Some(s) => s,
         None => with_spooler(|| craft_print::rgb::default_settings(printer)).map_err(other)?,
     };
-    let turned = turned_settings(&base, paper.0 > paper.1)?;
-    let page = with_spooler(|| craft_print::rgb::page(printer, Some(&turned))).map_err(other)?;
-    Ok((Some(turned), page))
+    // NTMapp: the driver is given the layout's paper too, not only its orientation (upstream #25034). A form of the
+    // driver's own the other way round only turns.
+    let fitted = if turned_paper(page.paper, paper) { turned_settings(&base, paper.0 > paper.1)? } else { settings_on_paper(&base, paper)? };
+    Ok(match with_spooler(|| craft_print::rgb::page(printer, Some(&fitted))) {
+        Ok(page) => (Some(fitted), page),
+        // The driver takes no such paper: its page stays the one it gave.
+        Err(_) => (Some(base), page),
+    })
 }
 
 /// The page's image as 8-bit RGB rows (gray expanded), mirrored for Emulsion Down.
@@ -1488,12 +1638,16 @@ pub fn page_rect_top_left(page: &PrintPage) -> (f64, f64, f64, f64) {
 fn print_windows(page: &PrintPage, p: &Value, title: &str, copies: u32) -> Result<Value> {
     let printer = printer_name(p)?;
     let (settings, device_page) = settings_for_layout(&printer, printer_settings(p)?, page.paper)?;
-    if (device_page.paper.0 - page.paper.0).abs() > 2.0 || (device_page.paper.1 - page.paper.1).abs() > 2.0 {
-        return Err(other("the driver paper or orientation differs from the print layout; choose the matching paper in Print Settings before printing"));
+    if !same_sheet(device_page.paper, page.paper) {
+        let mm = |(w, h): (f64, f64)| format!("{:.0} × {:.0} mm", w * 25.4 / 72.0, h * 25.4 / 72.0);
+        let (driver, layout) = (mm(device_page.paper), mm(page.paper));
+        return Err(other(format!("the printer gives a page of {driver} instead of the print layout's {layout}; choose a paper the printer has")));
     }
     let rgb = page_rgb(page)?;
     let image = craft_print::rgb::RgbImage { width: page.image.width, height: page.image.height, data: &rgb };
-    let rect = page_rect_top_left(page);
+    let (x, y, w, h) = page_rect_top_left(page);
+    let (dx, dy) = paper_on_page(device_page.paper, page.paper);
+    let rect = (x + dx, y + dy, w, h);
     let primitives = windows_marks::primitives(page.marks, rect);
     let color_policy = match p.get("colorHandling").and_then(Value::as_str) {
         Some("photocraftManages" | "photoshopManages") => craft_print::rgb::ColorPolicy::ApplicationManaged,
@@ -1528,23 +1682,41 @@ fn printer_page(_: &mut Session, p: &Value) -> Result<Value> {
 }
 
 /// Properties…: the driver's own settings dialog (`run`) for the job `ask` describes, opened on the
-/// settings chosen before when the driver still reads them. The settings chosen, as hex; `None`
-/// when the dialog was cancelled or gave back the settings it opened on. Called with the spooler
-/// lock held, by the asking thread (`asking`) and by a test that stands in for the driver: it
-/// waits for the driver, and for as long as its dialog is open.
+/// settings chosen before when the driver still reads them. The settings chosen and their paper;
+/// `None` when the dialog was cancelled or gave back the settings it opened on. Called with the
+/// spooler lock held, by the asking thread (`asking`) and by a test that stands in for the driver:
+/// it waits for the driver, and for as long as its dialog is open.
 pub fn driver_settings_with(
     ask: &SettingsAsk,
     run: impl FnOnce(&mut craft_print::Job) -> std::result::Result<bool, craft_print::Error>,
-) -> std::result::Result<Option<String>, String> {
+) -> std::result::Result<Option<ChosenSettings>, String> {
     // No printer chosen prints to the default one: its settings are the ones to show.
     let printer = ask.printer.clone().or_else(|| craft_print::rgb::default_printer().ok().flatten());
     let earlier = ask.current.as_deref().and_then(|hex| craft_print::rgb::DevMode::from_hex(hex).ok());
     let driver_settings = printer.clone().zip(earlier).map(|(name, dev_mode)| craft_print::DriverSettings::new(name, dev_mode));
     let mut job = craft_print::Job { printer, copies: ask.copies, collate: ask.collate, driver_settings, ..craft_print::Job::default() };
     match run(&mut job) {
-        Ok(changed) => Ok(changed.then_some(job.driver_settings).flatten().map(|chosen| chosen.dev_mode().to_hex())),
+        Ok(changed) => Ok(changed
+            .then_some(job.driver_settings)
+            .flatten()
+            .map(|chosen| ChosenSettings { paper: driver_paper(chosen.printer(), chosen.dev_mode()), settings: chosen.dev_mode().to_hex() })),
         Err(e) => Err(e.to_string()),
     }
+}
+
+/// The portrait paper in points that driver settings print on: read from the settings themselves,
+/// or, for a driver's own form they name by its code alone, asked of the driver (Windows only;
+/// nothing where printing is turned off).
+// NTMapp: from upstream #23986, asked here on the asking thread.
+fn driver_paper(printer: &str, settings: &craft_print::rgb::DevMode) -> Option<(f64, f64)> {
+    settings_paper(settings).or_else(|| {
+        if printing_disabled() {
+            return None;
+        }
+        let (w, h) = craft_print::rgb::page(printer, Some(settings)).ok()?.paper;
+        // The driver's page is turned with the settings; the layout's paper is portrait, with its own orientation.
+        Some(if settings_landscape(settings) { (h, w) } else { (w, h) })
+    })
 }
 
 /// `file.print.page` with printing turned off or not (`disabled`). A test passes `false` to reach the printer route,
@@ -1612,7 +1784,7 @@ fn print(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 fn print_one_copy(s: &mut Session, p: &Value) -> Result<Value> {
-    let mut q = last_print(s).unwrap_or_else(|| json!({}));
+    let mut q = last_print(s).unwrap_or_else(|| json!({"paper": START_PAPER}));
     // A printer remembered from an earlier session may be gone: then the default takes the job,
     // as the Print dialog falls back (#7410). A list that can't be read decides nothing.
     // NTMapp: this runs on the UI thread, where a call into the spooler stopped the window on a

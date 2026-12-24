@@ -8,7 +8,7 @@ use craft::ui::runtime::requests::PathKind;
 use craft_print::ui::{
     Destination, DriverControls, Duplex, HostedPrint, PrintAnswer, PrintFinish, PrintMarks, PrintSection, PrintSheet, Printer, Settings, State,
 };
-use photocraft_engine::print_cmds::{Answer, Answered, Lists, SettingsAsk};
+use photocraft_engine::print_cmds::{Answer, Answered, ChosenSettings, Lists, START_PAPER, SettingsAsk};
 use serde_json::{Map, Value, json};
 
 use crate::PhotocraftApp;
@@ -102,7 +102,7 @@ pub fn open_print(app: &mut PhotocraftApp) -> DialogId {
     let last = photocraft_engine::print_cmds::last_print(&app.session);
     let mut fields = DialogFields::new();
     let mut state = State::default();
-    let mut paper = Value::String("letter".into());
+    let mut paper = Value::String(START_PAPER.into());
     if let Some(Value::Object(m)) = &last {
         state.settings = last_settings(m);
         if let Some(p) = m.get("paper") {
@@ -122,7 +122,7 @@ pub fn open_print(app: &mut PhotocraftApp) -> DialogId {
     let (name, (w, h)) = match &paper {
         Value::Array(_) => ("custom".to_string(), print_paper_size(Some(&paper))),
         Value::String(n) => (paper_key(n), print_paper_size(Some(&paper))),
-        _ => ("letter".to_string(), print_paper_size(None)),
+        _ => (START_PAPER.to_string(), print_paper_size(None)),
     };
     fields.set("paper", FieldValue::Text(name));
     fields.set("paperWidth", FieldValue::Number(w));
@@ -300,15 +300,19 @@ fn take_properties_answer(app: &mut PhotocraftApp, ctx: &egui::Context) {
 }
 
 /// The driver's dialog for `ask` is closed. Settings chosen in it go into `printerSettings`, which `file.print`
-/// hands the driver; a cancelled dialog, or OK with nothing changed, keeps the earlier ones. A failure, or (`None`)
+/// hands the driver, and their paper becomes the layout's, so the preview is the sheet the driver prints on
+/// (upstream #23986); a cancelled dialog, or OK with nothing changed, keeps the earlier ones. A failure, or (`None`)
 /// a spooler busy with another print, shows under the preview. Settings chosen for a printer the dialog has left
 /// since are dropped: they are another printer's.
-pub(super) fn take_properties(app: &mut PhotocraftApp, ask: &SettingsAsk, outcome: Option<Result<Option<String>, String>>) {
+pub(super) fn take_properties(app: &mut PhotocraftApp, ask: &SettingsAsk, outcome: Option<Result<Option<ChosenSettings>, String>>) {
     let Some(dialog) = app.framework.dialogs.get_mut::<HostedPrint>() else { return };
     match outcome {
         Some(Ok(Some(chosen))) => {
             if properties_ask(dialog).printer == ask.printer {
-                dialog.fields_mut().set("printerSettings", FieldValue::Text(chosen));
+                dialog.fields_mut().set("printerSettings", FieldValue::Text(chosen.settings));
+                if let Some(paper) = chosen.paper {
+                    set_paper(dialog.fields_mut(), paper);
+                }
                 if let Some(owner) = &ask.printer {
                     dialog.fields_mut().set("printer", FieldValue::Text(owner.clone()));
                 }
@@ -319,6 +323,23 @@ pub(super) fn take_properties(app: &mut PhotocraftApp, ask: &SettingsAsk, outcom
         Some(Err(e)) => dialog.set_message(Some(Label::from(e))),
         None => dialog.set_message(Some(Label::from(photocraft_engine::print_cmds::SPOOLER_BUSY))),
     }
+}
+
+// NTMapp: from upstream #23986.
+/// Sets the dialog's paper rows to `paper` (portrait points): the named paper of that size, or Custom at the exact
+/// size. A driver rounds its size to a tenth of a millimetre, so a named paper matches within 0.3 pt; a nearby other
+/// paper (10 × 15 cm beside 4 × 6 in, up to 6.8 pt apart) stays Custom at the driver's size.
+fn set_paper(fields: &mut DialogFields, (w, h): (f64, f64)) {
+    let near = |a: f64, b: f64| (a - b).abs() <= 0.3;
+    let named = photocraft_engine::print_cmds::PAPERS.iter().find(|p| near(p.1, w) && near(p.2, h));
+    let round = |v: f64| (v * 100.0).round() / 100.0;
+    let (name, w, h) = match named {
+        Some(p) => (p.0.to_string(), p.1, p.2),
+        None => ("custom".to_string(), round(w), round(h)),
+    };
+    fields.set("paper", FieldValue::Text(name));
+    fields.set("paperWidth", FieldValue::Number(w));
+    fields.set("paperHeight", FieldValue::Number(h));
 }
 
 /// Properties… answered on the calling thread, with `run` standing in for the driver's dialog: the same question
@@ -482,7 +503,7 @@ fn sections(fields: &DialogFields, document_profile: Option<Label>) -> Vec<Print
                         "cm",
                     ),
                 ),
-                Param::new("paper", tl!("Paper"), ParamKind::choice(papers, Some("letter".into()))),
+                Param::new("paper", tl!("Paper"), ParamKind::choice(papers, Some(START_PAPER.into()))),
                 pt("paperWidth", tl!("Paper Width")),
                 pt("paperHeight", tl!("Paper Height")),
                 Param::new("orientation", tl!("Orientation"), choice(&[("portrait", tl!("Portrait")), ("landscape", tl!("Landscape"))], "portrait")),
@@ -594,7 +615,7 @@ fn print_paper_label(name: &'static str) -> &'static str {
 
 /// Unrotated paper dimensions in points, for either the current preset or a custom array.
 fn print_paper_size(value: Option<&Value>) -> (f64, f64) {
-    let default = (612.0, 792.0);
+    let default = photocraft_engine::print_cmds::paper_size(START_PAPER).unwrap_or((595.28, 841.89));
     match value {
         Some(Value::Array(a)) => (a.first().and_then(Value::as_f64).unwrap_or(default.0), a.get(1).and_then(Value::as_f64).unwrap_or(default.1)),
         Some(Value::String(name)) => photocraft_engine::print_cmds::paper_size(name).unwrap_or(default),

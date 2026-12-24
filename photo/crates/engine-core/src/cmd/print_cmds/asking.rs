@@ -47,13 +47,23 @@ pub enum Question {
     Settings(SettingsAsk),
 }
 
+/// The driver settings chosen in the driver's dialog.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ChosenSettings {
+    /// The settings (hex), `file.print`'s `printerSettings`.
+    pub settings: String,
+    /// The paper they print on, portrait, in points (upstream #23986). `None` when neither they
+    /// nor the driver say.
+    pub paper: Option<(f64, f64)>,
+}
+
 /// The printers' answer to a [`Question`].
 #[derive(Debug, Clone)]
 pub enum Answer {
     Lists(Lists),
-    /// The driver settings chosen in the driver's dialog (hex), `None` when it was cancelled or
+    /// The driver settings chosen in the driver's dialog, `None` when it was cancelled or
     /// nothing was changed in it, or why it did not open.
-    Settings(std::result::Result<Option<String>, String>),
+    Settings(std::result::Result<Option<ChosenSettings>, String>),
 }
 
 /// Both printer lists the Print dialog shows.
@@ -218,11 +228,11 @@ pub fn kept_lists(s: &Session) -> Lists {
 }
 
 /// Properties…: the driver's own settings dialog for `ask`. `None` while it is open, and before
-/// it opened: ask again on a later frame. Then the settings chosen (hex), `None` for a dialog
+/// it opened: ask again on a later frame. Then the settings chosen and their paper, `None` for a dialog
 /// that was cancelled or changed nothing, or why it did not open, with how long the dialog was
 /// out (the wait for the driver to open it included). The dialog runs on the asking thread as a
 /// window of its own, never on the caller's: there it stopped the app's window.
-pub fn dialog_settings(ask: &SettingsAsk) -> Option<(std::result::Result<Option<String>, String>, Duration)> {
+pub fn dialog_settings(ask: &SettingsAsk) -> Option<(std::result::Result<Option<ChosenSettings>, String>, Duration)> {
     let answered = ask_at(&DESK, Question::Settings(ask.clone()), answer)?;
     match answered.answer {
         Answer::Settings(chosen) => Some((chosen, answered.took)),

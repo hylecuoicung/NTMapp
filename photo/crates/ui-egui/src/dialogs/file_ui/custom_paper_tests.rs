@@ -158,11 +158,14 @@ fn custom_paper_ui_edits_reach_preview_and_pdf_and_restore_when_reopened() {
     let mut h = harness(app);
     // The paper control has no label of its own: it shows the chosen preset's display name
     // ("Letter", "A4", …), while the dialog stores the engine key ("letter", "a4", …).
-    click(&mut h, "Letter");
-    assert!(shown(&h, "A4"), "the real preset menu must be open");
+    // NTMapp: this fork starts on A4 (`START_PAPER`), upstream on Letter.
+    click(&mut h, "A4");
+    reveal(&mut h, "Letter");
+    assert!(shown(&h, "Letter"), "the real preset menu must be open");
     reveal(&mut h, "Custom");
     choose_paper(&mut h, "Custom");
-    assert_eq!(fields(&h, id)["paper"], json!([612.0, 792.0]), "Custom starts at the current preset dimensions");
+    let (w, l) = photocraft_engine::print_cmds::paper_size("a4").unwrap();
+    assert_eq!(fields(&h, id)["paper"], json!([w, l]), "Custom starts at the current preset dimensions");
     click(&mut h, "Centimeters");
     click(&mut h, "Inches");
     enter_length(&mut h, "Paper Width", "7.25");
@@ -210,7 +213,8 @@ fn custom_paper_ui_edits_reach_preview_and_pdf_and_restore_when_reopened() {
 fn japanese_postcard_preset_is_chosen_from_the_paper_menu() {
     let (app, id) = app();
     let mut h = harness(app);
-    click(&mut h, "Letter");
+    click(&mut h, "A4");
+    reveal(&mut h, "はがき (100 × 148 mm)");
     assert!(shown(&h, "はがき (100 × 148 mm)"), "the paper menu must list the Japanese postcard");
     choose_paper(&mut h, "はがき (100 × 148 mm)");
     assert_eq!(fields(&h, id)["paper"], "postcard", "the preset is stored by its engine name");
@@ -248,7 +252,7 @@ fn invalid_custom_paper_is_rejected_without_printing_or_changing_the_document() 
     set_fields(&mut app, id, json!({"output": output.to_string_lossy()}));
     let before = app.session.active().unwrap().doc.clone();
     let mut h = harness(app);
-    click(&mut h, "Letter");
+    click(&mut h, "A4");
     choose_paper(&mut h, "Custom");
     enter_length(&mut h, "Paper Width", "0");
     let edited = fields(&h, id);

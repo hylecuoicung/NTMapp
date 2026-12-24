@@ -81,14 +81,18 @@ spooling.
 
 ## Orientation (Windows)
 
-On Windows the paper and its orientation are the driver's: the Print dialog takes them from the
-printer's settings. Its Orientation buttons (Portrait, Landscape; Photoshop's Layout) turn those
-settings, as Print Settings… would, and the paper and preview turn with them.
+On Windows the paper and its orientation are chosen in the Print dialog, and the printer's driver is
+given them with the print (NTMapp; upstream stops when the driver is set to another paper). A paper
+chosen in the driver's own window (Properties…) becomes the dialog's.
 `file.print.page {"orientation": "portrait|landscape"}` does the same for scripts: it returns the
 turned settings as `printerSettings`, with the page they give. A print sent to a Windows printer
 whose layout is the driver's paper the other way round (a landscape layout, portrait settings)
-turns the settings to the layout before printing, rather than stopping with "the driver paper or
-orientation differs"; another paper is still refused.
+turns the settings to the layout before printing; one on another paper puts them on the layout's
+paper. The print stops only when the driver then still gives another page (it has no such paper):
+more than half an inch off in all, so a print without borders, whose page is some millimetres larger
+than the paper, goes through and lies centred on it.
+
+Before the first print the dialog starts on A4 (`START_PAPER`; upstream on US Letter).
 
 Scale to Fit Media fills the printable area the driver reports for that page (`printable` in
 `file.print.page`), so borderless paper prints edge to edge (#7782). The area turns with the
@@ -121,7 +125,8 @@ window's thread:
   asking thread, where it opens as a window of its own. While it is out the line under the preview
   says so and where to look (behind the app's window, on the taskbar), and Print is unavailable:
   the print would go out with the settings being replaced there. The settings chosen come back
-  when it closes; chosen for a printer the dialog has left since, they are dropped. The window has
+  when it closes, with the paper they print on, asked on the same thread; chosen for a printer the
+  dialog has left since, they are dropped. The window has
   no owner on purpose: an owner on another thread ties the two threads' input together, and a
   driver that stalls would then stop the app's input again.
 - A wait is said under the preview: "Waiting for the printer…" after 0.4 s, and after 8 s for how
