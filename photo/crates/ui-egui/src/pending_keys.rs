@@ -23,9 +23,19 @@ use crate::crop_ui::enter::{elsewhere, on_canvas, pressed, take, to_canvas};
 use crate::state::Tool;
 use crate::{retouch_ui, type_tool};
 
-/// Where [`leave_field`] notes that the edit is to be committed in the next frame: the field has entered its value then.
-fn commit_slot() -> Id {
-    Id::unique("photocraft.type-field-commits")
+/// What follows in the next frame, when the field beside the text has dealt with its key.
+#[derive(Clone, Copy)]
+enum Then {
+    /// The field has entered its value: the edit is committed.
+    Commit,
+    /// The field has put its value back: the text has the keyboard again. Not before, or the field would lose the
+    /// keyboard with the typed value in it and enter that.
+    Text,
+}
+
+/// Where [`leave_field`] notes what follows.
+fn then_slot() -> Id {
+    Id::unique("photocraft.type-field-then")
 }
 
 /// A closed drop-down list has the keyboard.
@@ -41,9 +51,10 @@ fn in_field(ctx: &Context) -> bool {
 
 /// The keys that end the edit of the text, pressed in a field beside it.
 fn leave_field(ctx: &Context, events: &mut [Event]) {
+    let mut then = None;
     for event in events {
         if pressed(event) == Some(false) {
-            type_tool::focus_editor(ctx);
+            then = Some(Then::Text);
         } else if let Event::Key { key: Key::Enter, pressed, modifiers, .. } = event
             && modifiers.command
             && !modifiers.shift
@@ -51,10 +62,13 @@ fn leave_field(ctx: &Context, events: &mut [Event]) {
         {
             *modifiers = Modifiers::NONE;
             if *pressed {
-                ctx.data_mut(|data| data.insert_temp(commit_slot(), true));
-                ctx.request_repaint();
+                then = Some(Then::Commit);
             }
         }
+    }
+    if then.is_some() {
+        ctx.data_mut(|data| data.insert_temp(then_slot(), then));
+        ctx.request_repaint();
     }
 }
 
@@ -65,16 +79,19 @@ fn strokes_wait(app: &PhotocraftApp, ctx: &Context) -> bool {
 
 /// Before the main window's frame reads its input.
 pub(crate) fn before_input(app: &mut PhotocraftApp, ctx: &Context, raw: &mut RawInput) {
-    let commit = ctx.data_mut(|data| data.remove_temp::<bool>(commit_slot())).is_some();
+    let then = ctx.data_mut(|data| data.remove_temp::<Option<Then>>(then_slot())).flatten();
     if app.ui.chrome.home.is_some() || app.dialog_open() || !overlay::open_popups(ctx).is_empty() {
         return;
     }
     if app.ui.text_edit.is_some() {
-        if commit {
-            type_tool::commit_with(app, Modifiers::NONE);
-            to_canvas(app);
-        } else if in_field(ctx) {
-            leave_field(ctx, &mut raw.events);
+        match then {
+            Some(Then::Commit) => {
+                type_tool::commit_with(app, Modifiers::NONE);
+                to_canvas(app);
+            }
+            Some(Then::Text) => type_tool::focus_editor(ctx),
+            None if in_field(ctx) => leave_field(ctx, &mut raw.events),
+            None => {}
         }
     } else if app.ui.pen.is_some() && on_closed_list(ctx) && raw.events.iter().any(|event| pressed(event).is_some()) {
         to_canvas(app);

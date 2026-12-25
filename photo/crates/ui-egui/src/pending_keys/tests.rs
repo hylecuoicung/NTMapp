@@ -140,6 +140,18 @@ fn escape_in_the_size_field_gives_the_keyboard_back_to_the_text() {
     assert!(h.state().ui.text_edit.is_none(), "the next one ends the edit");
 }
 
+/// The field deals with its Escape first: a text that took the keyboard before that made it enter the typed size.
+#[test]
+fn escape_in_the_size_field_drops_the_typed_size() {
+    let mut h = text_with_the_size_clicked();
+    press(&mut h, CTRL, Key::A);
+    h.event(Event::Text("36".into()));
+    h.run_steps(2);
+    press(&mut h, Modifiers::NONE, Key::Escape);
+    assert_eq!(sizes(&h), [24.0], "the text keeps its size");
+    assert!(h.state().ui.text_edit.is_some() && type_tool::editor_has_keys(&h.ctx), "and has the keyboard again");
+}
+
 /// What the laptop sweep found: Ctrl+Enter in the field looked for a path to make a selection from.
 #[test]
 fn ctrl_enter_in_the_size_field_enters_the_size_and_ends_the_edit() {
