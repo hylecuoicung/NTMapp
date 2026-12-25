@@ -4,7 +4,7 @@
 use std::fs::OpenOptions;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use filmcraft_ui_egui::dock::{self, PanelKind};
 use serde_json::json;
@@ -107,7 +107,23 @@ pub fn workspaces() {
         let mut d = Laptop::on(cases::demo, builder().wgpu(), size);
         d.workspace("Captions and Graphics");
         cases::trim_takes(&mut d);
+        wait_for_program(&mut d);
         draw(&mut d, &dir, size, "takes trimmed");
+    }
+}
+
+/// Lets the Program monitor make the picture of an edit, for some seconds at most: the one from before it stands in until
+/// then.
+fn wait_for_program(d: &mut Laptop) {
+    let until = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < until {
+        let app = d.app();
+        let revision = app.session.render_revision();
+        if app.program_picture().is_some_and(|shown| shown.revision == revision) {
+            return;
+        }
+        d.frames(1);
+        std::thread::sleep(Duration::from_millis(15));
     }
 }
 
