@@ -418,7 +418,13 @@ fn finish_open_raw(
         let layer = app.session.active().and_then(|st| st.active_layer).ok_or("no layer to develop")?;
         let mut p = non_defaults(&rest);
         p["layer"] = json!(layer.0);
-        let r = app.run("filter.cameraRaw", p)?;
+        // NTMapp: one such step at a time runs in the background, the rest here. Many raws opened together would
+        // otherwise pass the limit of jobs, or wait too long for each other's working memory, and open without their settings.
+        let background = app.background_jobs;
+        app.background_jobs = background && app.session.job_slot_free() && !app.raw_redevelop.iter().any(|r| r.filter_step);
+        let r = app.run("filter.cameraRaw", p);
+        app.background_jobs = background;
+        let r = r?;
         if r.get("pending").and_then(Value::as_bool) == Some(true)
             && let Some(job) = r.get("job").and_then(Value::as_u64)
         {
@@ -543,7 +549,9 @@ pub fn on_redevelop_event(app: &mut PhotocraftApp, e: &photocraft_engine::jobs::
             if let Some(i) = active {
                 app.session.set_active(i);
             }
-            if matches!(e.outcome, photocraft_engine::jobs::JobOutcome::Done(_)) {
+            // NTMapp: a file saved while the step ran is without it, so the document still has something to save.
+            let saved = app.session.documents().get(index).and_then(|st| st.path.as_ref()).is_some_and(|path| Some(path) != pending.raw.path.as_ref());
+            if matches!(e.outcome, photocraft_engine::jobs::JobOutcome::Done(_)) && !saved {
                 mark_unmodified(app, index);
             }
             app.sync_views();

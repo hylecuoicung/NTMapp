@@ -146,7 +146,7 @@ impl StackDialog for InstallDialog {
                     }
                     View::Failed(why) => {
                         Text::new(why.clone()).show(ui);
-                        Text::new(tl!("Nothing was installed. You can download the update in your browser instead.").to_owned()).show(ui);
+                        Text::new(tl!("You can download the update in your browser instead.").to_owned()).show(ui);
                     }
                 });
             });

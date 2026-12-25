@@ -18,6 +18,8 @@ use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
 
+pub(crate) mod open_warp;
+
 /// The key of RAW Develop's workspace; the filmstrip switches the active document itself, so it is the one workspace
 /// not bound to the document it opened on.
 const RAW_DEVELOP: &str = "filter.cameraRaw";
@@ -368,6 +370,9 @@ pub fn drop_foreign(app: &mut PhotocraftApp, ctx: &egui::Context) {
         app.distort.owner = None;
     }
 }
+
+#[cfg(test)]
+mod open_warp_tests;
 
 #[cfg(test)]
 mod tests {

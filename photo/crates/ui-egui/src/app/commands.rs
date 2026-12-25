@@ -163,6 +163,10 @@ impl PhotocraftApp {
         if let Some(r) = transform_tool::intercept(self, id) {
             return r;
         }
+        // NTMapp: Undo and Redo step an open Puppet or Perspective Warp, not the document behind it.
+        if let Some(r) = crate::distort_ui::open_warp::intercept(self, id) {
+            return r;
+        }
         if let Some(r) = crate::crop_ui::intercept(self, id) {
             return r;
         }

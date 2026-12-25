@@ -13,7 +13,7 @@ use photocraft_geom::Rect;
 use photocraft_raster::{Surface, from_rgba_into};
 use serde_json::Value;
 
-use super::{bad, raw_pixels, rgba_region};
+use super::{bad, keep_alpha, raw_pixels, rgba_region};
 use crate::Result;
 
 /// The parameter the masks are stored under, beside Camera Raw's settings.
@@ -49,30 +49,37 @@ pub fn active_count(p: &Value) -> usize {
 }
 
 /// Camera Raw on a surface over `area` ([`super::camera_raw_surface`]), then `list` developed over
-/// the same area. Mask positions are fractions of `area`.
-pub fn surface(surf: &Surface, area: Rect, p: &CameraRaw, list: &[LocalMask], inputs: &camera_raw::DevelopInputs) -> Surface {
-    let developed = super::camera_raw_surface(surf, area, p, inputs);
+/// the same area. Mask positions are fractions of `area`. `stop` is asked between the stages of every
+/// develop: `None` when it ended them early.
+pub fn surface(surf: &Surface, area: Rect, p: &CameraRaw, list: &[LocalMask], inputs: &camera_raw::DevelopInputs, stop: &dyn Fn() -> bool) -> Option<Surface> {
+    let developed = match super::camera_raw_surface_until(surf, area, p, inputs, stop) {
+        Some(developed) => developed,
+        None if stop() => return None,
+        // Settings the develop cannot run leave the picture as it is, as in `camera_raw_surface`.
+        None => surf.clone(),
+    };
     if !masks::active(list) || area.is_empty() {
-        return developed;
+        return Some(developed);
     }
     // Above the cap the command has refused already; as for the settings, the surface is left as it is.
-    let Some(len) = raw_pixels(area) else { return developed };
+    let Some(len) = raw_pixels(area) else { return Some(developed) };
     let fmt = developed.format();
     let (w, h) = (area.width() as usize, area.height() as usize);
     let mut px = rgba_region(&developed, area, len);
-    masks::apply(&mut px, w, h, list, inputs, fmt.sample == SampleType::F32);
+    if !masks::apply_until(&mut px, w, h, list, inputs, fmt.sample == SampleType::F32, stop) {
+        return None;
+    }
     let n = fmt.channels();
     let orig = developed.read_region(area);
     let mut data = vec![0.0f32; w * h * n];
     for (i, (q, o)) in px.iter().zip(data.chunks_exact_mut(n)).enumerate() {
         from_rgba_into(&fmt, *q, o);
         if fmt.alpha {
-            // Alpha is untouched.
-            o[n - 1] = orig[i * n + n - 1];
+            keep_alpha(&orig[i * n..(i + 1) * n], o);
         }
     }
     let mut out = developed;
     out.write_region(area, &data);
     out.prune();
-    out
+    Some(out)
 }

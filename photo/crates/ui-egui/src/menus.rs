@@ -44,14 +44,17 @@ pub(crate) fn menu_gate(app: &PhotocraftApp) -> (Gate, ModalRules) {
     let workspace = app.smart_svg.modal_open() || crate::distort_ui::modal_workspace(app).is_some();
     let pending = crate::crop_ui::pending(app);
     let perspective = crate::perspective_crop_ui::menu_document(app);
-    let rule = (pending || perspective.is_some()).then(|| {
+    // NTMapp: an open Puppet or Perspective Warp.
+    let warp = crate::distort_ui::open_warp::open(app);
+    let rule = (pending || warp || perspective.is_some()).then(|| {
         Arc::new(move |c: &CommandRef| {
             (!pending || crate::crop_ui::available_while_pending(&c.id))
+                && (!warp || crate::distort_ui::open_warp::passes(&c.id))
                 && perspective.is_none_or(|active| crate::perspective_crop_ui::menu_available(&c.id, active))
         }) as PendingRule
     });
     // The active document's Window entry stays available during Perspective Crop.
-    let revision = u64::from(workspace) | u64::from(pending) << 1 | perspective.map_or(0, |active| (active as u64 + 1) << 2);
+    let revision = u64::from(workspace) | u64::from(pending) << 1 | u64::from(warp) << 2 | perspective.map_or(0, |active| (active as u64 + 1) << 3);
     let rules = ModalRules::default().in_dialogs(crate::shortcuts::NAV_COMMANDS.iter().copied()).workspace(workspace).pending(rule).with_revision(revision);
     (gate, rules)
 }

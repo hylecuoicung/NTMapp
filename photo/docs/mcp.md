@@ -31,11 +31,11 @@ What Connect changes: it adds one entry, named after the app (`pixeldigital-phot
 and `.cursor/mcp.json` (Cursor). The entry runs the command-line tool installed beside the app
 (`pixeldigital-photo-cli.exe`) with `mcp --headless --automation-read-root <folder>
 --automation-write-root <folder>`, the headless session described under [Set up](#set-up).
-Everything else in those files stays, a copy of each changed file is kept beside it as `.bak`,
-and the entries of the video editor of the same brand are never touched. A settings file that
-cannot be read is left as it is until you press **Replace**. Entries of a copy of this app that
-is no longer installed are removed. Only a person can connect: for an agent, or a script that
-drives the window, Connect does nothing.
+Everything else in those files stays, a copy of each changed file is kept beside it as `.bak`
+(`.bak2`, `.bak3`, … when there is one already), and the entries of the video editor of the same
+brand are never touched. A settings file that cannot be read is left as it is until you press
+**Replace**. Entries of a copy of this app that is no longer installed are removed. Only a person
+can connect: for an agent, or a script that drives the window, Connect does nothing.
 
 ## Set up
 

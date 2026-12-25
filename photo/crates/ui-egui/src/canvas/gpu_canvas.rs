@@ -1135,6 +1135,10 @@ impl GpuCanvas {
         res.luts.retain(|k, _| live.contains(&k.0));
         res.residency.retain(|d| live.contains(&d));
         res.display_lut_signatures.retain(|k, _| live.contains(&k.0));
+        // NTMapp: the pooled scratch levels are of the last pictures' sizes; with no picture open they only hold memory.
+        if live.is_empty() {
+            res.mip_scratch.get_mut().unwrap_or_else(std::sync::PoisonError::into_inner).clear();
+        }
     }
 
     pub(crate) fn display_lut_signature(&self, doc: u64, output: u32) -> Option<(u64, u8)> {

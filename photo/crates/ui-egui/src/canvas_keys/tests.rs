@@ -67,23 +67,25 @@ fn an_alt_wheel_zoom_leaves_the_arrows_with_the_picture() {
     assert_nudges(&mut h, "Alt+wheel");
 }
 
+fn blend(h: &App) -> photocraft_color::BlendMode {
+    let open = h.state().session.active().expect("document");
+    open.active_layer.and_then(|id| open.doc.layer(id)).expect("layer").blend
+}
+
+fn click(h: &mut App, at: egui::Pos2) {
+    h.event(Event::PointerMoved(at));
+    h.run_steps(1);
+    for pressed in [true, false] {
+        h.event(Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
+    }
+    h.run_steps(3);
+}
+
 #[test]
 fn arrows_after_a_list_was_used_with_the_mouse_move_the_layer_and_leave_the_list_alone() {
     let mut h = harness();
     let list = h.get_by_label("Blend Mode").rect().center();
-    let blend = |h: &App| {
-        let open = h.state().session.active().expect("document");
-        open.active_layer.and_then(|id| open.doc.layer(id)).expect("layer").blend
-    };
     let normal = blend(&h);
-    let click = |h: &mut App, at: egui::Pos2| {
-        h.event(Event::PointerMoved(at));
-        h.run_steps(1);
-        for pressed in [true, false] {
-            h.event(Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
-        }
-        h.run_steps(3);
-    };
     click(&mut h, list);
     h.key_press(Key::Escape);
     h.run_steps(3);
@@ -97,4 +99,77 @@ fn arrows_after_a_list_was_used_with_the_mouse_move_the_layer_and_leave_the_list
     assert_ne!(picked, normal, "the pick set the blend mode");
     assert_nudges(&mut h, "Blend Mode, picked");
     assert_eq!(blend(&h), picked, "the arrow changed the blend mode");
+}
+
+/// The blend mode picked with the mouse, so the keyboard is on its list.
+fn with_a_mode_picked() -> App {
+    let mut h = harness();
+    let list = h.get_by_label("Blend Mode").rect().center();
+    click(&mut h, list);
+    let multiply = h.get_by_label("Multiply").rect().center();
+    click(&mut h, multiply);
+    h
+}
+
+/// The window loses the keyboard to another program, or gets it back, in one batch with `events`.
+fn window_focused(h: &mut App, focused: bool, events: &[Event]) {
+    h.input_mut().events.extend(events.iter().cloned());
+    h.input_mut().events.push(Event::WindowFocused(focused));
+    h.input_mut().focused = focused;
+    h.run_steps(2);
+}
+
+const ALT_UP: [Event; 2] =
+    [Event::Key { key: Key::AltLeft, physical_key: None, pressed: false, repeat: false, modifiers: Modifiers::NONE }, Event::ModifiersChanged(Modifiers::NONE)];
+
+/// Alt+Tab to another program and back: Windows reports the Alt let go together with the lost window, and never the
+/// Tab. The menu bar takes no keyboard then, so the arrow after it is still the picture's.
+#[test]
+fn arrows_after_a_visit_to_another_program_still_move_the_layer() {
+    let mut h = with_a_mode_picked();
+    let picked = blend(&h);
+    alt(&mut h, true);
+    window_focused(&mut h, false, &ALT_UP);
+    window_focused(&mut h, true, &[]);
+    assert_nudges(&mut h, "Alt+Tab");
+    assert_eq!(blend(&h), picked, "the arrow changed the blend mode");
+}
+
+/// Coming back with Alt+Tab and Alt still down: that Alt was pressed in the other program, and letting it go here is no
+/// lone Alt either.
+#[test]
+fn arrows_after_coming_back_with_alt_still_down_move_the_layer() {
+    let mut h = with_a_mode_picked();
+    let picked = blend(&h);
+    window_focused(&mut h, false, &[]);
+    window_focused(&mut h, true, &[Event::ModifiersChanged(Modifiers::ALT)]);
+    h.input_mut().events.extend(ALT_UP);
+    h.run_steps(2);
+    assert_nudges(&mut h, "back with Alt held");
+    assert_eq!(blend(&h), picked, "the arrow changed the blend mode");
+}
+
+/// An anchor clicked on the picture has the keyboard, and the arrows are its own.
+#[test]
+fn arrows_move_the_anchor_clicked_on_the_picture() {
+    let mut h = harness();
+    h.state_mut().ui.tool = Tool::DirectSelection;
+    let path = json!({"subpaths": [{"closed": true, "knots": [[400, 300], [700, 300], [700, 500], [400, 500]]}]});
+    h.state_mut().run("path.set", json!({"name": "work", "path": path})).expect("a path");
+    h.run_steps(4);
+    let anchor = |h: &App| h.state().session.active().expect("document").doc.work_path.as_ref().expect("a path").subpaths[0].knots[0].anchor;
+    let pos = crate::canvas::testing::to_screen(h.state(), [400.0, 300.0]);
+    h.event(Event::PointerMoved(pos));
+    h.run_steps(1);
+    for pressed in [true, false] {
+        h.event(Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
+        h.run_steps(1);
+    }
+    h.run_steps(2);
+    for _ in 0..2 {
+        let before = anchor(&h).x;
+        h.key_press(Key::ArrowRight);
+        h.run_steps(3);
+        assert!(anchor(&h).x > before, "the arrow did not move the anchor");
+    }
 }

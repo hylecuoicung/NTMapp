@@ -133,3 +133,18 @@ fn ctrl_tab_in_the_properties_graph_steps_points_only_while_one_is_selected() {
     key(&mut h, Key::Tab, ctrl());
     assert_eq!(active(&h), Some(0), "in pencil mode Ctrl+Tab switches documents");
 }
+
+/// NTMapp: the arrows move the point clicked in Properties' graph, one press after another; they are not the picture's
+/// (`canvas_keys`).
+#[test]
+fn the_arrows_move_the_point_clicked_in_the_properties_graph() {
+    let mut h = app(true);
+    let level = |h: &Harness<'_, Box<PhotocraftApp>>| input(h).and_then(|text| text.parse::<f64>().ok()).expect("a point is selected");
+    click_point(&mut h, "Point 2 of 4");
+    let mut before = level(&h);
+    for _ in 0..2 {
+        key(&mut h, Key::ArrowRight, Modifiers::NONE);
+        assert!(level(&h) > before, "the arrow moves the point");
+        before = level(&h);
+    }
+}

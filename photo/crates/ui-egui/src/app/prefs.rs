@@ -111,6 +111,8 @@ impl PhotocraftApp {
         windows: Option<std::sync::Arc<dyn craft::window::system::WindowSystem>>,
     ) {
         crate::icons::register();
+        // NTMapp: the keypad's Enter commits the type being edited in a floated window too.
+        crate::type_tool::keypad_enter::before_runtime(ctx);
         theme::install_runtime(ctx, frame, settings, windows);
         egui_extras::install_image_loaders(ctx);
         theme::apply(ctx, &theme);

@@ -1,0 +1,46 @@
+# NTMapp: the manifest of craft-libs' crates/layers with the keys it inherits from its workspace
+# written out, and every other craft-libs crate at the revision photo's workspace pins. See README.md
+# for the patch this copy carries.
+[package]
+name = "craft-layers"
+description = "The Layers panel for Craft apps over the app's layer tree: rows, thumbnails, blend and lock rows, the filter bar and the panel options."
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+rust-version = "1.95"
+repository = "https://github.com/storytold/craft-libs"
+publish = false
+autotests = false
+
+[lib]
+# The crate's own tests are not here (they need craft-libs' development crates); the app's tests
+# cover the patch.
+test = false
+doctest = false
+
+[lints.rust]
+unsafe_code = "forbid"
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(craft_pdf_unicode_fixtures)"] }
+
+[lints.clippy]
+cognitive_complexity = "deny"
+too_many_arguments = "deny"
+wildcard_imports = "deny"
+dbg_macro = "warn"
+todo = "warn"
+
+# UI-only: egui and craft-ui are plain dependencies, so there is no `ui` feature.
+[features]
+suite = ["screen-testing", "craft-ui/suite"]
+default = []
+# The test kit and `mock` helpers.
+screen-testing = ["craft-ui/testing"]
+
+[dependencies]
+craft-behavior = { git = "https://github.com/storytold/craft-libs", rev = "5645472602bd6021c93542c3706c83d58ee1795d" }
+craft-i18n = { git = "https://github.com/storytold/craft-libs", rev = "5645472602bd6021c93542c3706c83d58ee1795d" }
+craft-keymap = { git = "https://github.com/storytold/craft-libs", rev = "5645472602bd6021c93542c3706c83d58ee1795d" }
+craft-theme = { git = "https://github.com/storytold/craft-libs", rev = "5645472602bd6021c93542c3706c83d58ee1795d" }
+craft-ui = { git = "https://github.com/storytold/craft-libs", rev = "5645472602bd6021c93542c3706c83d58ee1795d" }
+egui = { version = "0.37", default-features = false }
+serde = { version = "1", features = ["derive"] }
