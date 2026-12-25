@@ -39,6 +39,8 @@ mod otio;
 
 mod common;
 mod comp;
+// NTMapp: a sequence's sound as FCP7 XML has it
+mod fcp7_sound;
 // NTMapp: the Premiere Pro flavour of FCP7 XML (stereo clips as channel pairs)
 pub mod premiere_xml;
 mod timeline_model;
@@ -54,6 +56,7 @@ use serde::{Deserialize, Serialize};
 
 pub use common::{file_url_to_path, path_to_file_url, resolve_path};
 pub use comp::ExtractedMedia;
+pub use fcp7_sound::place_channels;
 
 /// Warn once when an export cannot carry exact marker metadata, including nested/source markers.
 fn warn_marker_metadata_loss(project: &Project, sequence: ItemId, report: &mut Report) {
@@ -95,6 +98,17 @@ fn warn_marker_metadata_loss(project: &Project, sequence: ItemId, report: &mut R
         }
     }
 }
+
+/// NTMapp: no format here has a place for captions: an export says how many it leaves out, those of
+/// nested sequences too.
+fn warn_captions_left_out(project: &Project, sequence: ItemId, report: &mut Report) {
+    let used = common::used_items(project, sequence);
+    let captions: usize = used.iter().filter_map(|id| project.sequence(*id)).flat_map(|seq| &seq.caption_tracks).map(|track| track.captions.len()).sum();
+    report.push_n(Level::Warning, CAPTIONS_LEFT_OUT, u32::try_from(captions).unwrap_or(u32::MAX));
+}
+
+/// What [`export`] and [`premiere_xml::export`] report of each caption of the exported sequence.
+pub const CAPTIONS_LEFT_OUT: &str = "a caption is not in this file; captions go in a file of their own (File > Export > Captions)";
 
 /// An interchange format.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -588,16 +602,22 @@ pub fn export(project: &Project, sequence: ItemId, format: Format, opts: &Export
     if project.sequence(sequence).is_none() {
         return Err(Error::NoSequence(sequence));
     }
-    if format == Format::Aaf {
-        return aaf::export(project, sequence, &aaf::AafOptions { name: opts.name.clone(), ..Default::default() });
-    }
-    if format == Format::Omf {
-        return omf::export(project, sequence, &omf::OmfOptions { name: opts.name.clone(), ..Default::default() });
+    if matches!(format, Format::Aaf | Format::Omf) {
+        let (bytes, mut report) = match format {
+            Format::Aaf => aaf::export(project, sequence, &aaf::AafOptions { name: opts.name.clone(), ..Default::default() })?,
+            _ => omf::export(project, sequence, &omf::OmfOptions { name: opts.name.clone(), ..Default::default() })?,
+        };
+        warn_captions_left_out(project, sequence, &mut report);
+        return Ok((bytes, report));
     }
     let mut report = Report::default();
+    warn_captions_left_out(project, sequence, &mut report);
     let text = match format {
         Format::Edl => edl::export(project, sequence, opts, &mut report)?,
-        Format::Fcp7Xml => timeline_model::export_fcp7(project, sequence, opts, &mut report)?,
+        Format::Fcp7Xml => {
+            let project = fcp7_sound::prepare(project, sequence, &mut report);
+            timeline_model::export_fcp7(&project, sequence, opts, &mut report)?
+        }
         Format::Fcpxml => timeline_model::export_fcpxml(project, sequence, opts, &mut report)?,
         Format::Otio => timeline_model::export_otio(project, sequence, opts, &mut report)?,
         Format::Aaf | Format::Omf => return Err(Error::Other("AAF / OMF are binary documents".into())),
