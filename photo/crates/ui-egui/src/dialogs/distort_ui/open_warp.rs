@@ -103,6 +103,18 @@ pub(crate) fn intercept_menu(app: &mut PhotocraftApp, id: &str, params: &Value) 
     intercept(app, id)
 }
 
+/// Whether the open warp keeps back command `id` of a panel, which runs it without the menus' gate ([`intercept_menu`]);
+/// the status line then says why. Picking and folding rows of the Layers panel changes no content and goes on.
+pub(crate) fn holds_panel(app: &mut PhotocraftApp, id: &str) -> bool {
+    let rows = matches!(id, "layer.select" | "select.deselectLayers" | "layer.setExpanded" | "layer.setEffectsExpanded");
+    if rows || !blocks(app, id) {
+        return false;
+    }
+    app.ui.status = wait();
+    app.ui.status_error = true;
+    true
+}
+
 /// What a save answers that does not come from a menu or a key, as the one of the unsaved-changes prompt: it would write
 /// the document without the warp, and the prompt then closes it.
 pub(crate) fn before_save(app: &PhotocraftApp, id: &str) -> Option<Result<Value, String>> {
@@ -111,7 +123,7 @@ pub(crate) fn before_save(app: &PhotocraftApp, id: &str) -> Option<Result<Value,
 
 const WAIT: &str = "Commit or cancel the warp first";
 
-fn wait() -> String {
+pub(crate) fn wait() -> String {
     tl!(WAIT).into()
 }
 

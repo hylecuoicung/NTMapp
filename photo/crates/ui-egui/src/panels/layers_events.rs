@@ -793,6 +793,10 @@ pub(crate) fn run_actions(app: &mut PhotocraftApp, ctx: &egui::Context, actions:
             crate::type_tool::commit_before_selecting(app, &select_param_ids(&p));
         }
         if id == LOAD_BLANK_VIDEO_SELECTION {
+            // NTMapp: see below.
+            if crate::distort_ui::open_warp::holds_panel(app, "select.loadSelection") {
+                continue;
+            }
             if app.run("select.loadSelection", p).is_ok_and(|result| result["selected"] == false) {
                 let _ = crate::dialogs::alerts::alert_once(app, tl!("No pixels are selected."), "layer.blankVideo.noPixelsSelected");
             }
@@ -857,6 +861,10 @@ pub(crate) fn run_actions(app: &mut PhotocraftApp, ctx: &egui::Context, actions:
                 app.ui.status = e;
                 app.ui.status_error = true;
             }
+            continue;
+        }
+        // NTMapp: an open Puppet or Perspective Warp hides what changes behind it and takes Ctrl+Z, so the change waits.
+        if crate::distort_ui::open_warp::holds_panel(app, &id) {
             continue;
         }
         let field = p

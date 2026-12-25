@@ -115,6 +115,10 @@ fn mask_section(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer, secti
         },
     );
     for params in edits {
+        // NTMapp: an open Puppet or Perspective Warp holds it back.
+        if crate::distort_ui::open_warp::holds_panel(app, section.command) {
+            return;
+        }
         if let Err(error) = app.run(section.command, params) {
             app.ui.status = error;
             app.ui.status_error = true;
