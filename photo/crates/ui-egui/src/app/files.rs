@@ -533,8 +533,8 @@ impl PhotocraftApp {
     /// whether it gets its real merged image. Ask When Saving has no dialog here yet, so it saves
     /// both, as Photoshop's checkboxes start on. Save Full-Size Composite in .pcraft Files decides
     /// whether a `.pcraft` save also writes `composite/full.png`. A JPEG or WebP is written the way the active
-    /// document's file was (its JPEG quality, a WebP lossy at its quality or lossless), as
-    /// Photoshop's Save and Save As options start there.
+    /// document's file was (its JPEG quality and full colour, a WebP lossy at its quality or
+    /// lossless), as Photoshop's Save and Save As options start there.
     pub(crate) fn save_settings(&self) -> ExportSettings {
         let file_handling = &self.session.prefs().file_handling;
         let previews = file_handling.image_previews != photocraft_engine::prefs::Ask::Never;
@@ -548,6 +548,7 @@ impl PhotocraftApp {
         if let Some(st) = self.session.active() {
             let e = &st.doc.file_encoding;
             settings.jpeg_quality = e.jpeg_quality.map(|q| q.clamp(1, 100));
+            settings.jpeg_chroma_subsampling = e.jpeg_full_chroma != Some(true);
             settings.webp_lossless = e.webp_lossless.unwrap_or(settings.webp_lossless);
             settings.webp_quality = e.webp_quality.map(|q| q.min(100));
             settings.document_path = st.path.as_deref().map(std::path::PathBuf::from);

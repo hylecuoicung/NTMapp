@@ -1091,8 +1091,8 @@ pub struct Document {
     pub variables: Variables,
     /// Window › Timeline (None until a video timeline is created).
     pub timeline: Option<Timeline>,
-    /// How the document's lossy file was encoded (its JPEG quality, WebP lossy or lossless,
-    /// PNG stereo pairing), so a save writes it back the same way rather than at fixed defaults.
+    /// How the document's lossy file was encoded (its JPEG quality and colour sampling, WebP lossy or
+    /// lossless, PNG stereo pairing), so a save writes it back the same way rather than at fixed defaults.
     pub file_encoding: FileEncoding,
 }
 
@@ -1105,6 +1105,9 @@ pub struct FileEncoding {
     /// JPEG quality (estimated from the file's quantisation tables on open).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub jpeg_quality: Option<u8>,
+    /// NTMapp: whether an RGB JPEG has its colours finer than 4:2:0, which a save then keeps at any quality.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub jpeg_full_chroma: Option<bool>,
     /// WebP: `Some(true)` lossless (VP8L), `Some(false)` lossy (VP8 at [`Self::webp_quality`]).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub webp_lossless: Option<bool>,

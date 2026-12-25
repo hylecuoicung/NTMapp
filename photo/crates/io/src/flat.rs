@@ -525,8 +525,8 @@ fn import_frames(name: &str, frames: Vec<codecs::AnimationFrame>, each: &mut dyn
 }
 
 /// The lossy settings `bytes` were encoded with, for File › Save to keep: a JPEG's quality
-/// (estimated from its quantisation tables), a WebP's lossless or lossy encoding with its
-/// quality, and a PNG's `sTER` stereo pairing. A lossy WebP whose quality can't be read gets
+/// (estimated from its quantisation tables) and colour sampling, a WebP's lossless or lossy
+/// encoding with its quality, and a PNG's `sTER` stereo pairing. A lossy WebP whose quality can't be read gets
 /// [`DEFAULT_LOSSY_WEBP_QUALITY`].
 pub fn file_encoding(bytes: &[u8]) -> photocraft_doc::FileEncoding {
     file_encoding_as(codecs::detect(bytes), bytes)
@@ -536,7 +536,10 @@ pub fn file_encoding(bytes: &[u8]) -> photocraft_doc::FileEncoding {
 fn file_encoding_as(format: Option<Format>, bytes: &[u8]) -> photocraft_doc::FileEncoding {
     let mut e = photocraft_doc::FileEncoding::default();
     match format {
-        Some(Format::Jpeg) => e.jpeg_quality = codecs::jpeg_quality(bytes),
+        Some(Format::Jpeg) => {
+            e.jpeg_quality = codecs::jpeg_quality(bytes);
+            e.jpeg_full_chroma = jpeg_full_chroma(bytes);
+        }
         Some(Format::Png) => e.png_stereo = codecs::png_stereo(bytes).map(codecs::PngStereo::mode),
         Some(Format::WebP) => match codecs::webp_encoding(bytes) {
             Some(codecs::WebpEncoding::Lossless) => e.webp_lossless = Some(true),
@@ -556,16 +559,32 @@ fn file_encoding_as(format: Option<Format>, bytes: &[u8]) -> photocraft_doc::Fil
     e
 }
 
+/// NTMapp: whether a JPEG with three components has its colours finer than 4:2:0, across or down.
+fn jpeg_full_chroma(bytes: &[u8]) -> Option<bool> {
+    // Precision, height, width and the component count, then each component's id, sampling factors and table.
+    let &[_, _, _, _, _, 3, _, first, _, _, second, _, _, third, ..] = crate::linked::jpeg_frame(bytes)? else { return None };
+    let finer = |c: u8| (c >> 4) * 2 > (first >> 4) || (c & 15) * 2 > (first & 15);
+    Some(finer(second) || finer(third))
+}
+
+/// NTMapp: the highest quality a JPEG has its colours at half resolution (4:2:0) at, as in Export As and Save for Web.
+/// Above it that would blur red and blue text and thin lines more than the quality does.
+pub const HALF_CHROMA_JPEG_QUALITY: u8 = 50;
+
 /// The quality a lossy WebP is saved at when its own can't be read.
 pub const DEFAULT_LOSSY_WEBP_QUALITY: u8 = 75;
 
 /// Applies the settings `doc`'s file was encoded with (see [`file_encoding`]) to `opts`: what a
 /// save that chose no quality writes, so a JPEG keeps its quality, a WebP stays lossy or lossless,
-/// and a stereo PNG keeps its `sTER` pairing (#6063).
+/// and a stereo PNG keeps its `sTER` pairing (#6063). A JPEG's full colour is for a save at a chosen
+/// quality too.
 pub fn apply_file_encoding(doc: &Document, opts: &mut codecs::EncodeOptions) {
     let e = &doc.file_encoding;
     if let Some(q) = e.jpeg_quality {
         opts.jpeg_quality = q.clamp(1, 100);
+    }
+    if e.jpeg_full_chroma == Some(true) {
+        opts.jpeg_chroma_subsampling = false;
     }
     if let Some(lossless) = e.webp_lossless {
         opts.webp_lossless = lossless;
@@ -2456,7 +2475,8 @@ fn strip_exif(img: &mut Image, format: Format, opts: &ExportOptions, warnings: &
 /// every flat export, and of a layered TIFF (whose composite is a flat image to other readers),
 /// so export-wide policies on the image's metadata apply to both.
 pub(crate) fn encode_image(mut img: Image, format: Format, opts: &ExportOptions, mut warnings: Vec<String>) -> Result<ExportResult, IoError> {
-    let encode = keep_resolution(&mut img.meta, format, &opts.encode);
+    let mut encode = keep_resolution(&mut img.meta, format, &opts.encode);
+    encode.jpeg_chroma_subsampling &= encode.jpeg_quality <= HALF_CHROMA_JPEG_QUALITY;
     for w in codecs::fidelity_warnings_with(&img, format, &encode) {
         if w.is_fatal() {
             return Err(IoError::Unsupported(w.to_string()));
