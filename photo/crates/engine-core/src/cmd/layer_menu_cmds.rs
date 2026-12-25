@@ -7,7 +7,7 @@ use photocraft_algo::selection::Region;
 use photocraft_color::{BlendMode, ColorMode};
 use photocraft_doc::{BlendIf, BlendRange, Document, Effect, Effects, Knockout, Layer, LayerContent, LayerId, LayerMask, SmartSource, StackMode};
 use photocraft_geom::Rect;
-use photocraft_raster::{Surface, from_rgba_into, to_rgba};
+use photocraft_raster::{Surface, to_rgba};
 use serde_json::{Value, json};
 
 use crate::commands::{CommandSpec, explicit_layer, layer_param};
@@ -104,13 +104,15 @@ fn read_rgba(surf: &Surface, r: Rect) -> Vec<[f32; 4]> {
     surf.read_region(r).chunks_exact(n).map(|q| to_rgba(&fmt, q)).collect()
 }
 
+/// Writes back `px`, read with [`read_rgba`] over the same `r` and edited.
+// NTMapp: over the stored samples, which a CMYK or Lab pixel keeps when only its alpha changed: applying a layer mask
+// turned black ink alone into four inks.
 fn write_rgba(surf: &mut Surface, r: Rect, px: &[[f32; 4]]) {
     let fmt = surf.format();
-    let mut out = Vec::with_capacity(px.len() * fmt.channels());
-    let mut enc = [0.0f32; 8];
-    for q in px {
-        let m = from_rgba_into(&fmt, *q, &mut enc);
-        out.extend_from_slice(&enc[..m]);
+    let mut out = surf.read_region(r);
+    for (stored, q) in out.chunks_exact_mut(fmt.channels()).zip(px) {
+        let was = to_rgba(&fmt, stored);
+        crate::pixels::store_rgba(&fmt, stored, &was, q);
     }
     surf.write_region(r, &out);
 }

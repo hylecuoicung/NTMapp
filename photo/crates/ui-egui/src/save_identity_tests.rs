@@ -255,6 +255,22 @@ fn save_settings_start_at_the_opened_files_encoding() {
     assert!(app.save_settings().webp_lossless);
 }
 
+/// NTMapp: a JPEG opened with full colour has it in the file JPEG Options writes at the lowest quality.
+#[test]
+fn jpeg_options_keep_an_opened_files_full_colour() {
+    use photocraft_codecs::{ChannelLayout, EncodeOptions, Format, Image, JpegFormat, SampleType};
+    let img = Image::from_raw(16, 16, ChannelLayout::Rgb, SampleType::U8, vec![90; 16 * 16 * 3]).unwrap();
+    let mut app = app();
+    for halved in [true, false] {
+        let jpeg = photocraft_codecs::encode(&img, Format::Jpeg, &EncodeOptions { jpeg_chroma_subsampling: halved, ..Default::default() }).unwrap();
+        app.open_bytes("photo.jpg", &jpeg).unwrap();
+        let settings = crate::jpeg_options_ui::JpegChoice { quality: Some(0), format: JpegFormat::Baseline }.apply(app.save_settings());
+        let doc = app.session.active().unwrap().doc.clone();
+        let written = photocraft_io::export(&doc, "photo.jpg", &settings.io_options()).unwrap().bytes;
+        assert_eq!(photocraft_io::file_encoding(&written).jpeg_full_chroma, Some(!halved));
+    }
+}
+
 /// The names of the active document's History panel snapshots.
 fn snapshots(app: &PhotocraftApp) -> Vec<String> {
     app.session.active().unwrap().snapshots().iter().map(|s| s.name.clone()).collect()
