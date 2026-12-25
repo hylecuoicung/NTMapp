@@ -1784,9 +1784,14 @@ mod tests {
             let slate = SlateSource::new(info, "gone.mov", OfflineReason::Missing);
             // two sizes in turn, so that most frames have the slate drawn again
             let frame = |i: i64| slate.video_frame(FrameRequest { time: filmcraft_time::Tick(i), scale: if i % 2 == 0 { 1.0 } else { 0.5 } });
-            let pool = rayon::ThreadPoolBuilder::new().num_threads(2).build().unwrap();
-            let widths: Vec<u32> = pool.install(|| (0..200).into_par_iter().map(|i| frame(i).unwrap().width).collect());
-            assert!(widths.chunks(2).all(|w| w == [320, 160]), "{widths:?}");
+            // between them frames without the clip, whose threads are free to take a part of the drawing
+            let other = || (0..2_000).fold(0u32, |a, i| std::hint::black_box(a.wrapping_add(i)));
+            let pool = rayon::ThreadPoolBuilder::new().num_threads(4).build().unwrap();
+            let widths: Vec<u32> = pool.install(|| {
+                let one = |i: i64| if i % 8 == 0 { frame(i / 8).unwrap().width } else { other().min(1) };
+                (0..1_600).into_par_iter().map(one).collect()
+            });
+            assert!(widths.chunks(16).all(|w| (w[0], w[8]) == (320, 160)), "{widths:?}");
         });
     }
 

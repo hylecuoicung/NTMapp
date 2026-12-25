@@ -25,6 +25,11 @@ pub fn unrest(h: &AppHarness) -> Option<String> {
     soon.then(|| format!("the next pass: {}", h.ctx.repaint_causes().iter().map(ToString::to_string).collect::<Vec<_>>().join(", ")))
 }
 
+/// Animations as in the app: the harness turns them off, and one that never ends is what this looks for.
+pub fn animate(h: &AppHarness) {
+    h.ctx.global_style_mut(|style| style.animation_time = egui::Style::default().animation_time);
+}
+
 /// Whether the app rests for a second of its time (60 passes that ask for no more), within a minute
 /// for what it still has to do; else what it asked for, and how often.
 pub fn comes_to_rest(what: &str, mut frame: impl FnMut() -> Option<String>) -> Result<(), String> {
@@ -59,6 +64,7 @@ impl Driver {
 #[test]
 fn a_paused_app_rests_in_every_workspace_and_on_the_export_page() {
     let mut d = Driver::open(demo_session(), builder().with_step_dt(1.0 / 60.0));
+    animate(&d.harness);
     d.exec("playhead.set", json!({"frame": 7}));
     let mut busy: Vec<String> = Vec::new();
     for workspace in ["editing", "assembly", "color", "effects", "audio", "captionsandgraphics", "linedscript", "allpanels", "vertical"] {
