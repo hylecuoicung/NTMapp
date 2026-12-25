@@ -13,6 +13,7 @@ use std::borrow::Cow;
 
 #[cfg(test)]
 mod parse;
+pub mod shortcut;
 
 macro_rules! text {
     ($key:literal) => {
