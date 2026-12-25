@@ -55,6 +55,8 @@ pub struct Case {
     slow: bool,
     /// Its controls work at once, as those of a panel do: Escape only closes it.
     pub live: bool,
+    /// The control that shows once all of it is there, in one that opens before it knows what to say.
+    whole: Option<&'static str>,
     /// Ends what keeps it open once its way out was clicked.
     end: fn(&mut Laptop),
     /// Why Enter is not pressed in it.
@@ -77,6 +79,7 @@ fn case(name: &'static str, mark: &'static str, open: Open) -> Case {
         roomy: false,
         slow: false,
         live: false,
+        whole: None,
         end: |_| {},
         no_enter: None,
         no_escape: None,
@@ -124,6 +127,11 @@ impl Case {
 
     fn live(mut self) -> Self {
         self.live = true;
+        self
+    }
+
+    fn whole(mut self, control: &'static str) -> Self {
+        self.whole = Some(control);
         self
     }
 
@@ -194,6 +202,11 @@ impl Case {
             }
             std::thread::sleep(Duration::from_millis(5));
             d.frames(1);
+        }
+        if let Some(control) = self.whole
+            && self.find(&d.look()).is_some()
+        {
+            d.wait_for(control);
         }
         if self.roomy {
             d.resize(size);
@@ -780,7 +793,7 @@ pub fn settings() -> Vec<Case> {
         page("Settings Trim", "app.settings.trim"),
         page("Settings AI Integrations", "app.settings.integrations"),
         menu("Keyboard Shortcuts", "shortcuts", "app.keyboardShortcuts"),
-        menu("System Information", "systemInfo", "help.systemInfo"),
+        menu("System Information", "systemInfo", "help.systemInfo").whole("systemInfo.copy"),
         menu("System Compatibility Report", "systemReport", "help.systemCompatibilityReport"),
         menu("About", "", "app.about"),
     ]

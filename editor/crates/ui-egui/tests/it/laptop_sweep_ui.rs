@@ -84,6 +84,8 @@ impl Laptop {
         std::fs::create_dir_all(&shown).unwrap();
         session.prefs.media_browser.last_dir = shown.to_string_lossy().into_owned();
         session.prefs.general.new_project_folder = dir.path().to_string_lossy().into_owned();
+        // on Windows the wheel goes along the Timeline unless Ctrl is held, as in Premiere; the sweep goes through its tracks
+        session.prefs.timeline.mouse_scrolling = "vertical".to_owned();
         // every file picker answers Cancel
         let files = Arc::new(ScriptedFiles::new());
         let installed = files.clone();
