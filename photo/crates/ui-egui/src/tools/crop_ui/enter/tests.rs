@@ -176,6 +176,8 @@ fn a_note_keeps_the_keyboard_after_enter() {
 pub(crate) fn write_in_a_note(h: &mut App) {
     crate::analysis::create_note(h.state_mut(), 40.0, 40.0).expect("a note");
     h.run_steps(6);
+    assert!(h.query_by_label("1 / 1").is_some(), "the Notes panel shows the note");
+    assert!(h.ctx.text_edit_focused(), "a new note takes the keyboard");
     h.event(egui::Event::Text("b".into()));
     h.run_steps(3);
     press(h, Key::Enter);
