@@ -362,6 +362,8 @@ pub fn check_candidate(s: &Session, item: ItemId, path: &str, o: &MatchOptions) 
                     }
                     if let (Some(a), Some(b)) = (info.audio(), m.info.audio())
                         && a.channels != b.channels
+                        // NTMapp: an imported XML knows how many channels the streams of a file have together
+                        && !(m.info.audio_streams.len() == 1 && info.audio_streams.iter().map(|s| u64::from(s.channels)).sum::<u64>() == u64::from(b.channels))
                     {
                         c.problems.push(format!("audio channels differ ({} vs {})", a.channels, b.channels));
                     }
@@ -479,8 +481,8 @@ fn stabilizer_clips(s: &Session, changed: &BTreeSet<ItemId>) -> Vec<(ItemId, Cli
     out
 }
 
-/// Apply planned relinks as one undo step.
-fn apply(s: &mut Session, plans: Vec<Plan>, align_timecode: bool, confirmed_item: Option<ItemId>, label: &str) -> Result<Vec<Value>> {
+/// Apply planned relinks as one undo step. NTMapp: returns the links made, and what to know of them.
+fn apply(s: &mut Session, plans: Vec<Plan>, align_timecode: bool, confirmed_item: Option<ItemId>, label: &str) -> Result<(Vec<Value>, Vec<String>)> {
     // A Script take, like a sequence clip, refers to a Project item. Resolve all subclips
     // before changing any media so both direct and nested references are checked together.
     let script_sources: Vec<_> = plans
@@ -508,7 +510,8 @@ fn apply(s: &mut Session, plans: Vec<Plan>, align_timecode: bool, confirmed_item
     // that belongs to the old footage.
     let changed: BTreeSet<ItemId> = plans.iter().map(|p| p.item).collect();
     let stabilizers = stabilizer_clips(s, &changed);
-    s.edit(label, |proj, _| {
+    let parted = s.edit(label, |proj, _| {
+        let mut parted = 0u32;
         for (p, (users, identity)) in plans.iter().zip(&script_sources) {
             // NTMapp: from upstream #4079.
             let old_size = proj.source_size(p.item);
@@ -559,6 +562,9 @@ fn apply(s: &mut Session, plans: Vec<Plan>, align_timecode: bool, confirmed_item
                     rescale_anchors(proj, p.item, from, to);
                 }
                 proj.resolve_placed_auto_points(|_| true, |source| source.id == p.item);
+                // NTMapp: an XML imported while the file was missing counts the channels through all
+                // its sound streams; every such clip played the first microphone
+                parted = parted.saturating_add(filmcraft_interchange::place_channels(proj, p.item, |_| true));
             }
         }
         for (seq, clip, effect) in &stabilizers {
@@ -569,7 +575,7 @@ fn apply(s: &mut Session, plans: Vec<Plan>, align_timecode: bool, confirmed_item
                 crate::stabilizer::clear_analysis(e);
             }
         }
-        Ok(())
+        Ok(parted)
     })?;
     // Stop analyses still running for those clips (their result can no longer be stored) and drop
     // the render caches; a failed relink returns before this, leaving them untouched.
@@ -590,7 +596,12 @@ fn apply(s: &mut Session, plans: Vec<Plan>, align_timecode: bool, confirmed_item
     if s.offline.missing.is_empty() {
         s.offline.prompt = false;
     }
-    Ok(rows)
+    let mut report = filmcraft_interchange::Report::default();
+    report.push_n(filmcraft_interchange::Level::Warning, crate::interchange::PARTED, parted);
+    if let Some(first) = plans.first() {
+        crate::interchange::tell(s, &first.cand.path, &report);
+    }
+    Ok((rows, crate::interchange::report_json(&report)))
 }
 
 /// Other missing items that the remap (or the new file's folder) finds, checked.
@@ -672,8 +683,8 @@ pub fn relink(s: &mut Session, p: &Value) -> Result<Value> {
         }
     }
     let confirmed_item = bool_p(p, "confirmScriptSameFootage").unwrap_or(false).then_some(item);
-    let rows = apply(s, plans, o.align_timecode, confirmed_item, "Link Media")?;
-    Ok(json!({"relinked": rows, "needsReview": needs_review, "remaining": s.offline.missing.iter().map(|i| i.0).collect::<Vec<_>>()}))
+    let (rows, warnings) = apply(s, plans, o.align_timecode, confirmed_item, "Link Media")?;
+    Ok(json!({"relinked": rows, "warnings": warnings, "needsReview": needs_review, "remaining": s.offline.missing.iter().map(|i| i.0).collect::<Vec<_>>()}))
 }
 
 /// `media.autoRelink`: `{from, to}` remaps a folder prefix; `{folder}` searches a folder tree.
@@ -723,9 +734,11 @@ pub fn auto_relink(s: &mut Session, p: &Value) -> Result<Value> {
             true
         }
     });
-    let rows = if plans.is_empty() { Vec::new() } else { apply(s, plans, o.align_timecode, None, "Link Media")? };
+    let (rows, warnings) = if plans.is_empty() { Default::default() } else { apply(s, plans, o.align_timecode, None, "Link Media")? };
     refresh(s);
-    Ok(json!({"relinked": rows, "failed": failed, "needsReview": needs_review, "remaining": s.offline.missing.iter().map(|i| i.0).collect::<Vec<_>>()}))
+    Ok(
+        json!({"relinked": rows, "warnings": warnings, "failed": failed, "needsReview": needs_review, "remaining": s.offline.missing.iter().map(|i| i.0).collect::<Vec<_>>()}),
+    )
 }
 
 /// Files under `root` by file name as names are compared ([`name_key`]; breadth-first, at most

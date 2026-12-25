@@ -1043,3 +1043,92 @@ fn an_edl_imported_again_over_its_file_written_over_is_the_latest_read_of_it() {
     s.undo().unwrap();
     assert!(stale(&mut s), "the list imported again read another file at the clip's path");
 }
+
+/// A camera file with four microphones, a sound stream each: stream `k` is a constant `(k + 1) / 10`.
+struct Microphones(filmcraft_media::MediaInfo);
+
+impl filmcraft_media::MediaSource for Microphones {
+    fn info(&self) -> &filmcraft_media::MediaInfo {
+        &self.0
+    }
+    fn video_frame(&self, _: filmcraft_media::FrameRequest) -> filmcraft_media::Result<std::sync::Arc<filmcraft_frame::VideoFrame>> {
+        Err(filmcraft_media::MediaError::NoStream("video"))
+    }
+    fn audio(&self, start: i64, frames: usize, sample_rate: u32) -> filmcraft_media::Result<filmcraft_frame::AudioBuffer> {
+        self.audio_stream(0, start, frames, sample_rate)
+    }
+    fn audio_stream(&self, stream: usize, _: i64, frames: usize, sample_rate: u32) -> filmcraft_media::Result<filmcraft_frame::AudioBuffer> {
+        Ok(filmcraft_frame::AudioBuffer { sample_rate, channels: vec![vec![(stream + 1) as f32 / 10.0; frames]] })
+    }
+}
+
+fn open_microphones(name: &str, bytes: std::sync::Arc<[u8]>) -> Option<filmcraft_media::Result<filmcraft_media::SharedSource>> {
+    let tone = filmcraft_media::Generator::Tone { hz: 440.0, db: -6.0 };
+    let tone = filmcraft_media::generators::GeneratorSource::new(tone, 32, 18, FrameRate::FPS_24, filmcraft_time::Tick::from_seconds_f64(2.0));
+    let mut info = filmcraft_media::MediaSource::info(&tone).clone();
+    info.audio_streams[0].channels = 1;
+    info.audio_streams = vec![info.audio_streams[0].clone(); 4];
+    (info.name, info.kind, info.video) = (name.into(), filmcraft_media::MediaKind::AudioOnly, None);
+    bytes.starts_with(b"four microphones").then(|| Ok(std::sync::Arc::new(Microphones(info)) as _))
+}
+
+/// An XML from another computer counts the channels through all sound streams of a file. Its clips played
+/// the first microphone once their footage was linked by hand, instead of the chosen one.
+#[test]
+fn footage_of_an_xml_linked_by_hand_plays_the_chosen_microphone() {
+    let root = tmp_dir("relink-microphones");
+    let (there, here) = (root.join("There"), root.join("Here"));
+    std::fs::create_dir_all(&there).unwrap();
+    std::fs::write(there.join("take.wav"), b"four microphones").unwrap();
+    let session = || {
+        let s = Session::default();
+        s.media.register_opener(open_microphones);
+        s
+    };
+    let text = |path: std::path::PathBuf| path.to_string_lossy().into_owned();
+    // the colleague's cut: the third microphone
+    let mut s = session();
+    let r = s.execute("file.import", json!({"paths": [text(there.join("take.wav"))]})).unwrap();
+    s.execute("file.newSequence", json!({"name": "cut", "fps": 24, "video": 1, "audio": 1})).unwrap();
+    s.execute("timeline.place", json!({"item": r["items"][0], "track": "A1", "seconds": 0})).unwrap();
+    let seq = s.state.active_sequence.unwrap();
+    let q = std::sync::Arc::make_mut(&mut s.project).sequence_mut(seq).unwrap();
+    q.audio_tracks.iter_mut().for_each(|t| t.items.retain(|c| c.audio_stream == 2));
+    let xml = text(root.join("cut.xml"));
+    s.execute("file.exportInterchange", json!({"path": xml, "format": "xml"})).unwrap();
+
+    let import = || {
+        let mut s = session();
+        s.execute("file.import", json!({"paths": [xml]})).unwrap();
+        s
+    };
+    let clip = |s: &Session| {
+        let clips: Vec<_> = s.active_sequence().unwrap().audio_tracks.iter().flat_map(|t| &t.items).collect();
+        assert_eq!(clips.len(), 1);
+        (clips[0].item, clips[0].audio_stream, clips[0].source_channels.clone())
+    };
+    let sound = |s: &mut Session, name: &str| {
+        let path = text(root.join(name));
+        s.execute("file.exportMedia", json!({"path": path, "format": "wav", "wait": true})).unwrap();
+        std::fs::read(path).unwrap()
+    };
+    let mut in_place = import();
+    let (_, stream, channels) = clip(&in_place);
+    assert_eq!((stream, channels), (2, vec![]), "setup: the import finds the file");
+    let whole = sound(&mut in_place, "in-place.wav");
+
+    std::fs::rename(&there, &here).unwrap();
+    let mut s = import();
+    let (item, stream, channels) = clip(&s);
+    assert_eq!((stream, channels), (0, vec![2]), "setup: the file is missing");
+    let r = s.execute("media.relink", json!({"item": item.0, "path": text(here.join("take.wav"))})).unwrap();
+    assert_eq!((&r["remaining"], &r["warnings"]), (&json!([]), &json!([])), "{r}");
+    assert_eq!(clip(&s), (item, 2, vec![]));
+    assert!(sound(&mut s, "linked.wav") == whole, "the linked file plays as the one the import finds");
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(clip(&s), (item, 0, vec![2]));
+    // found by a folder search as well
+    s.execute("media.autoRelink", json!({"folder": text(here)})).unwrap();
+    assert_eq!(clip(&s), (item, 2, vec![]));
+    let _ = std::fs::remove_dir_all(&root);
+}
