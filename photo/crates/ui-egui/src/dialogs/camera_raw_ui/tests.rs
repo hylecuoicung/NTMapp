@@ -1449,6 +1449,70 @@ fn two_raws_opened_back_to_back_both_finish_their_open() {
     }
 }
 
+/// Polls the background jobs until every raw being opened has landed.
+fn land(app: &mut PhotocraftApp, ctx: &egui::Context) {
+    for _ in 0..3000 {
+        crate::jobs_ui::tick(app, ctx);
+        if app.raw_redevelop.is_empty() && !app.session.has_jobs() {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    panic!("the jobs never finished");
+}
+
+/// NTMapp: more raws than background jobs may run at once, opened together: every one opens, with its settings. The
+/// last Camera Raw step was made a job, and past the limit a raw was refused.
+#[test]
+fn many_raws_opened_together_all_open_with_their_settings() {
+    let (mut app, dng) = raw_app();
+    let ctx = app.ctx().clone();
+    for i in 0..18 {
+        app.open_bytes(&format!("{i}.dng"), &dng).unwrap();
+    }
+    let plain = pixels(&app);
+    for held in app.raw_shelf.iter_mut().skip(1) {
+        held.kept = Some((cr!(contrast: 60.0), CameraRaw::default()));
+    }
+    filmstrip::open_held(&mut app, &ctx, 0).unwrap();
+    menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"contrast": 60}}})).unwrap().unwrap();
+    app.background_jobs = true;
+    let r = menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"selectAll": true}, "commit": true}})).unwrap().unwrap();
+    assert_eq!(r["opened"].as_array().map(Vec::len), Some(18), "{r}");
+    assert!(app.background_jobs && app.raw_shelf.is_empty() && app.session.has_jobs());
+    land(&mut app, &ctx);
+    let developed: Vec<_> = (0..18)
+        .map(|i| {
+            app.session.set_active(i);
+            let st = app.session.active().unwrap();
+            assert_eq!(st.saved_revision, st.revision, "document {i} unmodified");
+            pixels(&app)
+        })
+        .collect();
+    assert!(developed[0] != plain && developed.iter().all(|d| *d == developed[0]), "every raw has the contrast");
+}
+
+/// NTMapp: a raw saved while its last Camera Raw step still ran is in the file without it, so it has something to save.
+#[test]
+fn a_raw_saved_before_its_last_step_landed_is_still_modified() {
+    for saved in [false, true] {
+        let (mut app, dng) = raw_app();
+        let ctx = app.ctx().clone();
+        app.open_bytes("a.dng", &dng).unwrap();
+        let raw = take_queued(&mut app).unwrap();
+        open_raw(&mut app, &ctx, raw).unwrap();
+        menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"contrast": 60}}})).unwrap().unwrap();
+        app.background_jobs = true;
+        menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"commit": true}})).unwrap().unwrap();
+        assert!(app.session.has_jobs(), "the step runs in the background");
+        if saved {
+            app.session.active_mut().unwrap().path = Some("a.psd".into());
+        }
+        land(&mut app, &ctx);
+        assert_eq!(app.session.active().unwrap().is_dirty(), saved);
+    }
+}
+
 /// A sidecar is read only from a regular file of at most `MAX_XMP_BYTES`: a folder, or a file
 /// one byte larger, is not read (a pipe or device named like one would never end).
 #[test]

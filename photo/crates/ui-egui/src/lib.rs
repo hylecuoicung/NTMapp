@@ -38,6 +38,7 @@ mod brush_mode_menu;
 pub mod canvas;
 mod canvas_keys;
 mod channel_titles;
+mod confirm_keys;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod control;
 pub mod dialogs;

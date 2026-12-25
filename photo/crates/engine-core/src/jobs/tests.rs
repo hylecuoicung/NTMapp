@@ -245,6 +245,7 @@ fn a_panic_before_a_command_runs_becomes_an_error_and_the_document_is_unchanged(
         points,
         surface,
         bounds,
+        reads: photocraft_raster::spill::read_error_generation(),
     });
     s.authorize = Some(|_, _| panic!("a check that panics"));
     let msg = s.execute("filter.blur.gaussianBlur", json!({"radius": 1})).unwrap_err().to_string();
@@ -1278,6 +1279,7 @@ fn every_job_terminal_path_drops_a_live_commit_stroke() {
             points,
             surface,
             bounds,
+            reads: photocraft_raster::spill::read_error_generation(),
         });
         let gate = Arc::new(AtomicBool::new(false));
         let worker_gate = gate.clone();
@@ -1884,6 +1886,40 @@ fn nothing_reads_the_older_clip_while_a_copy_job_replaces_it() {
 }
 
 /// Starts `cmd` in the background on a fresh [`session`] and checks it matches `execute`: one undo
+/// step labelled `label`, the same pixels and the same result (but its timing, and the layer id:
+/// ids are unique across sessions, so the two sessions' layers differ).
+// NTMapp: from upstream #13554.
+fn filter_matches_inline_as_a_job(cmd: &str, label: &str, p: serde_json::Value) {
+    let untimed = |v: &serde_json::Value| {
+        let mut v = v.clone();
+        if let Some(m) = v.as_object_mut() {
+            m.remove("ms");
+            m.remove("layer");
+        }
+        v
+    };
+    let mut inline = session(300, 200);
+    let before = pixels(&inline);
+    let expected = inline.execute(cmd, p.clone()).unwrap();
+    assert_ne!(pixels(&inline), before, "{cmd}: the command changes the layer");
+
+    let mut s = session(300, 200);
+    let steps = s.active().unwrap().history.past_len();
+    let id = job(s.start(cmd, p).unwrap());
+    // The canvas shows the pre-job state until the job is applied.
+    assert_eq!(pixels(&s), before, "{cmd}");
+    let e = wait_event(&mut s, id);
+    let JobOutcome::Done(v) = &e.outcome else { panic!("{cmd}: {e:?}") };
+    assert_eq!(untimed(v), untimed(&expected), "{cmd}: the result comes back after the apply");
+    assert_eq!(v["layer"], json!(s.active().unwrap().active_layer.unwrap().0), "{cmd}: {v}");
+    assert_eq!(e.label, label);
+    assert_eq!(s.active().unwrap().history.past_len(), steps + 1, "{cmd}: one undo step");
+    assert_eq!(pixels(&s), pixels(&inline), "{cmd}: same pixels as the synchronous command");
+    assert!(s.undo());
+    assert_eq!(pixels(&s), before, "{cmd}: undo");
+}
+
+/// Starts `cmd` in the background on a fresh [`session`] and checks it matches `execute`: one undo
 /// step labelled `label`, the same pixels.
 fn matches_inline_as_a_job(cmd: &str, label: &str, p: serde_json::Value) {
     let mut inline = session(300, 200);
@@ -1904,6 +1940,55 @@ fn matches_inline_as_a_job(cmd: &str, label: &str, p: serde_json::Value) {
     assert_eq!(pixels(&s), pixels(&inline), "{cmd}: same pixels as the synchronous command");
     assert!(s.undo());
     assert_eq!(pixels(&s), before, "{cmd}: undo");
+}
+
+#[test]
+fn lens_correction_runs_as_a_job_with_the_inline_result() {
+    filter_matches_inline_as_a_job("filter.lensCorrection", "Lens Correction", json!({"distortion": -40, "vignetteAmount": -50}));
+}
+
+#[test]
+fn adaptive_wide_angle_runs_as_a_job_with_the_inline_result() {
+    let p = json!({"model": "fisheye", "focalLength": 10, "constraints": [{"a": [20, 40], "b": [280, 40], "orientation": "horizontal"}]});
+    filter_matches_inline_as_a_job("filter.adaptiveWideAngle", "Adaptive Wide Angle", p);
+}
+
+#[test]
+fn camera_raw_filter_runs_as_a_job_with_the_inline_result() {
+    filter_matches_inline_as_a_job("filter.cameraRaw", "RAW Develop Filter", json!({"exposure": 1.0, "vibrance": 30, "clarity": 20}));
+}
+
+// NTMapp: OK in Filter ▸ Local Adjustments… on a pixel layer develops the whole picture once per mask.
+#[test]
+fn local_adjustments_run_as_a_job_with_the_inline_result() {
+    let p = json!({"masks": [{"shape": "linear", "exposure": 1.0}, {"shape": "radial", "saturation": -60}]});
+    filter_matches_inline_as_a_job("filter.cameraRaw", "RAW Develop Filter", p);
+}
+
+/// Starts `cmd` on a big layer and cancels it at once: the document stays the same snapshot and no step is added.
+fn a_cancelled_filter_leaves_the_document_unchanged(cmd: &str, p: serde_json::Value) {
+    let mut s = session(1600, 1200);
+    let doc_before = s.active().unwrap().doc.clone();
+    let steps = s.active().unwrap().history.past_len();
+    let id = job(s.start(cmd, p).unwrap());
+    assert!(s.cancel_job(id));
+    assert_eq!(wait_event(&mut s, id).outcome, JobOutcome::Cancelled);
+    s.join_cancelled_jobs();
+    assert!(s.poll_jobs().is_empty(), "nothing arrives later");
+    let st = s.active().unwrap();
+    assert!(Arc::ptr_eq(&st.doc, &doc_before), "the document snapshot was not replaced");
+    assert_eq!(st.history.past_len(), steps);
+}
+
+#[test]
+fn a_cancelled_lens_correction_leaves_the_document_unchanged() {
+    a_cancelled_filter_leaves_the_document_unchanged("filter.lensCorrection", json!({"distortion": -40, "vignetteAmount": -50}));
+}
+
+#[test]
+fn cancelled_local_adjustments_leave_the_document_unchanged() {
+    let p = json!({"masks": [{"shape": "linear", "dehaze": 40}, {"shape": "radial", "clarity": 60}, {"shape": "radial", "texture": 50}]});
+    a_cancelled_filter_leaves_the_document_unchanged("filter.cameraRaw", p);
 }
 
 #[test]
@@ -1941,4 +2026,26 @@ fn a_cancelled_liquify_leaves_the_document_unchanged() {
     let st = s.active().unwrap();
     assert!(Arc::ptr_eq(&st.doc, &doc_before), "the document snapshot was not replaced");
     assert_eq!(st.history.past_len(), steps);
+}
+
+/// Locks the active layer's pixels, then checks `cmd` is refused by `start` itself: no job, no
+/// undo step.
+fn locked_layer_errors_before_starting_a_job(cmd: &str, p: serde_json::Value) {
+    let mut s = session(300, 200);
+    s.edit("lock", |doc, active| {
+        doc.layer_mut(active.unwrap()).unwrap().locks.pixels = true;
+        Ok(())
+    })
+    .unwrap();
+    let steps = s.active().unwrap().history.past_len();
+    let e = s.start(cmd, p).unwrap_err().to_string();
+    assert!(e.contains("is locked"), "{cmd}: {e}");
+    assert!(s.jobs().is_empty(), "{cmd}: no job started");
+    assert!(s.poll_jobs().is_empty(), "{cmd}");
+    assert_eq!(s.active().unwrap().history.past_len(), steps, "{cmd}: no undo step");
+}
+
+#[test]
+fn lens_correction_on_a_locked_layer_errors_before_starting_a_job() {
+    locked_layer_errors_before_starting_a_job("filter.lensCorrection", json!({"distortion": -40}));
 }

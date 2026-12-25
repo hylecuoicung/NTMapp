@@ -106,7 +106,8 @@ fn fitted(outer: Rect, work: Rect) -> Option<Rect> {
         return None;
     }
     let size = outer.size().min(work.size());
-    let room = work.max - size;
+    // NTMapp: rounding on a scaled screen can leave it a hair before `work.min`, which `clamp` answers with a panic.
+    let room = (work.max - size).max(work.min);
     Some(Rect::from_min_size(pos2(outer.min.x.clamp(work.min.x, room.x), outer.min.y.clamp(work.min.y, room.y)), size))
 }
 
@@ -306,6 +307,22 @@ mod tests {
         let work = laptop();
         let snapped = Rect::from_min_max(pos2(-7.0, 0.0), pos2(690.0, work.max.y + 7.0));
         assert_eq!(fitted(snapped, work), None);
+    }
+
+    // NTMapp: the app closed when such a window opened on a scaled screen whose work area starts beside a whole point.
+    #[test]
+    fn a_window_larger_than_a_scaled_screen_beside_the_main_one_is_brought_inside() {
+        for scale in [1.25_f32, 1.5, 1.75] {
+            // A second screen a little lower or higher than the main one, and a taskbar on its left.
+            for (x, y) in [(0, 1), (0, -108), (1, 0), (1920, 1), (-1920, 37), (1367, -211), (62, 0)] {
+                let screen = Monitor::new(MonitorKey::new("Second", [1920, 1080]), [x, y], [1920, 1080], scale).with_work_px([x, y], [1920, 1040]);
+                let corner = pos2(x as f32 / scale, y as f32 / scale);
+                let outer = Rect::from_min_size(corner, vec2(1920.0, 1040.0) / scale + vec2(16.0, 39.0));
+                let work = work_area(&[screen], outer, scale).expect("the screen shows the window");
+                let place = fitted(outer, work).expect("the window sticks out of the screen");
+                assert!(work.expand(0.01).contains_rect(place), "at {scale} from {x}, {y}: {place:?} lies in {work:?}");
+            }
+        }
     }
 
     #[test]

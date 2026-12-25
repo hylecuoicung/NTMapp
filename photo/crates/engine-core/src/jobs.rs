@@ -815,7 +815,8 @@ fn run_reading<T: Send + 'static>(
     let work = move |ctx: &JobCtx| -> Result<T> {
         photocraft_compose::discard_unreadable_pixel_caches();
         let health = || source.as_deref().map_or(Ok(()), photocraft_doc::Document::scratch_health).map_err(EngineError::Other);
-        health()?;
+        // NTMapp: a read that failed before may work now. The app's Save starts here, not in `dispatch`.
+        source.as_deref().map_or(Ok(()), photocraft_doc::Document::reread_unreadable).map_err(EngineError::Other)?;
         let generation = photocraft_raster::spill::read_error_generation();
         let value = work(ctx)?;
         if !ctx.shared.item_checks.load(Ordering::Relaxed) {
@@ -1820,6 +1821,14 @@ impl Session {
         // authorization, validation, floating-selection and admission failures.
         let live_commit = self.live_commit.take();
         self.sync_scratch_state();
+        // NTMapp: a read that failed before may work now; the command and the save it may be go
+        // ahead then. A live stroke drawn meanwhile is drawn again (`LiveCommit::matches`).
+        if photocraft_raster::spill::any_failed()
+            && let Some(st) = self.active()
+        {
+            photocraft_compose::discard_unreadable_pixel_caches();
+            let _ = st.doc.reread_unreadable();
+        }
         self.sync_mask_overlays();
         // A refused Exact conversion must also undo its automatic floating-selection drop.
         let checkpoint = if id == "image.mode.indexedColor" && params.get("palette").and_then(Value::as_str) == Some("exact") {

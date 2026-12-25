@@ -18,6 +18,7 @@ mod smart_source_cache;
 mod smart_source_peak;
 mod spot_dot_gain;
 mod text_gamma;
+mod unreadable_pixels;
 
 use std::sync::{Mutex, MutexGuard, PoisonError};
 

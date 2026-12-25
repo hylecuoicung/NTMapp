@@ -275,6 +275,9 @@ pub fn generate_assets(doc: &Document, dir: &str) -> (Vec<String>, Vec<Value>) {
                 if written.contains(&key) {
                     return Err(other(format!("{rel}: another layer already writes this file; rename one of the layers")));
                 }
+                // NTMapp: an asset is a copy of the layer's pixels, which doesn't show that a tile
+                // could not be read.
+                let reads = crate::artboard_cmds::ScratchGuard::new(doc)?;
                 let mut one = match crate::artboard_cmds::artboard_document(doc, *id)? {
                     // Like Photoshop's Generator, a board with nothing on it is refused rather
                     // than written as a blank file.
@@ -307,6 +310,7 @@ pub fn generate_assets(doc: &Document, dir: &str) -> (Vec<String>, Vec<Value>) {
                 let (wdoc, _, _) = web_document(&one, &p, &WebSettings { convert_to_srgb: true, ..st.clone() })?;
                 if spec.format == "webp" {
                     let (out, reported) = asset_output_path(dir, &rel)?;
+                    reads.check()?;
                     crate::file_cmds::save_doc(&wdoc, &out, None)?;
                     written.insert(key);
                     return Ok(reported);
@@ -314,6 +318,7 @@ pub fn generate_assets(doc: &Document, dir: &str) -> (Vec<String>, Vec<Value>) {
                 let buf = photocraft_compose::flatten(&wdoc);
                 let o = optimize(&buf.px, wdoc.size.width as usize, wdoc.bounds(), &st, None, None, None, wdoc.resolution_dpi, false)?;
                 let (out, reported) = asset_output_path(dir, &rel)?;
+                reads.check()?;
                 write_file(&out, &o.bytes)?;
                 written.insert(key);
                 Ok(reported)

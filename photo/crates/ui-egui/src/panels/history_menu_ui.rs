@@ -41,7 +41,8 @@ fn command_state(app: &PhotocraftApp, cmd: &str) -> bool {
     if let Some(on) = crate::vector_ui::pen_history_enabled(app, cmd) {
         return on;
     }
-    app.ui.transform.is_none() && !crate::crop_ui::holds_history(app, cmd) && app.session.is_enabled(cmd)
+    // NTMapp: an open Puppet or Perspective Warp holds them back too.
+    app.ui.transform.is_none() && !crate::crop_ui::holds_history(app, cmd) && !crate::distort_ui::open_warp::open(app) && app.session.is_enabled(cmd)
 }
 
 /// The History items of the panel menu, as command rows: their labels and chords come from the menu

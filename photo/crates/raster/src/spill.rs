@@ -59,6 +59,15 @@ impl Cell {
         cell
     }
 
+    // NTMapp: a tile whose pixels were never there (see `Tile::own_pixels`).
+    /// A cell without pixels, unreadable for as long as it lives.
+    pub(crate) fn unreadable(len: usize, why: &str) -> Arc<Cell> {
+        let cell = Arc::new(Cell { data: RwLock::new(None), len, error: Mutex::new(None), slot: Mutex::new(None), referenced: AtomicBool::new(false) });
+        M.live.fetch_add(1, Ordering::Relaxed);
+        cell.set_error(Some(why.to_string()));
+        cell
+    }
+
     pub(crate) fn len(&self) -> usize {
         self.len
     }
@@ -1458,6 +1467,43 @@ pub(crate) mod tests {
         drop((snapshot, tile, file));
         assert!(check_integrity().is_ok());
         assert!(check_since(dropped_generation).is_err(), "dropping the failed tile must also reject its placeholder result");
+        let _ = std::fs::remove_dir(&dir);
+    }
+
+    /// NTMapp: a tile that can't be read back while an edit copies it, but can when the edit
+    /// writes the copy: the write went into the original, so the document and its history changed
+    /// although the edit was refused.
+    #[test]
+    fn a_write_to_a_copy_of_an_unreadable_tile_never_reaches_the_original() {
+        let _serial = READ_FAILURES.lock().unwrap_or_else(PoisonError::into_inner);
+        let dir = std::env::temp_dir().join(format!("photocraft-shared-write-{}", std::process::id()));
+        let file = Arc::new(ScratchFile::create(&dir).unwrap());
+        let at = photocraft_geom::TileCoord::new(0, 0);
+        let mut original = crate::Surface::new(photocraft_color::PixelFormat::GRAY8);
+        original.tile_mut(at).bytes_mut().fill(42);
+        let len = original.tile(at).unwrap().len();
+        assert_eq!(original.tile(at).unwrap().cell.evict(&file).unwrap(), len);
+
+        // The copy's reload finds no memory, the write's does.
+        let mut edited = original.clone();
+        let generation = read_error_generation();
+        RELOAD_ALLOC_LEN.with(|c| c.set(Some(isize::MAX as usize)));
+        edited.tile_mut(at).bytes_mut()[0] = 7;
+        assert!(check_since(generation).is_err(), "an edit that met the failure is refused");
+        assert!(original.tile(at).unwrap().try_bytes().unwrap().iter().all(|b| *b == 42), "the original keeps its pixels");
+        assert_eq!(edited.tile(at).unwrap().try_bytes().unwrap().get(..2), Some(&[7, 42][..]), "the copy has them too, and the write");
+
+        // Unreadable at both: the write is dropped, and the original reads again later.
+        assert_eq!(original.tile(at).unwrap().cell.evict(&file).unwrap(), len);
+        let flip = |tile: &crate::Tile| tile.cell.slot.lock().unwrap().as_mut().unwrap().1.crc32 ^= 1;
+        flip(original.tile(at).unwrap());
+        let mut edited = original.clone();
+        edited.tile_mut(at).bytes_mut()[0] = 7;
+        assert!(edited.scratch_health().is_err(), "the copy can't be committed");
+        flip(original.tile(at).unwrap());
+        assert!(original.tile(at).unwrap().try_bytes().unwrap().iter().all(|b| *b == 42), "the original keeps its pixels");
+        drop((edited, original, file));
+        assert!(check_integrity().is_ok());
         let _ = std::fs::remove_dir(&dir);
     }
 

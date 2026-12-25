@@ -105,6 +105,39 @@ fn closing_under_an_open_transform_asks_and_save_writes_the_transform() {
     assert!(app.session.documents().is_empty(), "and then the document closed");
 }
 
+/// NTMapp: an open Perspective Warp (or Puppet Warp) that moved something is unsaved work too. Save in the prompt writes
+/// nothing until the warp is committed or cancelled: the file would hold the document without it, and then close.
+#[test]
+fn closing_under_an_open_warp_asks_and_save_waits_for_the_warp() {
+    const WARP: &str = "edit.perspectiveWarp";
+    let quad = |x: f64| [[x, 0.0], [x + 4.0, 0.0], [x + 4.0, 4.0], [x, 4.0]];
+    let square = photocraft_geom::Rect::new(0, 0, 4, 4);
+    let written = std::rc::Rc::default();
+    let mut app = saved_app_with_square(square, &written);
+    let ctx = app.ctx().clone();
+    crate::menus::invoke(&mut app, &ctx, WARP, json!({})).unwrap();
+    crate::menus::invoke(&mut app, &ctx, "file.close", json!({})).unwrap();
+    assert!(app.discard.is_none() && app.session.documents().is_empty(), "a warp that moved nothing closes with its document");
+
+    let mut app = saved_app_with_square(square, &written);
+    let ctx = app.ctx().clone();
+    crate::menus::invoke(&mut app, &ctx, WARP, json!({})).unwrap();
+    crate::menus::invoke(&mut app, &ctx, WARP, json!({"ui": {"planes": [{"src": quad(0.0), "dst": quad(2.0)}]}})).unwrap();
+    assert!(app.has_unsaved_work());
+    crate::menus::invoke(&mut app, &ctx, "file.close", json!({})).unwrap();
+    assert!(app.discard.is_some(), "the moved plane is unsaved work: the close asks first");
+    let doc = doc_id(&app, 0);
+    assert!(apply(&mut app, &ctx, doc, Answer::Save, false).is_err(), "Save says that the warp is open");
+    assert!(written.borrow().is_empty() && app.session.documents().len() == 1 && app.distort.active(), "nothing is written, closed or dropped");
+    apply(&mut app, &ctx, doc, Answer::Cancel, false).unwrap();
+    crate::menus::invoke(&mut app, &ctx, WARP, json!({"ui": {"commit": true}})).unwrap();
+    crate::menus::invoke(&mut app, &ctx, "file.close", json!({})).unwrap();
+    apply(&mut app, &ctx, doc, Answer::Save, false).unwrap();
+    assert_eq!(written.borrow().len(), 1);
+    assert_ne!(written.borrow()[0], square, "the file holds the warped layer");
+    assert!(app.session.documents().is_empty(), "and then the document closed");
+}
+
 #[test]
 fn clean_documents_close_without_asking() {
     let mut app = app_with_docs(2);
