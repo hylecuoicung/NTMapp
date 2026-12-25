@@ -54,6 +54,38 @@ pub fn image_sequence_path(path: &str, index: u64, count: u64) -> String {
     }
 }
 
+/// NTMapp: the stills of an image sequence of `count` frames exported to `path`
+/// ([`image_sequence_path`]) that are there already. The folder is read once: a long sequence has
+/// too many names to ask for each of them.
+pub(crate) fn earlier_stills(path: &str, count: u64) -> Vec<String> {
+    let name = |p: &std::path::Path| p.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
+    let first = image_sequence_path(path, 0, count);
+    let first = std::path::Path::new(&first);
+    let stem = std::path::Path::new(path).file_stem().map(|s| s.to_string_lossy().to_lowercase()).unwrap_or_default();
+    // the number and the extension of the first still: `000.png`
+    let Some((zeros, ext)) = name(first).strip_prefix(&stem).and_then(|rest| rest.split_once('.')).map(|(a, b)| (a.len(), format!(".{b}"))) else {
+        return Vec::new();
+    };
+    let folder = first.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(std::path::Path::new("."));
+    let mut stills: Vec<String> = std::fs::read_dir(folder)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| {
+            let lower = name(&e.path());
+            let number = lower.strip_prefix(&stem)?.strip_suffix(&ext)?;
+            let frame: u64 = (number.len() == zeros && number.bytes().all(|b| b.is_ascii_digit())).then(|| number.parse().ok())??;
+            let still = image_sequence_path(path, frame.min(count), count);
+            // a name in other case is this still on some file systems and another file on others
+            let there = std::path::Path::new(&still).file_name() == Some(&e.file_name()) || std::path::Path::new(&still).exists();
+            (frame < count && there).then_some(still)
+        })
+        .collect();
+    stills.sort_unstable();
+    stills.dedup();
+    stills
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

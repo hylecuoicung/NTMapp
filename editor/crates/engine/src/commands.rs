@@ -533,6 +533,28 @@ pub(crate) fn target_clips_p(s: &Session, p: &Value, cmd: &str) -> Result<Option
     }
     Ok(Some(ids.into_iter().map(ClipId).collect()))
 }
+// NTMapp: from upstream #6494.
+/// The project items a destructive command was explicitly told to act on, as [`target_clips_p`]
+/// reads clips: `Ok(None)` only when neither `item` nor `items` is present (the caller then falls
+/// back to the selection, or to every item it acts on). A key that is present must be readable:
+/// `null`, a wrong type, an empty list, non-integer elements, or both keys together are errors, so
+/// a malformed target never silently acts on everything. Whether each id names an item is left to
+/// the caller.
+pub(crate) fn target_items_p(p: &Value, cmd: &str) -> Result<Option<Vec<ItemId>>> {
+    let ids: Vec<u64> = match (p.get("item"), p.get("items")) {
+        (None, None) => return Ok(None),
+        (Some(_), Some(_)) => return Err(bad(cmd, "give either `item` or `items`, not both")),
+        (Some(i), None) => vec![i.as_u64().ok_or_else(|| bad(cmd, "`item` must be an integer item id"))?],
+        (None, Some(items)) => {
+            let arr = items.as_array().ok_or_else(|| bad(cmd, "`items` must be an array of item ids"))?;
+            if arr.is_empty() {
+                return Err(bad(cmd, "`items` must name at least one item id"));
+            }
+            arr.iter().map(|v| v.as_u64().ok_or_else(|| bad(cmd, "`items` elements must be integer item ids"))).collect::<Result<_>>()?
+        }
+    };
+    Ok(Some(ids.into_iter().map(ItemId).collect()))
+}
 /// The track parameter `k` names: a track id, or "V1" / "A2" (kind and 1-based number).
 /// `Ok(None)` when the parameter is absent. Naming a track the active sequence does not have is
 /// an error (bad parameters of `cmd`): callers fall back to a default track only when no track
@@ -2381,7 +2403,7 @@ fn build() -> Vec<CommandSpec> {
             // group trim moves every member's in point by one delta and shifts the synced
             // tracks once). The playhead past every member's out point deletes the group whole.
             let ph = s.playhead();
-            let clips = with_links(s, &clips_p(s, p));
+            let clips = with_links(s, &target_clips_p(s, p, "edit.rippleDeleteHead")?.unwrap_or_else(|| s.state.selection.clone()));
             // groups keyed by link id (unlinked clips: their own id)
             let mut groups: Vec<(u64, Vec<ClipId>)> = Vec::new();
             {
@@ -2930,7 +2952,7 @@ fn build() -> Vec<CommandSpec> {
             "Edit Transition Settings",
             [],
             None,
-            r#"{"transition":id,"params":{param:value}?,"reverse":bool?,"reset":bool?,"duration":ticks?|"frames":n?,"align":"center"|"start"|"end"?|"start":ticks?,"merge":bool?,"begin":bool?}"#,
+            r#"{"transition":id,"effect":"transition id or name"?,"params":{param:value}?,"reverse":bool?,"reset":bool?,"duration":ticks?|"frames":n?,"align":"center"|"start"|"end"?|"start":ticks?,"merge":bool?,"begin":bool?}"#,
             has_seq,
             set_transition
         ),
@@ -4269,6 +4291,16 @@ fn build() -> Vec<CommandSpec> {
             has_seq,
             crate::keyframe_move::move_many
         ),
+        // NTMapp: for Paste of copied keyframes in Effect Controls.
+        cmd!(
+            "effects.pasteKeyframes",
+            "Paste Keyframes",
+            [],
+            None,
+            r#"{"keyframes":[{"clip":id,"effect":index,"param":str,"mask":n?,"keyframe":{"time":mediaTicks,"value":Value,"interp":Interpolation}}]}"#,
+            has_seq,
+            crate::keyframe_move::paste_many
+        ),
         cmd!(
             "effects.setInterpolation",
             "Keyframe Interpolation",
@@ -4847,15 +4879,18 @@ fn copy_selection(s: &mut Session) {
             }
         }
     }
-    set_clipboard(&mut s.state, (clip, markers));
+    let frame = (q.settings.width, q.settings.height);
+    set_clipboard(&mut s.state, frame, (clip, markers));
     s.state.clipboard_transitions = transitions;
 }
 
 /// Timeline clips (track kind, track index, item) and the sequence markers that go with them.
 type Clipboard = (Vec<(TrackKind, usize, filmcraft_project::TrackItem)>, Vec<Marker>);
 
-fn set_clipboard(st: &mut crate::EditorState, (clips, markers): Clipboard) {
+/// `frame` is the frame size of the sequence the clips come from.
+fn set_clipboard(st: &mut crate::EditorState, frame: (u32, u32), (clips, markers): Clipboard) {
     st.clipboard = clips;
+    st.clipboard_frame = frame;
     st.clipboard_markers = markers;
     st.clipboard_transitions.clear();
     st.caption_clipboard.clear();
@@ -4866,7 +4901,8 @@ fn set_clipboard(st: &mut crate::EditorState, (clips, markers): Clipboard) {
 fn store_cut(s: &mut Session, cut: Option<Clipboard>) -> usize {
     let Some(cut) = cut else { return 0 };
     let copied = cut.0.len();
-    set_clipboard(&mut s.state, cut);
+    let frame = s.active_sequence().map(|q| (q.settings.width, q.settings.height)).unwrap_or_default();
+    set_clipboard(&mut s.state, frame, cut);
     copied
 }
 
@@ -4907,9 +4943,11 @@ fn paste(s: &mut Session, insert: bool) -> Result<Value> {
     }
     let at = s.playhead();
     let clip = s.state.clipboard.clone();
+    let from = s.state.clipboard_frame;
     let markers = if s.state.copy_paste_sequence_markers { s.state.clipboard_markers.clone() } else { Vec::new() };
     let transitions = s.state.clipboard_transitions.clone();
     let end = s.edit_sequence(if insert { "Paste Insert" } else { "Paste" }, |q, ctx, st| {
+        let frame = (q.settings.width, q.settings.height);
         let mut placements = Vec::new();
         let mut links = std::collections::HashMap::new();
         // pasted clips get groups of their own, as their links: sharing the originals' group
@@ -4923,6 +4961,8 @@ fn paste(s: &mut Session, insert: bool) -> Result<Value> {
             it.id = ClipId(ctx.alloc());
             new_ids.insert(item.id, it.id);
             it.start += at;
+            // NTMapp: from upstream #6946 (open there).
+            edit::frame_size::keep_place(&mut it, from, frame);
             if let Some(l) = it.link {
                 it.link = Some(*links.entry(l).or_insert_with(|| ctx.alloc()));
             }
@@ -5367,7 +5407,8 @@ fn close_gap(s: &mut Session, tr: TrackId, t: Tick) -> Result<()> {
 }
 
 /// `sequence.setTransition`: edit an applied transition (Effect Controls, the Timeline): its
-/// settings, Reverse, and where it sits. `duration` / `frames` resize it the way its alignment
+/// settings, Reverse, and where it sits. `effect` replaces the effect with fresh defaults on
+/// the existing span. `duration` / `frames` resize it the way its alignment
 /// says (Center at Cut and Custom Start: both ends; Start at Cut: the end; End at Cut: the
 /// beginning), `align` re-aligns it on its cut, `start` moves it (dragging it over the cut; with
 /// `duration`, dragging one edge). One undo step; with `merge`, a drag's steps share one.
@@ -5381,6 +5422,19 @@ fn set_transition(s: &mut Session, p: &Value) -> Result<Value> {
     let found = q.all_tracks().find_map(|tr| tr.transitions.iter().find(|x| x.id == tid).map(|x| (tr, x)));
     let (track, cur) = found.ok_or_else(|| bad(CMD, format!("no transition {id}")))?;
     let mut cur = cur.clone();
+    // NTMapp: from upstream #6305, as the drops of `transition_plan` ask for it.
+    if let Some(name) = str_p(p, "effect") {
+        if track.locked {
+            return Err(edit::EditError::Locked.into());
+        }
+        let kind = match track.kind {
+            TrackKind::Video => filmcraft_project::EffectKind::VideoTransition,
+            TrackKind::Audio => filmcraft_project::EffectKind::AudioTransition,
+        };
+        let def = filmcraft_project::vtransition::find_transition(name, kind).ok_or_else(|| bad(CMD, format!("unknown transition `{name}` for this track")))?;
+        cur.effect = def.instance();
+        cur.reverse = false;
+    }
     let (lo, cut, hi) = edit::transitions::bounds(track, &cur).ok_or_else(|| bad(CMD, "the transition's clips are gone"))?;
     // times outside the clips it joins are refused before any frame arithmetic (hostile input)
     let room = Tick(hi.0.saturating_sub(lo.0));
@@ -5714,10 +5768,11 @@ fn write_project(s: &mut Session, path: &str, adopt: bool) -> Result<Value> {
     let view = s.project_view();
     // media paths are stored relative to the file when they can be (#3067): the session's project
     // keeps its own paths
-    let stored = crate::doc_path::project_for_document(&s.project, Some(path), |p| s.media.follow(p));
-    let bytes = filmcraft_format::encode_with_view(&stored, Some(&view), false);
+    let bytes = crate::doc_path::project_file(&s.project, Some(&view), Some(path), s.max_project_bytes, |p| s.media.follow(p));
     let mut backup = None;
-    let written = (|| -> Result<()> {
+    let written = (|| -> Result<usize> {
+        // NTMapp: before anything is written (#6780)
+        let bytes = bytes.map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
         if adopt && s.path.as_deref() == Some(path) && s.loaded_schema < filmcraft_format::SCHEMA_VERSION {
             let b = schema_backup_path(path, s.loaded_schema);
             if s.services.read_file(&b).is_err()
@@ -5727,17 +5782,21 @@ fn write_project(s: &mut Session, path: &str, adopt: bool) -> Result<Value> {
                 backup = Some(b);
             }
         }
-        s.services.write_file(path, &bytes).map_err(|e| EngineError::Other(format!("{path}: {e}")))
+        s.services.write_file(path, &bytes).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
+        Ok(bytes.len())
     })();
-    if let Err(e) = written {
-        // nothing was saved: the project keeps its name
-        if let Some((name, root)) = renamed_from {
-            let p = std::sync::Arc::make_mut(&mut s.project);
-            p.name = name;
-            p.root.name = root;
+    let bytes = match written {
+        Ok(bytes) => bytes,
+        Err(e) => {
+            // nothing was saved: the project keeps its name
+            if let Some((name, root)) = renamed_from {
+                let p = std::sync::Arc::make_mut(&mut s.project);
+                p.name = name;
+                p.root.name = root;
+            }
+            return Err(e);
         }
-        return Err(e);
-    }
+    };
     if adopt {
         s.path = Some(path.to_string());
         s.previews_follow_path();
@@ -5745,7 +5804,7 @@ fn write_project(s: &mut Session, path: &str, adopt: bool) -> Result<Value> {
         s.saved_revision = s.revision;
         s.loaded_schema = filmcraft_format::SCHEMA_VERSION;
     }
-    Ok(json!({"path": path, "bytes": bytes.len(), "ms": t0.elapsed().as_secs_f64() * 1000.0, "backup": backup}))
+    Ok(json!({"path": path, "bytes": bytes, "ms": t0.elapsed().as_secs_f64() * 1000.0, "backup": backup}))
 }
 
 /// The folder the file `path` is in, as [`Services::list_dir`](crate::Services::list_dir) takes it.
@@ -6010,7 +6069,8 @@ fn snapshot_dirty(s: &Session) -> Result<Option<String>> {
     // Media paths are stored for the auto-save folder the way the auto-save worker stores them, so the
     // snapshot opens with its media wherever the project file is (#3621).
     let dst = dir.join(filmcraft_format::autosave::auto_save_name(&name, now, offset));
-    let bytes = filmcraft_format::encode(&crate::doc_path::project_for_document(&s.project, dst.to_str(), |p| s.media.follow(p)), false);
+    let bytes = crate::doc_path::project_file(&s.project, None, dst.to_str(), s.max_project_bytes, |p| s.media.follow(p))
+        .map_err(|e| EngineError::Other(format!("could not snapshot the unsaved project before replacing it: {e}")))?;
     let max = usize::try_from(s.prefs.auto_save.max_versions).unwrap_or(usize::MAX).max(1);
     // The auto-save worker can write and rotate this folder while the snapshot is taken (`flush` is no write
     // barrier), and with a short version limit its rotation could remove the snapshot just written. So the

@@ -8,11 +8,14 @@ use craft::timeline::ui::{KeyEvents, KeyframeId, KeyframeInterpolation, Keyframe
 use craft::ui::contract::{Props as _, Show as _, ShowContainer as _};
 use craft::ui::display::Divider;
 use craft::ui::menu::{Menu, MenuItem};
-use filmcraft_project::{ClipId, EffectInstance, Interpolation, Param, Project, TrackItem};
+use filmcraft_project::{ClipId, EffectInstance, Interpolation, Keyframe, Param, Project, TrackItem};
 use filmcraft_time::Tick;
-use serde_json::json;
+use serde_json::{Value, json};
 
-use crate::{FilmcraftApp, state::KeyframeRef};
+use crate::{
+    FilmcraftApp,
+    state::{CopiedKeyframe, KeyframeRef},
+};
 
 /// Marks and their corresponding project references, in lane order.
 #[derive(Clone, Debug, Default)]
@@ -174,6 +177,92 @@ pub(crate) fn prune(app: &mut FilmcraftApp, clips: &[ClipId]) {
     app.ui.keyframe_selection = retained;
 }
 
+// NTMapp: from upstream #6445.
+/// Delete the same editable keys whether the lane or the panel received the shortcut.
+pub(crate) fn delete_selection(app: &mut FilmcraftApp) {
+    let clips: Vec<_> = super::selected_clips(app).iter().map(|(clip, _, _)| *clip).collect();
+    prune(app, &clips);
+    if !app.ui.keyframe_selection.is_empty() {
+        match app.session.execute("effects.deleteKeyframes", json!({"keyframes": app.ui.keyframe_selection})) {
+            Ok(_) => app.ui.keyframe_selection.clear(),
+            Err(error) => app.ui.status = error.to_string(),
+        }
+    }
+}
+
+/// The parameter `param` of `e`, or of its mask `mask`.
+fn param_of<'a>(e: &'a EffectInstance, mask: Option<usize>, param: &str) -> Option<&'a Param> {
+    match mask {
+        Some(m) => e.masks.get(m).and_then(|m| m.param(param)),
+        None => e.params.get(param),
+    }
+}
+
+// NTMapp: Copy and Paste of keyframes, asked for in upstream #6443. Upstream's open #6493 remembers where the copied keys are, and
+// so can't paste them on another clip or once they are gone; here the keys themselves are kept.
+/// Copies the selected keys. False when none of the keys the panel shows is selected: what was copied before stays.
+pub(crate) fn copy_selection(app: &mut FilmcraftApp) -> bool {
+    let clips = super::selected_clips(app);
+    prune(app, &clips.iter().map(|(clip, _, _)| *clip).collect::<Vec<_>>());
+    let mut copied = Vec::new();
+    for selected in &app.ui.keyframe_selection {
+        let Some((_, it, _)) = clips.iter().find(|(clip, _, _)| clip.0 == selected.clip) else { continue };
+        let Some(e) = it.effects.get(selected.effect) else { continue };
+        let Some(key) = param_of(e, selected.mask, &selected.param).and_then(|p| p.keyframes.iter().find(|k| k.time == selected.time)) else { continue };
+        copied.push(CopiedKeyframe {
+            effect: e.effect.clone(),
+            nth: it.effects.iter().take(selected.effect).filter(|other| other.effect == e.effect).count(),
+            mask: selected.mask,
+            param: selected.param.clone(),
+            after: super::timeline_time_of(it, key.time),
+            key: key.clone(),
+        });
+    }
+    let Some(first) = copied.iter().map(|k| k.after).min() else { return false };
+    for key in &mut copied {
+        key.after -= first;
+    }
+    app.ui.copied_keyframes = copied;
+    true
+}
+
+/// Pastes the copied keys on the clip the panel shows, each on its own parameter of the same effect: the first one at the
+/// playhead, the others as far behind it as they were. A key that lands past the clip's end is kept there, as a trim keeps it.
+/// The pasted keys the clip shows become the selection.
+pub(crate) fn paste(app: &mut FilmcraftApp) -> Result<Value, String> {
+    let clips = super::selected_clips(app);
+    if clips.is_empty() {
+        return Err(tl!("Select a clip to paste the keyframes on.").into());
+    }
+    let playhead = app.session.playhead();
+    let (mut keys, mut shown) = (Vec::new(), Vec::new());
+    for copied in &app.ui.copied_keyframes {
+        let place = clips.iter().find_map(|(clip, it, _)| {
+            let (effect, e) = it.effects.iter().enumerate().filter(|(_, e)| e.effect == copied.effect).nth(copied.nth)?;
+            param_of(e, copied.mask, &copied.param).map(|_| (*clip, it, effect))
+        });
+        let Some((clip, it, effect)) = place else {
+            if copied.mask.is_some() {
+                return Err(tl!("The selected clip has no mask for these keyframes.").into());
+            }
+            let name = filmcraft_project::find_effect(&copied.effect).map_or(copied.effect.as_str(), |def| crate::i18n::t(def.name));
+            return Err(tlf!("The selected clip has no {effect} for these keyframes.", effect = name));
+        };
+        if !it.range().contains(playhead) {
+            return Err(tl!("Move the playhead onto the clip to paste the keyframes.").into());
+        }
+        let at = playhead + copied.after;
+        let key = Keyframe { time: it.moving_source_time_at(at), ..copied.key.clone() };
+        if it.range().contains(at) {
+            shown.push(KeyframeRef { clip: clip.0, effect, param: copied.param.clone(), mask: copied.mask, time: key.time });
+        }
+        keys.push(json!({"clip": clip.0, "effect": effect, "param": copied.param, "mask": copied.mask, "keyframe": key}));
+    }
+    let reply = app.session.execute("effects.pasteKeyframes", json!({"keyframes": keys})).map_err(|e| e.to_string())?;
+    app.ui.keyframe_selection = shown;
+    Ok(reply)
+}
+
 /// Applies only the key events reported by this pass. When `copy` (Alt held for the
 /// drag) a commit duplicates the selected keys instead of moving them, as in Premiere's
 /// Effect Controls: originals stay, the drop creates copies, one undo step selects the copies.
@@ -191,14 +280,7 @@ pub(crate) fn apply(app: &mut FilmcraftApp, keys: &KeyEvents, refs: &[KeyframeRe
         }
     }
     if keys.delete {
-        let clips: Vec<_> = super::selected_clips(app).iter().map(|(clip, _, _)| *clip).collect();
-        prune(app, &clips);
-        if !app.ui.keyframe_selection.is_empty() {
-            match app.session.execute("effects.deleteKeyframes", json!({"keyframes": app.ui.keyframe_selection})) {
-                Ok(_) => app.ui.keyframe_selection.clear(),
-                Err(error) => app.ui.status = error.to_string(),
-            }
-        }
+        delete_selection(app);
         return;
     }
     if let Some(event) = &keys.delta {

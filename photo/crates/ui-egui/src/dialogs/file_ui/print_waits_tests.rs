@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use craft::print::ui::HostedPrint;
 use craft::ui::dialog::{DialogId, StackDialog as _};
-use photocraft_engine::print_cmds::PrintExt as _;
+use photocraft_engine::print_cmds::{ChosenSettings, PrintExt as _};
 use serde_json::Value;
 
 use super::print::{open_properties, print_params, properties_ask, settings_note, take_properties, wait_note, waiting_note};
@@ -84,6 +84,12 @@ fn printed_settings(app: &mut PhotocraftApp, id: DialogId) -> Value {
     print_params(dialog.fields())["printerSettings"].clone()
 }
 
+/// The paper the print would be laid out on.
+fn paper_shown(app: &mut PhotocraftApp, id: DialogId) -> Value {
+    let dialog = app.framework.dialogs.get_mut_by_id::<HostedPrint>(id).expect("Print is open");
+    print_params(dialog.fields())["paper"].clone()
+}
+
 /// The freeze a shared printer caused: its driver holds the call that opens its settings window. No pass of the
 /// dialog waits for it, Print is kept back while the settings are out (the print would go with the settings being
 /// replaced there), and the answer is taken on a pass after the driver gave it.
@@ -129,13 +135,17 @@ fn settings_that_come_back_for_a_printer_the_dialog_has_left_are_dropped() {
     assert_eq!(asked.printer.as_deref(), Some("Studio"));
     app.framework.dialogs.set_json_field(&ctx, id, "printer", serde_json::json!("Office")).unwrap();
     turn(&mut app);
-    take_properties(&mut app, &asked, Some(Ok(Some("0011".into()))));
+    let chosen = ChosenSettings { settings: "0011".into(), paper: Some((283.46, 425.2)) };
+    let paper = paper_shown(&mut app, id);
+    take_properties(&mut app, &asked, Some(Ok(Some(chosen.clone()))));
     assert_eq!(printed_settings(&mut app, id), Value::Null, "Studio's driver settings went to Office");
+    assert_eq!(paper_shown(&mut app, id), paper, "Studio's paper went to Office");
 
     // The same answer for the printer still chosen is taken.
     let asked = properties_ask(app.framework.dialogs.get_mut_by_id::<HostedPrint>(id).expect("Print is open"));
-    take_properties(&mut app, &asked, Some(Ok(Some("0011".into()))));
+    take_properties(&mut app, &asked, Some(Ok(Some(chosen))));
     assert_eq!(printed_settings(&mut app, id), serde_json::json!("0011"));
+    assert_ne!(paper_shown(&mut app, id), paper, "the paper comes with the settings");
 }
 
 /// The dialog says nothing while a printer answers as fast as one on this computer does, then that it waits, and

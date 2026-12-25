@@ -188,6 +188,85 @@ fn delete_in_effect_controls_keeps_the_sequence_selected_in_project() {
     assert!(d.harness.state().session.project.item(seq).is_none(), "Delete in the Project panel clears the selected sequence");
 }
 
+/// Select All from the Motion heading selects keys across lanes without giving the
+/// lane widget keyboard focus. The panel must handle the next key itself.
+#[test]
+fn delete_after_select_all_from_motion_clears_the_keys_in_one_edit() {
+    for key in ["Delete", "Backspace"] {
+        let (mut d, clip) = Driver::demo();
+        three_keyframes_first_easing_in(&mut d, &clip);
+        let seq = d.harness.state().session.state.active_sequence.unwrap();
+        d.exec("project.select", json!({"items": [seq.0]}));
+        d.click("effectControls.effect.motion");
+        d.ok("ui.key", json!({"key": "Cmd+A"}));
+        d.frames(3);
+        assert_eq!(d.harness.state().ui.keyframe_selection.len(), 3);
+        let undo = d.undo_len();
+        d.ok("ui.key", json!({"key": key}));
+        d.frames(3);
+        let s = &d.harness.state().session;
+        assert!(s.project.item(seq).is_some() && s.state.project_selection.contains(&seq));
+        assert!(d.scale(&clip).0.is_empty(), "{key} left the Scale keys");
+        assert!(d.parameter(&clip, "motion", "position").keyframes.is_empty());
+        assert!(d.harness.state().ui.keyframe_selection.is_empty());
+        assert_eq!(d.undo_len(), undo + 1);
+        d.exec("edit.undo", json!({}));
+        assert_eq!((d.scale(&clip).0.len(), d.parameter(&clip, "motion", "position").keyframes.len()), (2, 1));
+    }
+}
+
+/// Pressing an effect or mask row replaces the earlier lane target, so Delete acts on that row.
+#[test]
+fn selecting_an_effect_or_mask_row_supersedes_old_keyframe_selection() {
+    // Reproduce the reported case: a Motion key is selected, then Blur is explicitly selected.
+    let (mut effect_driver, clip) = Driver::demo();
+    effect_driver.exec("effects.apply", json!({"clips": [clip.id], "effect": "gaussian_blur_legacy"}));
+    effect_driver.exec("effects.select", json!({"clip": clip.id, "effect": "motion"}));
+    let keys = lane_keys(&mut effect_driver, &clip, &[("scale", 1.0)]);
+    select_keys(&mut effect_driver, &keys);
+    effect_driver.reveal("effectControls.effect.gaussian_blur_legacy");
+    effect_driver.click("effectControls.effect.gaussian_blur_legacy");
+    assert!(effect_driver.harness.state().ui.keyframe_selection.is_empty());
+
+    let undo = effect_driver.undo_len();
+    effect_driver.ok("ui.key", json!({"key": "Delete"}));
+    effect_driver.frames(3);
+    let item = effect_driver.harness.state().session.active_sequence().unwrap().find_item(ClipId(clip.id)).unwrap().1;
+    assert!(item.effect("gaussian_blur_legacy").is_none(), "Delete removes the explicitly selected effect");
+    assert_eq!(effect_driver.scale(&clip).0.len(), 1, "the previous Motion key remains");
+    assert_eq!(effect_driver.undo_len(), undo + 1);
+    effect_driver.exec("edit.undo", json!({}));
+    effect_driver.frames(2);
+    let item = effect_driver.harness.state().session.active_sequence().unwrap().find_item(ClipId(clip.id)).unwrap().1;
+    assert!(item.effect("gaussian_blur_legacy").is_some(), "Undo restores the effect");
+    assert_eq!(effect_driver.scale(&clip).0.len(), 1, "Undo does not change the earlier Motion key");
+
+    // The same rule applies to an explicit mask-row selection and preserves mask deletion routing.
+    let (mut mask_driver, clip) = Driver::demo();
+    mask_driver.exec("effects.apply", json!({"clips": [clip.id], "effect": "transform"}));
+    mask_driver.exec("masks.add", json!({"clip": clip.id, "effect": "transform", "shape": "ellipse"}));
+    mask_driver.exec("masks.select", json!({"none": true}));
+    let keys = lane_keys(&mut mask_driver, &clip, &[("scale", 1.0)]);
+    select_keys(&mut mask_driver, &keys);
+    mask_driver.reveal("effectControls.transform.mask0");
+    mask_driver.click("effectControls.transform.mask0");
+    assert!(mask_driver.harness.state().ui.keyframe_selection.is_empty());
+    assert!(mask_driver.harness.state().session.state.selected_mask.is_some());
+
+    let undo = mask_driver.undo_len();
+    mask_driver.ok("ui.key", json!({"key": "Delete"}));
+    mask_driver.frames(3);
+    let item = mask_driver.harness.state().session.active_sequence().unwrap().find_item(ClipId(clip.id)).unwrap().1;
+    assert!(item.effect("transform").unwrap().masks.is_empty(), "Delete removes the explicitly selected mask");
+    assert_eq!(mask_driver.scale(&clip).0.len(), 1, "the previous Motion key remains");
+    assert_eq!(mask_driver.undo_len(), undo + 1);
+    mask_driver.exec("edit.undo", json!({}));
+    mask_driver.frames(2);
+    let item = mask_driver.harness.state().session.active_sequence().unwrap().find_item(ClipId(clip.id)).unwrap().1;
+    assert_eq!(item.effect("transform").unwrap().masks.len(), 1, "Undo restores the mask");
+    assert_eq!(mask_driver.scale(&clip).0.len(), 1, "Undo does not change the earlier Motion key");
+}
+
 fn lane_keys(d: &mut Driver, clip: &Clip, specs: &[(&str, f64)]) -> Vec<filmcraft_ui_egui::state::KeyframeRef> {
     specs
         .iter()
@@ -398,6 +477,81 @@ fn alt_drag_copies_keyframes_in_effect_controls() {
     assert_eq!(d.parameter(&clip, "motion", "scale").keyframes.len(), 2);
     d.exec("edit.redo", json!({}));
     assert_eq!(serde_json::to_value(&d.harness.state().session.project).unwrap(), after);
+}
+
+impl Driver {
+    fn press(&mut self, chord: &str) {
+        self.ok("ui.key", json!({"key": chord}));
+        self.frames(3);
+    }
+    fn video_clips(&self) -> usize {
+        self.harness.state().session.active_sequence().unwrap().video_tracks.iter().map(|t| t.items.len()).sum()
+    }
+}
+
+/// NTMapp: upstream #6443. Copy and Paste with keyframes selected in Effect Controls copy the keyframes, not the clip they are
+/// on: the first lands at the playhead, the others as far behind it as they were, with their values. One undo takes them back.
+#[test]
+fn copied_keyframes_paste_at_the_playhead() {
+    let (mut d, clip) = Driver::demo();
+    let keys = lane_keys(&mut d, &clip, &[("scale", 0.5), ("scale", 1.0), ("rotation", 1.0)]);
+    let from = d.seek(0.5);
+    d.exec("effects.setParam", json!({"clip": clip.id, "effect": "motion", "param": "scale", "value": 150.0, "time": from}));
+    select_keys(&mut d, &keys);
+    let (clips, undo) = (d.video_clips(), d.undo_len());
+    let before = serde_json::to_value(&d.harness.state().session.project).unwrap();
+
+    d.press("Cmd+C");
+    let shift = Tick(d.seek(2.0) - from);
+    d.press("Cmd+V");
+    let pasted: Vec<_> = keys.iter().map(|k| filmcraft_ui_egui::state::KeyframeRef { time: k.time + shift, ..k.clone() }).collect();
+    assert_eq!(d.harness.state().ui.keyframe_selection, pasted, "the pasted keyframes are the selected ones");
+    let scale = d.parameter(&clip, "motion", "scale").keyframes;
+    assert_eq!(scale.len(), 4, "the copied keyframes stay: {scale:?}");
+    assert_ne!(scale[0].value, scale[1].value);
+    assert_eq!([&scale[2].value, &scale[3].value], [&scale[0].value, &scale[1].value]);
+    assert_eq!(d.parameter(&clip, "motion", "rotation").keyframes.len(), 2);
+    assert_eq!(d.video_clips(), clips, "the clip was not pasted");
+    assert_eq!(d.undo_len(), undo + 1);
+    d.exec("edit.undo", json!({}));
+    assert_eq!(serde_json::to_value(&d.harness.state().session.project).unwrap(), before);
+}
+
+/// NTMapp: the keyframes themselves are copied: they paste on another clip, also once Cut took them from the first one, and with
+/// the Timeline in focus, where that clip was picked. Cut leaves the clip, also while its key is held. With no clip to go to, Paste
+/// says so. A clip copied later is what Paste pastes next.
+#[test]
+fn cut_keyframes_paste_on_another_clip_until_a_clip_is_copied() {
+    let (mut d, clip) = Driver::demo();
+    let other = Clip { id: d.exec("sequence.inspect", json!({}))["video"][0]["items"][1]["clip"].as_u64().unwrap() };
+    let keys = lane_keys(&mut d, &clip, &[("scale", 0.5), ("scale", 1.0)]);
+    select_keys(&mut d, &keys);
+    let clips = d.video_clips();
+    for _ in 0..2 {
+        d.press("Cmd+X");
+    }
+    assert!(d.scale(&clip).0.is_empty());
+    assert_eq!(d.video_clips(), clips, "the keyframes were cut, not the clip");
+
+    d.ok("ui.set", json!({"focused": "Timeline"}));
+    d.exec("timeline.select", json!({"clips": []}));
+    d.app().ui.status.clear();
+    let project = d.app().session.project.clone();
+    d.press("Cmd+V");
+    assert!(std::sync::Arc::ptr_eq(&project, &d.app().session.project));
+    assert!(!d.app().ui.status.is_empty(), "a paste with no clip to go to is answered");
+
+    d.exec("timeline.select", json!({"clips": [other.id]}));
+    d.seek(5.5);
+    d.press("Cmd+V");
+    let pasted = d.scale(&other).0;
+    assert_eq!(pasted.len(), 2, "{}", d.app().ui.status);
+    assert_eq!(Tick(pasted[1] - pasted[0]), keys[1].time - keys[0].time);
+    assert_eq!(d.video_clips(), clips);
+
+    d.press("Cmd+C");
+    d.press("Cmd+V");
+    assert!(d.video_clips() > clips, "the clip copied last is pasted");
 }
 
 /// #1916: with three Scale keyframes selected, the interpolation chosen in the right-click menu

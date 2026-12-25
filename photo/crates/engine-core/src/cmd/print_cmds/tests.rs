@@ -419,6 +419,132 @@ fn only_the_same_paper_the_other_way_round_is_turned() {
     assert!(!turned_paper((612.0, 612.0), (612.0, 612.0)), "square");
 }
 
+// NTMapp: this helper and the two tests after it are from upstream #23986.
+/// Driver settings with the paper set as a driver writes it: `dmPaperSize` (`code`) and, when
+/// `tenths` is given, `dmPaperWidth` and `dmPaperLength` in tenths of a millimetre, each flagged.
+fn paper_devmode(code: i16, tenths: Option<(i16, i16)>) -> craft_print::rgb::DevMode {
+    let mut b = devmode(220, 16);
+    let mut fields = 0x2u32;
+    b[78..80].copy_from_slice(&code.to_le_bytes());
+    if let Some((width, length)) = tenths {
+        fields |= 0x4 | 0x8;
+        b[80..82].copy_from_slice(&length.to_le_bytes());
+        b[82..84].copy_from_slice(&width.to_le_bytes());
+    }
+    b[72..76].copy_from_slice(&fields.to_le_bytes());
+    craft_print::rgb::DevMode::from_bytes(b).unwrap()
+}
+
+/// #23929: the paper the driver settings print on, read from the public DEVMODE fields: the exact
+/// width and length when set, else a standard `DMPAPER_` code; nothing for a driver's own code
+/// alone or a size that is no paper.
+#[test]
+fn settings_paper_reads_the_driver_paper() {
+    let near = |got: Option<(f64, f64)>, want: (f64, f64)| got.is_some_and(|g| (g.0 - want.0).abs() < 0.01 && (g.1 - want.1).abs() < 0.01);
+    let ten_by_fifteen = settings_paper(&paper_devmode(300, Some((1000, 1500))));
+    assert!(near(ten_by_fifteen, (283.46, 425.20)), "10 x 15 cm, got {ten_by_fifteen:?}");
+    assert!(near(settings_paper(&paper_devmode(9, Some((1000, 1500)))), (283.46, 425.20)), "width and length override the code");
+    assert!(near(settings_paper(&paper_devmode(9, None)), (595.28, 841.89)), "DMPAPER_A4");
+    assert!(near(settings_paper(&paper_devmode(1, None)), (612.0, 792.0)), "DMPAPER_LETTER");
+    assert_eq!(settings_paper(&paper_devmode(300, None)), None, "a driver's own form by its code alone");
+    assert_eq!(settings_paper(&paper_devmode(0, Some((0, 1500)))), None, "a zero width");
+    assert_eq!(settings_paper(&paper_devmode(0, Some((-1000, -1500)))), None, "a negative size");
+    assert!(near(settings_paper(&paper_devmode(9, Some((10, 10)))), (595.28, 841.89)), "a size too small for a paper falls back to the code");
+    // Flags off: the fields hold whatever the driver left there.
+    let mut b = paper_devmode(9, Some((1000, 1500))).as_bytes().to_vec();
+    b[72..76].copy_from_slice(&0u32.to_le_bytes());
+    assert_eq!(settings_paper(&craft_print::rgb::DevMode::from_bytes(b).unwrap()), None, "no paper field flagged");
+    assert!(!settings_landscape(&paper_devmode(9, None)), "no orientation flagged");
+    assert!(settings_landscape(&turned_settings(&paper_devmode(9, None), true).unwrap()));
+    assert!(!settings_landscape(&turned_settings(&paper_devmode(9, None), false).unwrap()));
+}
+
+/// #23929: a layout on the driver's exact 10 x 15 cm paper passes the 2 pt check `print_windows`
+/// makes; the nearest named paper (4x6, 4.5-6.8 pt off) and the A4 the dialog kept do not.
+#[test]
+fn a_layout_on_the_driver_paper_matches_it() {
+    let driver = settings_paper(&paper_devmode(300, Some((1000, 1500)))).unwrap();
+    let layout = |paper: Value| super::paper(&json!({"paper": paper}), "file.print").unwrap();
+    assert!(driver_paper_matches(driver, layout(json!([driver.0, driver.1]))));
+    assert!(driver_paper_matches(driver, layout(json!([283.46, 425.2]))), "the size rounded as the dialog shows it");
+    assert!(!driver_paper_matches(driver, layout(json!("4x6"))));
+    assert!(!driver_paper_matches(driver, layout(json!("a4"))));
+}
+
+/// NTMapp (upstream #25034): the paper of the layout goes into the driver's settings as its orientation does, by the
+/// code Windows has for it or by its size. The size and form name of the paper the settings were on no longer count,
+/// and what follows the paper, the driver's private settings included, stays.
+#[test]
+fn the_layout_paper_goes_to_the_driver() {
+    // Letter by code, size and form name (`DM_FORMNAME`), as a driver writes it.
+    let mut letter = paper_devmode(1, Some((2159, 2794))).as_bytes().to_vec();
+    letter[74] |= 0x1;
+    let letter = craft_print::rgb::DevMode::from_bytes(letter).unwrap();
+    let fields = |dm: &craft_print::rgb::DevMode| u32::from_le_bytes(dm.as_bytes()[72..76].try_into().unwrap());
+    for (name, by_code) in [("a4", true), ("a3", true), ("b5", true), ("4x6", false), ("2l", false)] {
+        let (w, h) = paper_size(name).unwrap();
+        for landscape in [false, true] {
+            let set = settings_on_paper(&letter, if landscape { (h, w) } else { (w, h) }).unwrap();
+            let paper = settings_paper(&set).unwrap();
+            assert!(driver_paper_matches(paper, (w, h)), "{name}: {paper:?}");
+            assert_eq!(settings_landscape(&set), landscape, "{name}");
+            // DM_PAPERSIZE, with DM_PAPERLENGTH and DM_PAPERWIDTH only for a paper without a code; never DM_FORMNAME.
+            assert_eq!(fields(&set) & 0x1_000e, if by_code { 0x2 } else { 0xe }, "{name}");
+            assert_eq!(set.as_bytes()[84..], letter.as_bytes()[84..], "{name}: the settings after the paper changed");
+        }
+    }
+    assert!(settings_on_paper(&letter, (612.0, 14_400.0)).is_err(), "longer than the settings can say");
+}
+
+/// Settings on the layout's paper already keep the driver's own form of it (a borderless A4, say) when they are
+/// turned.
+#[test]
+fn the_drivers_own_form_of_the_layout_paper_stays() {
+    let own = paper_devmode(300, Some((2100, 2970)));
+    let (w, h) = paper_size("a4").unwrap();
+    assert_eq!(settings_on_paper(&own, (h, w)).unwrap(), turned_settings(&own, true).unwrap());
+    assert_ne!(settings_on_paper(&own, paper_size("a5").unwrap()).unwrap(), turned_settings(&own, false).unwrap());
+}
+
+/// NTMapp (upstream #25034, #23929): the driver's page is the layout's sheet when it is some millimetres larger (a
+/// print without borders) or smaller (a page without its margins), and another sheet when Windows has another paper
+/// there, Letter for A4 included.
+#[test]
+fn a_driver_page_a_little_off_the_paper_is_the_same_sheet() {
+    let size = |name: &str| paper_size(name).unwrap();
+    for name in ["a4", "letter", "4x6", "a3"] {
+        let (w, h) = size(name);
+        for (dx, dy) in [(0.0, 0.0), (17.0, 22.7), (-17.0, -17.0)] {
+            assert!(same_sheet((w + dx, h + dy), (w, h)), "{name} off by {dx} × {dy} pt");
+        }
+        assert!(!same_sheet((h, w), (w, h)), "{name} the other way round");
+    }
+    assert!(same_sheet((283.46, 425.2), size("4x6")), "10 × 15 cm");
+    for (driver, layout) in [("letter", "a4"), ("a4", "letter"), ("tabloid", "a3"), ("a5", "a4"), ("5x7", "4x6")] {
+        assert!(!same_sheet(size(driver), size(layout)), "{driver} for {layout}");
+    }
+    // A label: half an inch is another label.
+    assert!(!same_sheet((180.0, 85.0), (144.0, 85.0)));
+}
+
+/// The layout's paper lies centred on a driver page that is larger than it, and the printer's area is cut to it.
+#[test]
+fn the_printable_area_of_a_larger_driver_page_is_the_paper() {
+    let (w, h) = paper_size("a4").unwrap();
+    let area = |paper: (f64, f64), printable| printable_on_paper(&craft_print::rgb::Page { paper, printable, dpi: (360, 360) }, (w, h));
+    let is = |got: Option<(f64, f64, f64, f64)>, want: (f64, f64, f64, f64)| {
+        let near = |a: f64, b: f64| (a - b).abs() < 1e-6;
+        got.is_some_and(|g| near(g.0, want.0) && near(g.1, want.1) && near(g.2, want.2) && near(g.3, want.3))
+    };
+    let borderless = (w + 16.0, h + 20.0);
+    let (x, y) = paper_on_page(borderless, (w, h));
+    assert!((x - 8.0).abs() < 1e-6 && (y - 10.0).abs() < 1e-6, "centred: {x} × {y}");
+    assert!(is(area(borderless, (0.0, 0.0, borderless.0, borderless.1)), (0.0, 0.0, w, h)), "the whole sheet");
+    let margins = (9.0, 9.0, w - 18.0, h - 50.0);
+    assert!(is(area((w, h), margins), margins), "a page of the paper's size keeps its area");
+    assert_eq!(area((w, h), (w, 0.0, 5.0, h)), None, "nothing on the paper");
+}
+
 /// `file.print.page` takes an orientation and refuses any other value before asking a printer, so
 /// the error is the same with or without one.
 #[test]
@@ -466,6 +592,16 @@ fn printer_profile_can_be_an_installed_icc_file() {
     assert!(s.execute("file.print", json!({"dryRun": true, "colorHandling": "photocraftManages", "printerProfile": format!("{dir}/missing.icc")})).is_err());
     let _ = std::fs::remove_file(r["pdf"].as_str().unwrap());
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// NTMapp: before any print there are no settings to repeat, and Print One Copy starts on the paper the Print dialog
+/// starts on.
+#[test]
+fn one_copy_before_any_print_is_on_the_start_paper() {
+    let mut s = session("rgb", 8);
+    let r = s.execute("file.printOneCopy", json!({"dryRun": true})).unwrap();
+    let (w, h) = paper_size(START_PAPER).unwrap();
+    assert_eq!(r["paper"], json!([w, h]));
 }
 
 /// #7410: the settings of the last print survive a relaunch, as Photoshop's do. They are kept in

@@ -186,6 +186,24 @@ fn smart_objects_and_filters_survive_psd() {
     }
 }
 
+/// NTMapp: a raw opens in ProPhoto, whose transfer curve the command notes beside the settings.
+#[test]
+fn a_camera_raw_filter_on_a_prophoto_picture_survives_a_psd() {
+    let mut s = session(16);
+    s.execute("edit.assignProfile", json!({"profile": "prophoto-compat"})).unwrap();
+    s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    s.execute("filter.cameraRaw", json!({"shadows": 40, "whites": -30})).unwrap();
+    let before = s.active().unwrap().doc.clone();
+    let out = photocraft_io::export(&before, "psd", &Default::default()).unwrap();
+    let back = photocraft_io::import("raw.psd", &out.bytes).unwrap().document;
+    let settings = |doc: &Document| {
+        let filters = smart(doc).1.smart_filters;
+        filters.iter().map(|f| photocraft_engine::lens_cmds::raw_params(&f.command, &f.params).unwrap()).collect::<Vec<_>>()
+    };
+    assert_eq!(settings(&before).len(), 1);
+    assert_eq!(settings(&back), settings(&before), "{:?}", out.warnings);
+}
+
 #[test]
 fn camera_raw_psd_filters_survive_re_editing_native_save_and_undo() {
     for depth in [8, 16, 32] {
@@ -881,6 +899,133 @@ fn hue_saturation_smart_filter_survives_psd_and_re_renders() {
         for (x, y) in [(20, 20), (40, 30), (70, 50)] {
             let (a, b) = (cache.pixel(x, y), adjusted.pixel(x, y));
             assert!((0..4).all(|c| (a[c] - b[c]).abs() <= 1.0 / 255.0 + 1e-6), "depth {depth} at {x},{y}: {a:?} vs {b:?}");
+        }
+    }
+}
+
+// NTMapp: from upstream #24300, which converts the placement at every redraw; here the import has
+// already counted it in the contents' pixels.
+/// `doc` saved as PSD with each placed layer's stored size (`Sz  ` in `SoLd`) set to `k` times its
+/// contents' pixel size, its corners and pixels kept: the file frames the same art in the same
+/// place, by a stored size that isn't the contents' pixel size.
+fn with_stored_size_scaled(doc: &Document, k: f64) -> Vec<u8> {
+    use craft_psd::descriptor::{Descriptor, Id, Value, VersionedDescriptor};
+    let out = photocraft_io::export(doc, "psd", &Default::default()).unwrap();
+    let mut file = craft_psd::PsdFile::from_bytes(&out.bytes).unwrap();
+    let mut scaled = 0;
+    for rec in file.layers_mut() {
+        for b in rec.blocks.iter_mut().filter(|b| &b.key == b"SoLd") {
+            let mut d = photocraft_io::smart_map::sold_descriptor(&b.data).expect("a soLD descriptor");
+            let (w, h) = photocraft_io::smart_map::stored_size(&d).expect("a stored size");
+            let sz = Descriptor::new("Pnt ").with("Wdth", Value::Double(w * k)).with("Hght", Value::Double(h * k));
+            let item = d.items.iter_mut().find(|(key, _)| key.is("Sz  ")).expect("Sz");
+            *item = (Id::new("Sz  "), Value::Descriptor(sz));
+            let mut data = b"soLD".to_vec();
+            data.extend_from_slice(&4u32.to_be_bytes());
+            data.extend(VersionedDescriptor::new(d).to_bytes());
+            data.resize(data.len().next_multiple_of(4), 0);
+            b.data = data;
+            scaled += 1;
+        }
+    }
+    assert_eq!(scaled, 1);
+    file.to_bytes().unwrap()
+}
+
+/// A smart object at three quarters of its size, away from the corner.
+fn small_placed_layer() -> Document {
+    let mut s = session(8);
+    s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    let id = s.active().unwrap().active_layer.unwrap().0;
+    s.execute("edit.transform", json!({"layer": id, "matrix": [0.75, 0, 0, 0.75, 10, 4]})).unwrap();
+    (*s.active().unwrap().doc).clone()
+}
+
+/// The visible pixels' box of smart object `id`.
+fn shown(doc: &Document, id: u64) -> Rect {
+    match &doc.layer(photocraft_doc::LayerId(id)).unwrap().content {
+        LayerContent::Smart(sm) => sm.cache.as_ref().expect("rendered").content_bounds(),
+        _ => panic!("not a smart object"),
+    }
+}
+
+/// Every edge of `got` within a pixel of `want`'s.
+fn same_frame(got: Rect, want: Rect) -> bool {
+    [(got.x0, want.x0), (got.y0, want.y0), (got.x1, want.x1), (got.y1, want.y1)].iter().all(|(a, b)| (a - b).abs() <= 1)
+}
+
+/// A mockup's placed layer may store a size (`Sz  `) other than its contents' pixel size; its
+/// corners frame that size. Editing the contents and saving them re-renders the layer from them:
+/// the art must stay in the frame the file showed it in, not shrink and shift by the two sizes'
+/// ratio (#10553).
+#[test]
+fn edit_contents_keeps_a_psd_placed_layer_in_its_frame() {
+    let back = photocraft_io::import("mockup.psd", &with_stored_size_scaled(&small_placed_layer(), 2.0)).unwrap().document;
+    let (bid, _) = smart(&back);
+    let before = shown(&back, bid);
+    assert!(!before.is_empty());
+
+    let mut s = Session::new();
+    s.add_document(back, None);
+    s.select_layer(photocraft_doc::LayerId(bid)).unwrap();
+    s.execute("layer.smartObjects.editContents", json!({})).unwrap();
+    s.execute("image.adjustments.invert", json!({})).unwrap();
+    s.execute("layer.smartObjects.saveContents", json!({})).unwrap();
+    let parent = s.documents().iter().position(|d| d.doc.layer(photocraft_doc::LayerId(bid)).is_some()).unwrap();
+    let after = shown(&s.documents()[parent].doc, bid);
+    assert!(same_frame(after, before), "the saved contents render at {after:?}, the file showed them at {before:?}");
+}
+
+/// Replace Contents on such a layer puts the new art in the frame the old art stood in, and a copy
+/// with contents of its own re-renders where the original stands (#10553).
+#[test]
+fn replace_contents_and_via_copy_keep_a_psd_placed_layer_in_its_frame() {
+    let back = photocraft_io::import("mockup.psd", &with_stored_size_scaled(&small_placed_layer(), 2.0)).unwrap().document;
+    let (bid, _) = smart(&back);
+    let before = shown(&back, bid);
+    let (name, bytes) = photocraft_engine::smart_cmds::contents_of(&back, photocraft_doc::LayerId(bid)).unwrap();
+
+    let mut s = Session::new();
+    s.add_document(back.clone(), None);
+    photocraft_engine::smart_cmds::replace_contents_bytes(&mut s, photocraft_doc::LayerId(bid), &name, bytes.to_vec()).unwrap();
+    let after = shown(&s.active().unwrap().doc, bid);
+    assert!(same_frame(after, before), "the replaced contents render at {after:?}, the file showed them at {before:?}");
+
+    let mut s = Session::new();
+    s.add_document(back, None);
+    let copy = s.execute("layer.smartObjects.newSmartObjectViaCopy", json!({"layer": bid})).unwrap()["layer"].as_u64().unwrap();
+    let doc = &s.active().unwrap().doc;
+    let mut l = doc.layer(photocraft_doc::LayerId(copy)).unwrap().clone();
+    assert!(refresh_layer(doc, &mut l).unwrap());
+    let LayerContent::Smart(sm) = &l.content else { panic!() };
+    let after = sm.cache.as_ref().unwrap().content_bounds();
+    assert!(same_frame(after, before), "the copy re-renders at {after:?}, the original stands at {before:?}");
+}
+
+/// NTMapp: ours. Free Transform (scaled and turned, then with free corners) and Image Size draw such
+/// a layer again from its contents, exactly as they draw the same layer stored at its pixel size.
+#[test]
+fn transforming_a_psd_placed_layer_does_not_depend_on_its_stored_size() {
+    let doc = small_placed_layer();
+    let edits = [
+        ("edit.transform", json!({"matrix": [1.2, 0.2, -0.1, 1.1, 5, 3]})),
+        ("edit.transform", json!({"rect": [20, 10, 60, 40], "quad": [[18, 8], [64, 14], [58, 46], [22, 38]]})),
+        ("image.imageSize", json!({"width": W * 2, "height": H * 2})),
+    ];
+    for (command, params) in edits {
+        let edited = |k: f64| {
+            let back = photocraft_io::import("mockup.psd", &with_stored_size_scaled(&doc, k)).unwrap().document;
+            let layer = photocraft_doc::LayerId(smart(&back).0);
+            let mut s = Session::new();
+            s.add_document(back, None);
+            s.select_layer(layer).unwrap();
+            s.execute(command, params.clone()).unwrap();
+            photocraft_compose::flatten(&s.active().unwrap().doc).px.clone()
+        };
+        let plain = edited(1.0);
+        for k in [2.0, 0.25] {
+            let d = max_diff(&edited(k), &plain);
+            assert!(d <= 1.0 / 255.0 + 1e-6, "{command} {params}: stored at {k} times the pixel size, the picture differs by {d}");
         }
     }
 }

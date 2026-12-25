@@ -240,7 +240,9 @@ pub(super) fn export_item(params: &J) -> Result<Descriptor, String> {
     let object = params.as_object().ok_or("Camera Raw parameters must be an object")?;
     let defaults = default_params().ok_or("cannot encode Camera Raw defaults")?;
     for key in object.keys() {
-        if key != "layer" && key != MASKS && !key.starts_with("__") && defaults.get(key).is_none() {
+        // NTMapp: `encodingGamma` only notes the document's transfer curve (raws open in ProPhoto) and nothing develops
+        // with it, so it is no reason to leave the filter out.
+        if !matches!(key.as_str(), "layer" | "encodingGamma" | MASKS) && !key.starts_with("__") && defaults.get(key).is_none() {
             return Err(format!("Camera Raw setting `{key}` has no verified PSD mapping"));
         }
     }

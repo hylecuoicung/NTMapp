@@ -1,5 +1,6 @@
 use super::*;
 use crate::{Recoverable, Services};
+use craft::ui::dialog::{PromptChoice, StandardPrompt};
 use photocraft_doc::{Color, ColorMode, Document, SampleType, Size};
 use photocraft_engine::Session;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -181,6 +182,80 @@ fn failed_recovery_reports_the_error_and_continues_to_the_next_entry() {
             .any(|n| n.tone == craft::theme::variant::Tone::Bad && (n.title.contains("corrupt tile") || n.lines.iter().any(|l| l.contains("corrupt tile"))))
     );
     assert_eq!(*log.lock().unwrap(), [format!("adopt {} good", app.session.active().unwrap().doc.id.0)]);
+}
+
+/// A launch with two entries that cannot be read and one that can, with a service that removes entries.
+fn with_failed_entries() -> (Box<PhotocraftApp>, egui::Context, RecoveryLog) {
+    let broken =
+        |key: &str| Recoverable { key: key.into(), name: format!("Drawing {key}"), path: None, load: Box::new(|| Err("limit exceeded: too large".into())) };
+    let (mut services, log) = services(vec![broken("one"), entry("good", document("Good")), broken("two")]);
+    let removed = log.clone();
+    services.discard_recovery_entry = Some(Box::new(move |key| {
+        removed.lock().unwrap().push(format!("remove {key}"));
+        Ok(())
+    }));
+    let mut app = PhotocraftApp::new(Session::new(), services);
+    let ctx = app.ctx().clone();
+    settle(&mut app, &ctx);
+    frame(&mut app, &ctx);
+    (app, ctx, log)
+}
+
+/// The open question about a failed entry.
+fn question(app: &PhotocraftApp) -> Option<craft::ui::dialog::DialogId> {
+    crate::dialogs::alerts::prompt_tagged::<crate::dialogs::recovery_failed_prompt::RecoveryFailed>(app)
+}
+
+/// Its text, as the user reads it.
+fn asked(app: &PhotocraftApp) -> String {
+    app.framework.dialogs.get::<StandardPrompt>().map(|prompt| prompt.shown_message(app.framework.host())).unwrap_or_default()
+}
+
+/// The keys of the entries that were removed.
+fn removed(log: &RecoveryLog) -> Vec<String> {
+    log.lock().unwrap().iter().filter_map(|line| line.strip_prefix("remove ").map(str::to_owned)).collect()
+}
+
+/// #22358: an entry that never loads came back with its error at every start, and nothing in the app could remove it.
+// NTMapp: this and the next test are from upstream #22362, with two failed entries.
+#[test]
+fn a_failed_entry_can_be_discarded_so_the_next_launch_does_not_list_it() {
+    let (mut app, ctx, log) = with_failed_entries();
+    let first = question(&app).expect("the failed entry is offered for discarding");
+    assert_eq!(app.session.documents().len(), 1, "the readable entry was still recovered");
+    assert!(asked(&app).contains("Drawing one") && asked(&app).contains("limit exceeded: too large"), "{}", asked(&app));
+    let says_it = |text: &str| text.contains("limit exceeded");
+    assert!(!app.ui.notices.iter().any(|n| says_it(&n.title) || n.lines.iter().any(|l| says_it(l))), "no notice says it a second time");
+    assert!(removed(&log).is_empty(), "nothing is removed before the user answers");
+
+    app.framework.dialogs.get_mut_by_id::<StandardPrompt>(first).unwrap().set_choice(PromptChoice::Proceed);
+    crate::dialogs::confirm(&mut app, &ctx, first).unwrap();
+    assert_eq!(removed(&log), ["one"], "only that entry goes");
+
+    // The other one is asked about next, and each only once.
+    frame(&mut app, &ctx);
+    let second = question(&app).expect("the second failed entry is offered too");
+    assert!(asked(&app).contains("Drawing two"), "{}", asked(&app));
+    crate::dialogs::cancel(&mut app, &ctx, second).unwrap();
+    for _ in 0..3 {
+        frame(&mut app, &ctx);
+        assert!(question(&app).is_none(), "the question is asked once");
+    }
+    assert_eq!(removed(&log), ["one"]);
+}
+
+/// The question comes up on its own while the app starts: the default answer, Enter's, keeps the entry as Escape does.
+#[test]
+fn keeping_a_failed_entry_removes_nothing() {
+    let (mut app, ctx, log) = with_failed_entries();
+    let first = question(&app).expect("offered");
+    crate::dialogs::confirm(&mut app, &ctx, first).unwrap();
+    frame(&mut app, &ctx);
+    let second = question(&app).expect("offered");
+    crate::dialogs::cancel(&mut app, &ctx, second).unwrap();
+    frame(&mut app, &ctx);
+    assert!(question(&app).is_none());
+    assert!(removed(&log).is_empty(), "{:?}", removed(&log));
 }
 
 #[test]

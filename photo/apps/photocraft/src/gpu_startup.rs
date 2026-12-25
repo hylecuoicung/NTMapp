@@ -12,7 +12,7 @@
 //! - macOS: Metal → CPU
 //!
 //! The choice that worked is remembered in `performance.gpuBackend` (Preferences › Performance,
-//! where it can be reset). With `auto`, Intel and Qualcomm (Windows on ARM) adapters on Windows
+//! where it can be reset). With `auto`, Intel, AMD and Qualcomm (Windows on ARM) adapters on Windows
 //! use DX12. A complete DXGI scan without Intel skips the temporary DX12 probe; finding Intel
 //! or a scan error retains wgpu's capability-filtered probe. When that probe lists Intel, the
 //! instance leaves Vulkan out, so the first start doesn't load the Intel Vulkan driver either.
@@ -36,6 +36,8 @@ use serde_json::{Value, json};
 pub const MARKER_FILE: &str = "gpu-starting.json";
 /// PCI vendor id of Intel.
 pub const INTEL: u32 = 0x8086;
+/// PCI vendor id of AMD.
+pub const AMD: u32 = 0x1002;
 /// Qualcomm's vendor id as its Vulkan driver reports it.
 pub const QUALCOMM: u32 = 0x5143;
 /// Qualcomm's vendor id as DXGI (DX12) reports it: "QCOM".
@@ -275,12 +277,16 @@ pub fn dx12_compiler(env: Option<&str>, exe_dir: Option<&Path>) -> wgpu::Dx12Com
 }
 
 /// The GPU makers whose Windows Vulkan driver `auto` avoids, so DX12 comes first: Intel's
-/// (`igvk64.dll` crashed while the device was created, #4) and Qualcomm's Adreno driver on
+/// (`igvk64.dll` crashed while the device was created, #4), Qualcomm's Adreno driver on
 /// Windows on ARM (it lost the device mid-session and the window went with it; DX12 on the same
-/// machine didn't, #7537). The name is for System Info.
+/// machine didn't, #7537), and AMD's, whose swapchain acquire blocked the UI thread for 1–5 s when
+/// the window was resized (Radeon 780M, driver 25.11.1; DX12 on the same machine took
+/// milliseconds). The name is for System Info.
+// NTMapp: AMD is from upstream #15405.
 fn dx12_first_on_windows(vendor: u32) -> Option<&'static str> {
     match vendor {
         INTEL => Some("Intel"),
+        AMD => Some("AMD"),
         QUALCOMM | QUALCOMM_DXGI => Some("Qualcomm"),
         _ => None,
     }
@@ -300,7 +306,7 @@ pub struct Candidate {
 
 /// Rank of an adapter (lower is better): high-performance device types first (egui's power
 /// preference) or software adapters first for `cpu`; then backends, with DX12 before Vulkan for
-/// Intel and Qualcomm on Windows ([`dx12_first_on_windows`]). For `cpu`, any GL adapter comes
+/// Intel, AMD and Qualcomm on Windows ([`dx12_first_on_windows`]). For `cpu`, any GL adapter comes
 /// before Vulkan, which is only the fallback for presenting the window (see [`backends`]). On
 /// Windows GL comes after every other adapter, WARP included: GL there (VMware's SVGA3D, GL-only
 /// old GPUs) drew a black window (#5191, #1788).
@@ -395,7 +401,7 @@ fn skips_indirect_validation(os: Os, intel: bool) -> bool {
 }
 
 /// Configure eframe's wgpu setup for `plan`: instance backends, the DX12 shader compiler, adapter
-/// selection (Intel and Qualcomm on Windows, software adapters for `cpu`) and the marker update
+/// selection (Intel, AMD and Qualcomm on Windows, software adapters for `cpu`) and the marker update
 /// once the adapter is chosen. `note` receives a remark for System Info (e.g. the DX12 default).
 pub fn configure(setup: &mut egui_wgpu::WgpuSetup, plan: &Plan, os: Os, wanted: Option<String>, sentinel: SharedSentinel, note: Arc<Mutex<Option<String>>>) {
     if let egui_wgpu::WgpuSetup::CreateNew(create) = setup {
@@ -446,7 +452,7 @@ pub fn configure(setup: &mut egui_wgpu::WgpuSetup, plan: &Plan, os: Os, wanted: 
                     && let Some(maker) = dx12_default_applied(&cands, i, os, vulkan_left_out)
                 {
                     *note.lock().unwrap_or_else(PoisonError::into_inner) =
-                        Some(format!("{maker} graphics on Windows: using DirectX 12 (the {maker} Vulkan driver is known to crash)"));
+                        Some(format!("{maker} graphics on Windows: using DirectX 12 (the {maker} Vulkan driver is known to crash or stall)"));
                 }
                 adapters.get(i).cloned().ok_or_else(|| "no graphics adapter found".to_string())
             }));

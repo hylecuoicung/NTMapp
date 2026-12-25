@@ -45,6 +45,9 @@ pub(crate) const MAPPED_RESOURCES: [u16; 19] = [
 /// `Layer::psd_blocks`.
 pub(crate) const REGENERATED: [&[u8; 4]; 9] = [b"luni", b"lyid", b"lsct", b"lsdk", b"iOpa", b"lspf", b"lclr", b"lfx2", b"lfxs"];
 
+/// NTMapp: the pixel size of a placed file, and whether the file always opens at that size.
+pub(crate) type PlacedSize = ((f64, f64), bool);
+
 pub(crate) struct Ctx<'a> {
     pub file: &'a PsdFile,
     /// Global blocks shared with the document.
@@ -75,6 +78,8 @@ pub(crate) struct Ctx<'a> {
     pub smart_contents: std::collections::HashMap<String, SmartContentsId>,
     /// Source sizes of `PlLd`-only placed layers, by source id (read once per embedded file).
     pub plld_sizes: std::collections::HashMap<String, Option<(f64, f64)>>,
+    /// NTMapp: header sizes of the files `SoLd` layers place, by source id (read once per file).
+    pub placed_sizes: std::collections::HashMap<String, Option<PlacedSize>>,
     /// Shared vector previews are hashed/parsed once, under a per-file work budget.
     pub vector_previews: crate::vector_preview::ImportCache,
     /// Cancellation and progress for background opens (checked per layer record).
@@ -94,9 +99,15 @@ const BAND_BYTES: usize = 32 << 20;
 /// layer in: each ends on a tile row boundary, so no tile is written by two bands, and holds
 /// about [`BAND_BYTES`] of `row_bytes`-byte rows.
 fn band_rows(top: i32, h: usize, row_bytes: usize) -> Vec<(usize, usize)> {
+    row_bands(top, h, band_height(row_bytes))
+}
+
+// NTMapp: from upstream #12451 (split from `band_rows` so the memory estimate uses the same bands).
+/// Rows in a band of a layer with `row_bytes`-byte interleaved rows: a positive multiple of
+/// `TILE_SIZE`. The memory budget charges a layer's working buffers for this many rows.
+pub(crate) fn band_height(row_bytes: usize) -> usize {
     let tile = TILE_SIZE as usize;
-    let rows = (BAND_BYTES / row_bytes.max(1)).max(tile) / tile * tile;
-    row_bands(top, h, rows)
+    (BAND_BYTES / row_bytes.max(1)).max(tile) / tile * tile
 }
 
 // `rows` is a positive multiple of TILE_SIZE. Mask decoding uses one tile row at a
@@ -256,6 +267,19 @@ impl Ctx<'_> {
         // Without the source (missing or unreadable), it is taken as placed at 100 %.
         let (transform, perspective) = blocks::plld_transform(&p, size, warp.as_ref());
         Placement { id, transform, perspective, warp }
+    }
+
+    // NTMapp: ours.
+    /// The placed-layer record `data` of embedded file `id` counted in that file's pixels, when it
+    /// stores another size ([`crate::smart_map::sold_in_pixels`]).
+    fn sold_in_pixels(&mut self, id: &str, data: &[u8]) -> Option<Vec<u8>> {
+        let global = &self.global;
+        let size = self
+            .placed_sizes
+            .entry(id.to_string())
+            .or_insert_with(|| crate::linked::header_size_in_blocks(global.iter().map(|(_, k, d)| (k, d.as_slice())), id));
+        let (pixels, exact) = (*size)?;
+        crate::smart_map::sold_in_pixels(data, pixels, exact)
     }
 
     /// Builds a raster surface from the layer channels, leaving the surface empty if
@@ -462,6 +486,12 @@ impl Ctx<'_> {
         if let Some(fx) = rec.block(b"lmfx").or(single) {
             let (enabled, items) = crate::effects_map::parse_lfx2(&fx.data).unwrap_or_else(|| (blocks::effects_enabled(&fx.data), Vec::new()));
             l.effects = Effects { enabled, items, psd_raw: single.map(|b| Arc::new(b.data.clone())), reference: None };
+            // NTMapp: from upstream #16946.
+            // Groups use only their modern style. A non-group layer can carry the legacy
+            // block alongside it for an unchanged export.
+            if rec.section_type().is_folder() {
+                l.psd_blocks.retain(|(key, _)| key != b"lrFX");
+            }
         } else if let Some(fx) = rec.block(b"lrFX")
             && !rec.section_type().is_folder()
             && let Some((enabled, items)) = crate::effects_map::parse_lrfx(&fx.data)
@@ -663,13 +693,17 @@ impl Ctx<'_> {
     }
 
     fn smart_content(&mut self, rec: &LayerRecord, name: &str, k: &[u8; 4], principal: &impl Fn(&[u8; 4]) -> Option<Arc<Vec<u8>>>) -> LayerContent {
+        // NTMapp: the record counted in its file's pixels, when it stores another size.
+        let mut in_pixels = None;
         let Placement { id, transform, perspective, warp } = match rec.block(k) {
             Some(b) if k == b"PlLd" => self.plld_placement(&b.data, name),
             Some(b) => {
-                let (id, transform) = blocks::parse_smart(k, &b.data);
+                in_pixels = self.sold_in_pixels(&blocks::parse_smart(k, &b.data).0, &b.data);
+                let data = in_pixels.as_ref().unwrap_or(&b.data);
+                let (id, transform) = blocks::parse_smart(k, data);
                 // Distort / Perspective: the fourth corner (the affine `transform` drops it).
-                let perspective = blocks::parse_smart_perspective(k, &b.data);
-                Placement { id, transform, perspective, warp: blocks::parse_placed_warp(k, &b.data) }
+                let perspective = blocks::parse_smart_perspective(k, data);
+                Placement { id, transform, perspective, warp: blocks::parse_placed_warp(k, data) }
             }
             None => Placement::default(),
         };
@@ -727,7 +761,8 @@ impl Ctx<'_> {
             transform,
             smart_filters: stack.filters,
             cache: Some(cache),
-            psd_raw: principal(k),
+            // NTMapp: in the unit of the placement above; `psd_blocks` keeps the file's own record.
+            psd_raw: in_pixels.map(Arc::new).or_else(|| principal(k)),
             filters_enabled: stack.enabled,
             filter_mask,
             warp,
@@ -1363,6 +1398,7 @@ fn psd_to_document_global(
         unfiltered_bytes: 0,
         smart_contents: Default::default(),
         plld_sizes: Default::default(),
+        placed_sizes: Default::default(),
         vector_previews: Default::default(),
         ctl: *ctl,
         done: 0,

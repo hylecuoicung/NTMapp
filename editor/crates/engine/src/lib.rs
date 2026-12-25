@@ -20,6 +20,7 @@ pub mod demo;
 pub mod doc_path;
 pub mod dolby_vision;
 pub mod essential_sound;
+mod export_files;
 pub mod export_tools;
 pub mod graphic_templates;
 pub mod graphics;
@@ -509,6 +510,10 @@ pub struct EditorState {
     /// Timeline clipboard (serialized track items with their relative track index).
     #[serde(skip)]
     pub clipboard: Vec<(TrackKind, usize, filmcraft_project::TrackItem)>,
+    /// NTMapp: from upstream #6946 (open there). Frame size of the sequence the clips on the clipboard come
+    /// from: their Position is in its pixels.
+    #[serde(skip)]
+    pub clipboard_frame: (u32, u32),
     pub default_video_transition: String,
     pub default_audio_transition: String,
     /// Selected edit points (trim mode).
@@ -647,6 +652,8 @@ pub struct Session {
     /// Folders the snapshots taken before a project was replaced went to, newest last: the only places
     /// besides the current project's own where `file.listAutoSaves` lists another project's versions.
     pub(crate) snapshot_dirs: Vec<std::path::PathBuf>,
+    /// NTMapp: the largest project file written, in bytes ([`autosave::AutosaveConfig::max_project_bytes`]).
+    pub(crate) max_project_bytes: u64,
     /// Schema version of the file at `path` as found on disk (older = upgraded on load; the first
     /// save over it keeps a backup of the original).
     pub loaded_schema: u32,
@@ -834,6 +841,7 @@ impl Session {
             prefs_path: None,
             persistence: None,
             snapshot_dirs: Vec::new(),
+            max_project_bytes: filmcraft_format::MAX_PROJECT_BYTES,
             loaded_schema: filmcraft_format::SCHEMA_VERSION,
             previews: Arc::new(previews::PreviewStore::temp()),
             mixrec: Default::default(),
@@ -914,6 +922,7 @@ impl Session {
         self.caption_style_presets.set_dir(&cfg.data_dir);
         self.export_presets.set_dir(&cfg.data_dir);
         self.prefs_path = Some(prefs_path);
+        self.max_project_bytes = cfg.max_project_bytes;
         self.apply_media_cache();
         self.persistence = Some(autosave::Persistence::start(&cfg, self.prefs.auto_save.clone())?);
         self.sync_persistence();
@@ -1952,6 +1961,8 @@ mod transcript_cache_tests;
 mod transcript_tests;
 #[cfg(test)]
 mod trim_tests;
+#[cfg(test)]
+mod unreadable_targets_tests;
 #[cfg(test)]
 mod vfx_tests;
 #[cfg(test)]
