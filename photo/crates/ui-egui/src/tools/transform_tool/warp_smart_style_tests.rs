@@ -148,3 +148,42 @@ fn an_uneven_scale_previews_the_shape_the_canvas_shows() {
         }
     }
 }
+
+/// Where the layer's pixels are on the canvas.
+fn drawn(app: &PhotocraftApp) -> [i32; 4] {
+    let st = app.session.active().unwrap();
+    let r = st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap().content_bounds();
+    [r.x0, r.y0, r.x1, r.y1]
+}
+
+/// NTMapp: from upstream #27072 (reported as #24369): a smart object turned with Free Transform and then warped stood
+/// upright again and smaller. Warp opened again shows the grid as it was left, and Enter then changes nothing.
+#[test]
+fn a_warp_after_a_rotation_keeps_the_rotation() {
+    let ctx = egui::Context::default();
+    let mut app = app_with_square(200, photocraft_geom::Rect::new(40, 60, 160, 140));
+    app.run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    app.run("edit.transform", json!({"rotate": 20})).unwrap();
+    let turned = drawn(&app);
+    let near = |a: [i32; 4], b: [i32; 4]| a.iter().zip(b).all(|(a, b)| (a - b).abs() <= 2);
+
+    begin_warp(&mut app, &ctx).unwrap();
+    let mut w = session_warp(&app);
+    w.mesh.as_mut().unwrap().points[5][0] += 3.0;
+    set_warp(&mut app, w.clone());
+    commit(&mut app);
+    assert!(near(drawn(&app), turned), "{:?} was {turned:?}", drawn(&app));
+
+    begin_warp(&mut app, &ctx).unwrap();
+    let shown = session_warp(&app);
+    assert_eq!(shown.bounds, w.bounds, "over the box it was made on");
+    let (left, open) = (w.mesh.as_ref().unwrap(), shown.mesh.as_ref().unwrap());
+    assert_eq!(left.points.len(), open.points.len());
+    let off = left.points.iter().zip(&open.points).map(|(a, b)| (a[0] - b[0]).hypot(a[1] - b[1])).fold(0.0, f64::max);
+    assert!(off < 3.0, "a point of the grid is {off} px off");
+    let steps = app.session.active().unwrap().history.past_len();
+    let kept = stored(&app);
+    commit(&mut app);
+    assert!(app.ui.transform.is_none(), "Enter closes the box");
+    assert_eq!((stored(&app), app.session.active().unwrap().history.past_len()), (kept, steps), "left untouched");
+}

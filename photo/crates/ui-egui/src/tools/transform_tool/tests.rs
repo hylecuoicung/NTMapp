@@ -1325,6 +1325,33 @@ fn plain_layers_still_cover_the_moving_one_under_a_blend_or_adjustment_layer() {
     }
 }
 
+/// NTMapp: the canvas keeps the covering layers' texture from one Free Transform to the next, keyed by its size and
+/// revision. Counted from 0 in every transform, the next one showed the covering layers of the one before.
+#[test]
+fn each_free_transform_reads_its_own_covering_layers() {
+    use craft::ui::canvas::RasterSource as _;
+    let mut app = app_with_square(64, photocraft_geom::Rect::new(8, 8, 24, 24));
+    let red = app.session.active().unwrap().active_layer.unwrap();
+    app.session.execute("layer.new.layer", json!({})).unwrap();
+    let cover = app.session.active().unwrap().active_layer.unwrap();
+    let mut shown = Vec::new();
+    for color in [[0.0, 0.0, 1.0, 1.0], [0.0, 1.0, 0.0, 1.0]] {
+        app.session
+            .edit("paint", |doc, _| {
+                doc.layer_mut(cover).unwrap().surface_mut().unwrap().fill_rect(photocraft_geom::Rect::new(16, 16, 40, 40), &color);
+                Ok(())
+            })
+            .unwrap();
+        app.session.execute("layer.select", json!({"layer": red.0})).unwrap();
+        begin(&mut app, &gpu_ctx()).unwrap();
+        let above = app.transform_preview.as_ref().unwrap().above.as_ref().expect("a layer covers the moving one");
+        shown.push((above.size(), above.revision()));
+        cancel(&mut app);
+    }
+    assert_eq!(shown[0].0, shown[1].0, "the covering layer keeps its size");
+    assert_ne!(shown[0].1, shown[1].1, "the repainted covering layer is read again");
+}
+
 #[test]
 fn plain_layers_from_the_top_cover_the_moving_one() {
     use photocraft_color::BlendMode;
