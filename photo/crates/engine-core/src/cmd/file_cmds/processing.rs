@@ -471,6 +471,9 @@ fn bake(doc: &Document, l: &Layer, keep_effects: bool, apply_mask: bool) -> Surf
     // Render over the union of the canvas and the content so off-canvas pixels survive.
     let area = l.surface().map_or(canvas, |s| s.content_bounds().union(&canvas));
     let area = if keep_effects { area.inflate(256) } else { area };
+    if matches!(doc.mode, ColorMode::Cmyk | ColorMode::Lab) {
+        return crate::extra_cmds::bake_alone(doc, tmp, area);
+    }
     buffer_surface(&photocraft_compose::render_layer_in(doc, &tmp, area), doc.pixel_format())
 }
 

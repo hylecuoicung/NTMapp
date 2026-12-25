@@ -843,10 +843,12 @@ pub fn finish_content_aware_move(app: &mut PhotocraftApp, start: [f64; 2], end: 
         patch_hint(app);
         return;
     }
-    if app.ui.tool_options.cam_transform_on_drop && crate::cam_transform::begin(app, off) {
+    let p = content_aware_move_params(app, [i64::from(off[0]), i64::from(off[1])]);
+    // NTMapp: no transform box for a move that the engine refuses because the layer is hidden.
+    let refused = photocraft_engine::hidden_target::refusal(&app.session, "paint.contentAwareMove", &p).is_some();
+    if app.ui.tool_options.cam_transform_on_drop && !refused && crate::cam_transform::begin(app, off) {
         return;
     }
-    let p = content_aware_move_params(app, [i64::from(off[0]), i64::from(off[1])]);
     if let Err(e) = app.run("paint.contentAwareMove", p) {
         app.ui.status = e;
         app.ui.status_error = true;

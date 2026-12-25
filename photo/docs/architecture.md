@@ -393,7 +393,9 @@ psd/src/
      stays verbatim and is listed as not editable) and the filter mask (global `FEid`). Export
      writes `PlLd` + `SoLd`, embeds the source in `lnk2` (a `.pcraft` source becomes a PSB of the
      nested document, written by our own PSD writer) and a filter cache with the unfiltered
-     pixels and the mask in `FEid`; unedited imported smart objects stay byte-identical.
+     pixels and the mask in `FEid`; unedited imported smart objects stay byte-identical. Smart
+     filters PSD has no form for go into a layer block of our own beside `SoLd`
+     (`io::own_filters`).
   7. Vector masks and shape layers.
 - **Testing:**
   - Round-trip byte-stability for unmodified files.

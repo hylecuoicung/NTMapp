@@ -138,9 +138,15 @@ pub(crate) fn source_size_probe(bytes: &[u8]) -> Option<(f64, f64)> {
     }
 }
 
-/// A JPEG's size from its first start-of-frame marker (ITU-T T.81 B.2.2), walking the marker
-/// segments without decoding. Each step moves forward, so a malformed file ends the walk.
+/// A JPEG's size from its frame header.
 fn jpeg_size(bytes: &[u8]) -> Option<(f64, f64)> {
+    let &[_, h0, h1, w0, w1, ..] = jpeg_frame(bytes)? else { return None };
+    Some((f64::from(u16::from_be_bytes([w0, w1])), f64::from(u16::from_be_bytes([h0, h1]))))
+}
+
+/// A JPEG from the sample precision in its first frame header on (ITU-T T.81 B.2.2), walking the marker
+/// segments without decoding. Each step moves forward, so a malformed file ends the walk.
+pub(crate) fn jpeg_frame(bytes: &[u8]) -> Option<&[u8]> {
     let mut at = 2usize;
     loop {
         // Markers are 0xFF then a code; extra 0xFF fill bytes may come first.
@@ -153,11 +159,7 @@ fn jpeg_size(bytes: &[u8]) -> Option<(f64, f64)> {
         let code = *bytes.get(at + 1)?;
         match code {
             // SOF0..SOF15, except DHT (C4), JPG (C8) and DAC (CC).
-            0xC0..=0xCF if !matches!(code, 0xC4 | 0xC8 | 0xCC) => {
-                let h = bytes.get(at + 5..at + 7)?;
-                let w = bytes.get(at + 7..at + 9)?;
-                return Some((f64::from(u16::from_be_bytes([w[0], w[1]])), f64::from(u16::from_be_bytes([h[0], h[1]]))));
-            }
+            0xC0..=0xCF if !matches!(code, 0xC4 | 0xC8 | 0xCC) => return bytes.get(at + 4..),
             // Standalone markers have no length.
             0x01 | 0xD0..=0xD7 => at = at.checked_add(2)?,
             // Start of scan or end of image before any frame header.
