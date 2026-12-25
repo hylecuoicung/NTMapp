@@ -1905,3 +1905,6 @@ mod sidecar_choice_tests;
 
 #[path = "raw_ratings_tests.rs"]
 mod raw_ratings_tests;
+
+#[path = "kept_tests.rs"]
+mod kept_tests;

@@ -52,6 +52,7 @@ use crate::dialogs::window_fit;
 mod close;
 mod convert;
 mod filmstrip;
+pub(crate) mod kept;
 mod menu;
 mod open;
 pub(crate) mod proxy;
@@ -66,14 +67,15 @@ pub use open::{
     without_develop_note,
 };
 use open::{Target, non_defaults};
+pub(crate) use open::{WaitingStep, start_waiting_step};
 use proxy::{ProxyBase, ProxyJob, Retoned};
 pub(crate) use save_images::RawSave;
 pub use save_images::on_save_event;
 
-/// The end of one of RAW Develop's jobs (an open-time re-develop or its final step, a Save Images): handled. `false`
-/// for any other job.
+/// The end of one of RAW Develop's jobs (an open-time re-develop or its final step, a Save Images, a filter step that
+/// was cancelled or failed): handled. `false` for any other job.
 pub fn on_job_event(app: &mut PhotocraftApp, e: &photocraft_engine::jobs::JobEvent) -> bool {
-    on_redevelop_event(app, e) || on_save_event(app, e)
+    on_redevelop_event(app, e) || on_save_event(app, e) || kept::on_event(app, e)
 }
 pub use sidecar::sidecar_path;
 
@@ -741,11 +743,8 @@ pub(crate) fn take_with(app: &mut PhotocraftApp, ctx: &egui::Context) -> Option<
     // filmstrip's tile while it is shown. The workspace can't add a tile once it is open, so it waits for raws
     // still opening in the background: raws opened together share one filmstrip (#23540).
     // NTMapp: from upstream #23780.
-    if app.raw.is_none()
-        && !app.raw_shelf.is_empty()
-        && !raw_still_opening(app)
-        && let Err(e) = filmstrip::open_held(app, ctx, 0)
-    {
+    let shelf_ready = app.raw.is_none() && hosted(app).is_none() && !app.raw_shelf.is_empty() && !raw_still_opening(app);
+    if shelf_ready && let Err(e) = filmstrip::open_held(app, ctx, 0) {
         // The document stays open, developed with the defaults.
         app.raw_shelf.remove(0);
         app.ui.status = e;
@@ -860,16 +859,22 @@ fn finish(app: &mut PhotocraftApp, result: &RawDevelopResult) -> Result<Value, S
             }
         }
         (_, Target::NewFilter) => {
+            // NTMapp: refused here, the workspace stays open with its settings; the job would be refused after it has closed.
+            photocraft_engine::lens_cmds::check_raw_memory(&app.session).map_err(|e| e.to_string())?;
             let mut p = command_params(settings);
             p["layer"] = json!(layer.0);
-            app.run("filter.cameraRaw", p)?
+            let reply = app.run("filter.cameraRaw", p)?;
+            kept::sent(app, &reply, layer, None, kept::Edit::Settings(Box::new(settings.clone())));
+            reply
         }
         (_, Target::SmartFilter(index)) => {
             settings.validate_changes(&original)?;
             // Every setting, not just the non-defaults: setParams merges into the stored ones, so a control reset to its
             // default must overwrite the old value.
             let params = serde_json::to_value(settings).map_err(|e| e.to_string())?;
-            app.run("layer.smartFilter.setParams", json!({"layer": layer.0, "index": index, "params": params}))?
+            let reply = app.run("layer.smartFilter.setParams", json!({"layer": layer.0, "index": index, "params": params}))?;
+            kept::sent(app, &reply, layer, Some(index), kept::Edit::Settings(Box::new(settings.clone())));
+            reply
         }
         (_, Target::OpenRaw) => return Err("Ok is for filters; a raw being opened finishes with Open or Done".into()),
     };

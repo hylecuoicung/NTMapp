@@ -569,6 +569,19 @@ fn check_target(doc: &Document, id: LayerId, label: &str) -> Result<()> {
     }
 }
 
+/// The working memory [`run_filter`] reserves for `doc`.
+fn filter_bytes(doc: &Document) -> u64 {
+    doc.size.area().saturating_mul(64)
+}
+
+/// Whether a RAW Develop step on the active document would be refused for its memory, asked before it starts: as a
+/// background job it is refused only after the window that sent it has closed.
+// NTMapp: RAW Develop and Local Adjustments keep their window open then.
+pub fn check_raw_memory(s: &Session) -> Result<()> {
+    let st = s.active().ok_or(EngineError::NoDocument)?;
+    photocraft_raster::memory::check_operation(filter_bytes(&st.doc)).map_err(EngineError::Other)
+}
+
 /// Runs `f` on the target layer (pixel layer edited in place inside the selection; smart object
 /// gets a smart filter with `stored` params). A background job when started with
 /// `Session::start` (#210): `f` runs on a worker against a copy of the document, with progress,
@@ -604,7 +617,7 @@ fn run_filter(
             ctx.check()?;
             // Reserved where the filter runs: waiting for memory held by other jobs must not
             // block the UI thread.
-            let _working = photocraft_raster::memory::try_reserve_operation(doc.size.area().saturating_mul(64)).map_err(EngineError::Other)?;
+            let _working = photocraft_raster::memory::try_reserve_operation(filter_bytes(doc)).map_err(EngineError::Other)?;
             let t0 = Stopwatch::start();
             let canvas = doc.bounds();
             let selection = doc.selection.clone();

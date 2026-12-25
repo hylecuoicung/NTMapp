@@ -1,6 +1,6 @@
 use super::convert::{RawStart, apply_raw_conversions, open_pixels, open_raw_pixels, output_sharpening, raw_conversions};
 use super::sidecar::{read_configured_sidecar, write_sidecar};
-use super::{CameraRaw, LayerId, PhotocraftApp, Rect, Value, json};
+use super::{CameraRaw, LayerId, PhotocraftApp, Rect, Value, json, kept};
 use photocraft_engine::color_cmds::ColorExt;
 
 /// Opens the dialog on the active layer.
@@ -215,6 +215,94 @@ pub struct Redevelop {
     /// The raw was the one the dialog showed at Open: once the re-develop lands, its settings are
     /// the ones Apply Previous Settings gives.
     remember: bool,
+    /// NTMapp: the document had nothing to save when the Camera Raw step started, so it has nothing to save after it.
+    unmodified: bool,
+}
+
+#[cfg(test)]
+impl Redevelop {
+    pub(super) fn is_filter_step(&self) -> bool {
+        self.filter_step
+    }
+}
+
+/// The Camera Raw step of a raw being opened ([`finish_open_raw`]), held until the one that runs has ended.
+// NTMapp: many raws opened together would otherwise pass the limit of jobs, or wait too long for each other's working
+// memory, and open without their settings.
+pub(crate) struct WaitingStep {
+    document: photocraft_doc::DocId,
+    layer: LayerId,
+    rest: CameraRaw,
+    raw: RawOpen,
+    defaults: photocraft_engine::prefs::RawDefaults,
+}
+
+impl WaitingStep {
+    fn params(&self) -> Value {
+        let mut p = non_defaults(&self.rest);
+        p["layer"] = json!(self.layer.0);
+        p
+    }
+
+    /// Follows the job `reply` says the step (of the active document) runs as; `false` when it ran at once.
+    fn follow(&self, app: &mut PhotocraftApp, reply: &Value, unmodified: bool) -> bool {
+        let Some(job) = crate::jobs_ui::pending_job(reply) else { return false };
+        app.raw_redevelop.push(Redevelop {
+            job,
+            params: self.rest.clone(),
+            raw: self.raw.clone(),
+            filter_step: true,
+            defaults: self.defaults.clone(),
+            back_to_filmstrip: None,
+            remember: false,
+            unmodified,
+        });
+        // Cancelled or failed, the step's settings wait for the next RAW Develop on the picture.
+        kept::sent(app, reply, self.layer, None, kept::Edit::Settings(Box::new(self.rest.clone())));
+        true
+    }
+}
+
+/// Starts the next Camera Raw step of the raws being opened once the one before has ended. It waits as well while the
+/// mouse button is down, and while its document is busy: with another job, or in Free Transform.
+pub(crate) fn start_waiting_step(app: &mut PhotocraftApp, ctx: &egui::Context) {
+    if app.raw_steps.is_empty() {
+        return;
+    }
+    let open: Vec<_> = app.session.documents().iter().map(|st| st.doc.id).collect();
+    app.raw_steps.retain(|step| open.contains(&step.document));
+    if app.raw_redevelop.iter().any(|r| r.filter_step) || !app.session.job_slot_free() || ctx.input(|i| i.pointer.any_down()) {
+        return;
+    }
+    let transformed = app.session.active().filter(|_| app.ui.transform.is_some()).map(|st| st.doc.id);
+    let ready = |step: &WaitingStep| app.session.job_on(step.document).is_none() && transformed != Some(step.document);
+    let Some(at) = app.raw_steps.iter().position(ready) else { return };
+    let step = app.raw_steps.remove(at);
+    let Some(index) = document_index(app, step.document) else { return };
+    let active = app.session.active_index();
+    app.session.set_active(index);
+    // The document was free while it waited: what the user did to it since is still to be saved.
+    let unmodified = app.session.active().is_some_and(|st| !st.is_dirty());
+    // Not through `PhotocraftApp::run`: the tool in use belongs to the document in front.
+    let started = crate::jobs_ui::run(app, "filter.cameraRaw", step.params());
+    let running = started.as_ref().is_ok_and(|reply| step.follow(app, reply, unmodified));
+    if !running {
+        if let Err(e) = apply_raw_conversions(app, index, &step.defaults) {
+            crate::notices::error(app, format!("{}: {e}", step.raw.name));
+        }
+        if unmodified {
+            mark_unmodified(app, index);
+        }
+    }
+    if let Err(e) = started {
+        crate::notices::error(app, format!("{}: {e}", step.raw.name));
+        let edit = kept::Edit::Settings(Box::new(step.rest));
+        kept::keep(app, kept::Sent { document: step.document, layer: step.layer, filter: None, edit });
+    }
+    if let Some(i) = active {
+        app.session.set_active(i);
+    }
+    app.sync_views();
 }
 
 /// The sliders a raw open applies while developing, before the tone curve (as Camera Raw does).
@@ -305,6 +393,7 @@ pub(super) fn commit_open_raw(app: &mut PhotocraftApp, params: &CameraRaw, raw: 
                 defaults,
                 back_to_filmstrip: None,
                 remember: false,
+                unmodified: true,
             });
             app.ui.status = label;
             app.ui.status_error = false;
@@ -416,33 +505,23 @@ fn finish_open_raw(
     }
     if !rest.is_identity() {
         let layer = app.session.active().and_then(|st| st.active_layer).ok_or("no layer to develop")?;
-        let mut p = non_defaults(&rest);
-        p["layer"] = json!(layer.0);
-        // NTMapp: one such step at a time runs in the background, the rest here. Many raws opened together would
-        // otherwise pass the limit of jobs, or wait too long for each other's working memory, and open without their settings.
-        let background = app.background_jobs;
-        app.background_jobs = background && app.session.job_slot_free() && !app.raw_redevelop.iter().any(|r| r.filter_step);
-        let r = app.run("filter.cameraRaw", p);
-        app.background_jobs = background;
-        let r = r?;
-        if r.get("pending").and_then(Value::as_bool) == Some(true)
-            && let Some(job) = r.get("job").and_then(Value::as_u64)
-        {
-            let job = photocraft_engine::jobs::JobId(job);
-            app.raw_redevelop.push(Redevelop {
-                job,
-                params: rest.clone(),
-                raw: raw.clone(),
-                filter_step: true,
-                defaults: d.clone(),
-                back_to_filmstrip: None,
-                remember: false,
-            });
-            result["filter"] = r;
+        let document = app.session.active().ok_or("no document to develop")?.doc.id;
+        let step = WaitingStep { document, layer, rest, raw: raw.clone(), defaults: d.clone() };
+        // NTMapp: one such step at a time runs in the background; the rest wait for their turn (`start_waiting_step`).
+        let busy = !app.raw_steps.is_empty() || app.raw_redevelop.iter().any(|r| r.filter_step) || !app.session.job_slot_free();
+        if app.background_jobs && busy {
+            app.raw_steps.push(step);
+            result["filter"] = json!({"pending": true});
             mark_unmodified(app, index);
             return Ok(result);
         }
+        let r = app.run("filter.cameraRaw", step.params())?;
+        let running = step.follow(app, &r, true);
         result["filter"] = r;
+        if running {
+            mark_unmodified(app, index);
+            return Ok(result);
+        }
     }
     // The Camera Raw step has landed: a failed conversion is reported, and the open still
     // completes (a second Open would apply the step twice).
@@ -551,7 +630,7 @@ pub fn on_redevelop_event(app: &mut PhotocraftApp, e: &photocraft_engine::jobs::
             }
             // NTMapp: a file saved while the step ran is without it, so the document still has something to save.
             let saved = app.session.documents().get(index).and_then(|st| st.path.as_ref()).is_some_and(|path| Some(path) != pending.raw.path.as_ref());
-            if matches!(e.outcome, photocraft_engine::jobs::JobOutcome::Done(_)) && !saved {
+            if matches!(e.outcome, photocraft_engine::jobs::JobOutcome::Done(_)) && !saved && pending.unmodified {
                 mark_unmodified(app, index);
             }
             app.sync_views();
@@ -623,7 +702,19 @@ pub fn open(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<(), String> 
     }
     photocraft_engine::commands::find("filter.cameraRaw").map(|c| (c.enabled)(&app.session)).unwrap_or(Err("unknown command".into()))?;
     let (layer, surf, _) = crate::distort_ui::active_pixels(app)?;
-    open_pixels(app, ctx, layer, surf, CameraRaw::default(), Coverage::Selection, Target::NewFilter)
+    open_pixels(app, ctx, layer, surf, CameraRaw::default(), Coverage::Selection, Target::NewFilter)?;
+    load_kept(app, ctx, layer, None);
+    Ok(())
+}
+
+/// NTMapp: the settings of the last OK on this target when it was cancelled or failed come back, as one history step
+/// over the ones the workspace opened with.
+fn load_kept(app: &mut PhotocraftApp, ctx: &egui::Context, layer: LayerId, filter: Option<usize>) {
+    if let Some(settings) = kept::take_settings(app, layer, filter)
+        && let Some(hosted) = super::hosted_mut(app)
+    {
+        hosted.workspace_mut().load(ctx, settings);
+    }
 }
 
 /// Opens Camera Raw on smart filter `index` of smart layer `layer`, with its stored settings and
@@ -646,6 +737,7 @@ pub fn open_smart_filter(app: &mut PhotocraftApp, ctx: &egui::Context, layer: La
     let coverage = sm.filter_mask.clone().filter(|m| m.enabled).map_or(Coverage::None, Coverage::Mask);
     let masks = photocraft_engine::lens_cmds::raw_masks::active_count(&filter.params);
     open_pixels(app, ctx, layer, surf, params, coverage, Target::SmartFilter(index))?;
+    load_kept(app, ctx, layer, Some(index));
     note_kept_masks(app, masks);
     Ok(())
 }

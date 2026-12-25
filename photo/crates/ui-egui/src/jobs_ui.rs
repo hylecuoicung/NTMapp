@@ -623,6 +623,8 @@ pub fn tick(app: &mut PhotocraftApp, ctx: &egui::Context) {
     for e in app.session.poll_jobs() {
         on_event(app, ctx, e);
     }
+    // NTMapp: raws opened together get their last Camera Raw step one after the other.
+    crate::camera_raw_ui::start_waiting_step(app, ctx);
     // Jobs that just ended freed slots: queued opens start now (#23908).
     // NTMapp: from upstream #23920.
     app.drain_pending_opens();
@@ -673,7 +675,11 @@ pub fn keep_polling(app: &PhotocraftApp, ctx: &egui::Context) -> bool {
         if app.os_clip_export.is_some() {
             ctx.request_repaint_after(std::time::Duration::from_millis(50));
         }
-        return false;
+        // NTMapp: a raw's last Camera Raw step waits for its turn.
+        if !app.raw_steps.is_empty() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(50));
+        }
+        return !app.raw_steps.is_empty();
     }
     // Animate progress and poll for results at display rate; the UI thread only draws.
     ctx.request_repaint_after(std::time::Duration::from_millis(16));
