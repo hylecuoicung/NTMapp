@@ -454,6 +454,27 @@ fn connect_writes_each_app_keeps_a_copy_and_leaves_damaged_files_until_replaced(
     assert!(!damaged.join("claude_desktop_config.json.tmp").exists());
 }
 
+/// The copy of a damaged file is all that is left of what the person had in it. The next Connect, here with another
+/// folder and in practice also the video editor's on the same file, keeps its own copy and leaves that one.
+#[test]
+fn a_later_connect_never_overwrites_the_copy_of_a_damaged_file() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("Claude");
+    std::fs::create_dir_all(&dir).unwrap();
+    let damaged = "{\"mcpServers\": {\"mine\": {\"command\": \"C:/mine.exe\"}}} }";
+    std::fs::write(dir.join("claude_desktop_config.json"), damaged).unwrap();
+    let targets = [Target { app: AiApp::Claude, dir: dir.display().to_string() }];
+    let cli = tmp.path().join("pixeldigital-photo-cli.exe");
+    for folder in ["one", "two", "three"] {
+        let folder = tmp.path().join(folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        let r = connect(&targets, Some(&cli), &folder.display().to_string(), true);
+        assert!(r.error.is_empty() && r.connected.len() == 1, "{}", r.error);
+        let mut files = std::fs::read_dir(&dir).unwrap().map(|entry| entry.unwrap().path());
+        assert!(files.any(|file| std::fs::read_to_string(file).unwrap() == damaged), "the damaged settings are still kept");
+    }
+}
+
 #[test]
 fn connect_says_what_is_missing_and_writes_nothing_then() {
     let tmp = tempfile::tempdir().unwrap();
