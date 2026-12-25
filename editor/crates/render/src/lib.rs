@@ -50,6 +50,13 @@ pub use image::Image;
 /// Resolves project items to media sources (the engine owns the media pool).
 pub trait SourceProvider: Sync {
     fn source(&self, item: ItemId) -> Option<SharedSource>;
+    /// NTMapp: why the file of `item` can't be read any more, from a provider that waited for it and
+    /// gave up: an export stops then, instead of going on with black pictures. A picture or a sound that
+    /// came without an error counts too, since sources stand in for what they could not read.
+    /// None: the file reads, or this provider does not wait for files.
+    fn read_failure(&self, _item: ItemId) -> Option<String> {
+        None
+    }
 }
 
 impl<F: Fn(ItemId) -> Option<SharedSource> + Sync> SourceProvider for F {

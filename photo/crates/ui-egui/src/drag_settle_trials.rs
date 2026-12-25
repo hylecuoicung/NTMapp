@@ -60,8 +60,12 @@ struct Move<T> {
 fn drag<T>(h: &mut H, at: Pos2, dx: f32, moves: usize, read: impl Fn(&H) -> T) -> (HashSet<Id>, Vec<Move<T>>) {
     h.event(Event::PointerMoved(at));
     h.run_steps(4);
-    h.event(Event::PointerMoved(at + vec2(0.0, 1.0)));
-    h.run_steps(1);
+    // NTMapp: compares with the second move. A pointer that starts to move runs a region before the status bar, which
+    // gives the bar's container another id, so the bar runs once in that frame too (craft-libs #10019).
+    for down in [1.0, 2.0] {
+        h.event(Event::PointerMoved(at + vec2(0.0, down)));
+        h.run_steps(1);
+    }
     let hover = replayed(h);
     h.event(Event::PointerMoved(at));
     h.run_steps(1);

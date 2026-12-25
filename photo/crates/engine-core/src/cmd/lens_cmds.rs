@@ -326,14 +326,25 @@ pub fn camera_raw_surface_until(surf: &Surface, area: Rect, p: &CameraRaw, input
     for (i, (q, o)) in px.iter().zip(data.chunks_exact_mut(n)).enumerate() {
         from_rgba_into(&fmt, *q, o);
         if fmt.alpha {
-            // Alpha is untouched.
-            o[n - 1] = orig[i * n + n - 1];
+            keep_alpha(&orig[i * n..(i + 1) * n], o);
         }
     }
     let mut out = surf.clone();
     out.write_region(area, &data);
     out.prune();
     Some(out)
+}
+
+/// Alpha is untouched: gives the developed pixel `o` the alpha of `orig`, the pixel it was made from.
+// NTMapp: a fully transparent pixel keeps all of `orig`. A develop can lift black (a negative Dehaze does), and a colour
+// under alpha 0 shows nowhere but counts as content: the layer's bounds and its transform box grew to it.
+fn keep_alpha(orig: &[f32], o: &mut [f32]) {
+    let a = o.len() - 1;
+    if orig[a] == 0.0 {
+        o.copy_from_slice(orig);
+    } else {
+        o[a] = orig[a];
+    }
 }
 
 /// What [`camera_raw_region_until`] made.
@@ -452,8 +463,7 @@ pub fn camera_raw_region_until(
         let Some(q) = px.get((dy + y) * read_w + dx + x) else { return RegionDevelop::Unsupported };
         from_rgba_into(&fmt, *q, o);
         if fmt.alpha {
-            // Alpha is untouched.
-            o[n - 1] = orig[i * n + n - 1];
+            keep_alpha(&orig[i * n..(i + 1) * n], o);
         }
     }
     let mut out = surf.clone();
@@ -498,12 +508,19 @@ fn mix_by_selection(old: &Surface, new: &Surface, sel: &Surface) -> Surface {
 
 /// Smart-filter hook: re-applies a stored filter of this module (`None` for other ids).
 pub fn apply_to_surface(id: &str, params: &Value, surf: &Surface, canvas: Rect) -> Option<Surface> {
+    apply_to_surface_until(id, params, surf, canvas, &|| false)
+}
+
+/// NTMapp: [`apply_to_surface`], with `stop` asked between the RAW develop's stages; what it gives after a stop is the
+/// caller's to discard.
+pub(crate) fn apply_to_surface_until(id: &str, params: &Value, surf: &Surface, canvas: Rect, stop: &dyn Fn() -> bool) -> Option<Surface> {
     match id {
         LENS => Some(lens::correct(surf, canvas, &lens_params(id, params, canvas, None).ok()?)),
         WIDE => Some(wideangle::apply(surf, canvas, &wide_params(id, params, None).ok()?, Interp::Bicubic)),
         // NTMapp: with the filter's local adjustments, if it has any.
         RAW => {
-            Some(raw_masks::surface(surf, canvas, &raw_params(id, params).ok()?, &raw_masks::stored(id, params).ok()?, &camera_raw::DevelopInputs::default()))
+            let (cr, masks) = (raw_params(id, params).ok()?, raw_masks::stored(id, params).ok()?);
+            Some(raw_masks::surface(surf, canvas, &cr, &masks, &raw_inputs(params), stop).unwrap_or_else(|| surf.clone()))
         }
         _ => None,
     }
@@ -538,48 +555,91 @@ fn raw_enabled(s: &Session) -> std::result::Result<(), String> {
     }
 }
 
+/// What [`run_filter`]'s edit refuses, in its order: a missing layer, a pixel or full lock, a
+/// layer that is neither pixels nor a smart object.
+fn check_target(doc: &Document, id: LayerId, label: &str) -> Result<()> {
+    let locks = doc.effective_locks(id);
+    let l = doc.layer(id).ok_or(EngineError::NoLayer(id))?;
+    if locks.all || locks.pixels {
+        return Err(EngineError::Other(format!("layer \"{}\" is locked", l.name)));
+    }
+    match l.content {
+        LayerContent::Smart(_) | LayerContent::Raster(_) => Ok(()),
+        _ => Err(EngineError::Other(format!("{label} needs a pixel layer"))),
+    }
+}
+
 /// Runs `f` on the target layer (pixel layer edited in place inside the selection; smart object
-/// gets a smart filter with `stored` params).
-fn run_filter(s: &mut Session, cmd: &str, label: &str, p: &Value, stored: Value, float_bg: bool, f: &dyn Fn(&Surface, Rect) -> Surface) -> Result<LayerId> {
-    let state = s.active().ok_or(EngineError::NoDocument)?;
-    let _working = photocraft_raster::memory::try_reserve_operation(state.doc.size.area().saturating_mul(64)).map_err(EngineError::Other)?;
+/// gets a smart filter with `stored` params). A background job when started with
+/// `Session::start` (#210): `f` runs on a worker against a copy of the document, with progress,
+/// and can be cancelled; its result applies as one undo step. `finish` makes the command's result
+/// from the target and the milliseconds the filter itself took (on the worker for a job).
+// NTMapp: from upstream #13554. `f` also gets the job: a RAW develop with masks stops between its passes.
+#[allow(clippy::too_many_arguments)]
+fn run_filter(
+    s: &mut Session,
+    cmd: &str,
+    label: &str,
+    p: &Value,
+    stored: Value,
+    float_bg: bool,
+    f: impl FnOnce(&Surface, Rect, &crate::jobs::JobCtx) -> Surface + Send + 'static,
+    finish: impl FnOnce(LayerId, f64) -> Value + Send + 'static,
+) -> Result<Value> {
+    s.active().ok_or(EngineError::NoDocument)?;
     let id = target(s, p)?;
     let colors = crate::color_channels::target(s, p)?.is_some();
     let mut stored = stored;
     if let Value::Object(m) = &mut stored {
         m.remove("layer");
     }
-    s.edit(label, |doc: &mut Document, _| {
-        let canvas = doc.bounds();
-        let selection = doc.selection.clone();
-        let locks = doc.effective_locks(id);
-        let background = doc.is_background(id);
-        let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
-        // A pixel or full lock refuses the smart filter too, as it does for other filters.
-        if locks.all || locks.pixels {
-            return Err(EngineError::Other(format!("layer \"{}\" is locked", l.name)));
-        }
-        if let LayerContent::Smart(_) = l.content {
-            let sf = SmartFilter { command: cmd.to_string(), params: stored.clone(), blend: photocraft_color::BlendMode::Normal, opacity: 1.0, visible: true };
-            return crate::smart_cmds::add_smart_filter(doc, id, sf, selection.as_ref());
-        }
-        // A Background layer gains transparency when the edge mode exposes it (as in Photoshop).
-        if float_bg && background && !colors {
-            l.locks.position = false;
-            l.locks.transparency = false;
-            l.name = "Layer 0".into();
-        }
-        let LayerContent::Raster(surf) = &mut l.content else {
-            return Err(EngineError::Other(format!("{label} needs a pixel layer")));
-        };
-        let out = f(surf, canvas);
-        *surf = match &selection {
-            Some(sel) => mix_by_selection(surf, &out, sel),
-            None => out,
-        };
-        Ok(())
-    })?;
-    Ok(id)
+    // Refused from `start`, not from the job; the edit checks again, since the document can
+    // change before the job runs.
+    check_target(&s.active().ok_or(EngineError::NoDocument)?.doc, id, label)?;
+    let (cmd, name) = (cmd.to_string(), label.to_string());
+    crate::jobs::edit_job(
+        s,
+        label,
+        move |doc, _, ctx| {
+            ctx.check()?;
+            // Reserved where the filter runs: waiting for memory held by other jobs must not
+            // block the UI thread.
+            let _working = photocraft_raster::memory::try_reserve_operation(doc.size.area().saturating_mul(64)).map_err(EngineError::Other)?;
+            let t0 = Stopwatch::start();
+            let canvas = doc.bounds();
+            let selection = doc.selection.clone();
+            let locks = doc.effective_locks(id);
+            let background = doc.is_background(id);
+            let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
+            // A pixel or full lock refuses the smart filter too, as it does for other filters.
+            if locks.all || locks.pixels {
+                return Err(EngineError::Other(format!("layer \"{}\" is locked", l.name)));
+            }
+            if let LayerContent::Smart(_) = l.content {
+                let sf = SmartFilter { command: cmd, params: stored, blend: photocraft_color::BlendMode::Normal, opacity: 1.0, visible: true };
+                crate::smart_cmds::add_smart_filter_in(doc, id, sf, selection.as_ref(), ctx)?;
+                return Ok(t0.ms());
+            }
+            // A Background layer gains transparency when the edge mode exposes it (as in Photoshop).
+            if float_bg && background && !colors {
+                l.locks.position = false;
+                l.locks.transparency = false;
+                l.name = "Layer 0".into();
+            }
+            let LayerContent::Raster(surf) = &mut l.content else {
+                return Err(EngineError::Other(format!("{name} needs a pixel layer")));
+            };
+            // The lens algorithms take no cancel yet: a cancelled job's result is discarded here.
+            let out = ctx.stage(0.0, 1.0, &name, |_| f(surf, canvas, ctx));
+            ctx.check()?;
+            *surf = match &selection {
+                Some(sel) => mix_by_selection(surf, &out, sel),
+                None => out,
+            };
+            Ok(t0.ms())
+        },
+        move |ms| finish(id, ms),
+    )
 }
 
 fn lens_correction(s: &mut Session, p: &Value) -> Result<Value> {
@@ -593,10 +653,17 @@ fn lens_correction_with_profile(s: &mut Session, p: &Value, resolved: Option<&le
     let lc = lens_params_with_profile(LENS, p, frame, info.as_ref(), resolved)?;
     let focal = if lc.profile.as_ref().is_some_and(|profile| profile.lcp.is_some()) { None } else { profile_focal(LENS, p, info.as_ref())? };
     let stored = resolved_lens_params(p, &lc, focal);
-    let t0 = Stopwatch::start();
-    let id =
-        run_filter(s, LENS, "Lens Correction", p, stored.clone(), matches!(lc.edge, EdgeMode::Transparency), &|surf, canvas| lens::correct(surf, canvas, &lc))?;
-    Ok(json!({"layer": id.0, "profile": lc.profile.as_ref().map(|p| p.name.clone()), "angle": lc.angle, "scale": lc.scale, "params": stored, "ms": t0.ms()}))
+    let (profile, angle, scale, float_bg) = (lc.profile.as_ref().map(|p| p.name.clone()), lc.angle, lc.scale, matches!(lc.edge, EdgeMode::Transparency));
+    run_filter(
+        s,
+        LENS,
+        "Lens Correction",
+        p,
+        stored.clone(),
+        float_bg,
+        move |surf, canvas, _| lens::correct(surf, canvas, &lc),
+        move |id, ms| json!({"layer": id.0, "profile": profile, "angle": angle, "scale": scale, "params": stored, "ms": ms}),
+    )
 }
 
 fn adaptive_wide_angle(s: &mut Session, p: &Value) -> Result<Value> {
@@ -606,20 +673,14 @@ fn adaptive_wide_angle(s: &mut Session, p: &Value) -> Result<Value> {
     let wa = wide_params(WIDE, p, info.as_ref())?;
     let t0 = Stopwatch::start();
     let mesh = wideangle::solve(&wa, frame);
+    // The mesh is solved here (it is small); `ms` counts it with the warp.
+    let solve_ms = t0.ms();
     let cam = wideangle::Camera::new(&wa, frame);
     let mut stored = serde_json::to_value(&wa).unwrap_or(Value::Null);
     if let Some(l) = p.get("layer") {
         stored["layer"] = l.clone();
     }
     let interp = Interp::parse(p.get("interpolation").and_then(Value::as_str).unwrap_or("bicubic"));
-    let id = run_filter(s, WIDE, "Adaptive Wide Angle", p, stored.clone(), true, &|surf, canvas| {
-        let tris = mesh.triangles();
-        if canvas == frame {
-            photocraft_algo::warp::warp_triangles(surf, canvas, &mesh.verts, &tris, interp)
-        } else {
-            wideangle::apply(surf, canvas, &wa, interp)
-        }
-    })?;
     let model = match cam.model {
         wideangle::WideModel::Fisheye => "fisheye",
         wideangle::WideModel::Perspective => "perspective",
@@ -627,19 +688,39 @@ fn adaptive_wide_angle(s: &mut Session, p: &Value) -> Result<Value> {
         // The framework's lens model is `non_exhaustive`: a model it adds later reads as `auto`.
         _ => "auto",
     };
+    let (focal, constraints, curves, residual) = (cam.f, wa.constraints.len(), mesh.curves.clone(), mesh.residual);
+    let given = stored.clone();
     if let Some(m) = stored.as_object_mut() {
         m.remove("layer");
     }
-    Ok(json!({
-        "layer": id.0,
-        "model": model,
-        "focalPx": cam.f,
-        "constraints": wa.constraints.len(),
-        "curves": mesh.curves,
-        "residual": mesh.residual,
-        "params": stored,
-        "ms": t0.ms(),
-    }))
+    run_filter(
+        s,
+        WIDE,
+        "Adaptive Wide Angle",
+        p,
+        given,
+        true,
+        move |surf, canvas, _| {
+            let tris = mesh.triangles();
+            if canvas == frame {
+                photocraft_algo::warp::warp_triangles(surf, canvas, &mesh.verts, &tris, interp)
+            } else {
+                wideangle::apply(surf, canvas, &wa, interp)
+            }
+        },
+        move |id, ms| {
+            json!({
+                "layer": id.0,
+                "model": model,
+                "focalPx": focal,
+                "constraints": constraints,
+                "curves": curves,
+                "residual": residual,
+                "params": stored,
+                "ms": solve_ms + ms,
+            })
+        },
+    )
 }
 
 /// The transfer curve Camera Raw decodes `doc`'s values with ([`CameraRaw::encoding_gamma`]):
@@ -652,6 +733,12 @@ pub fn encoding_gamma(doc: &Document) -> f32 {
         .into_iter()
         .find(|(b, _)| profile.same_colors(b.profile()))
         .map_or(0.0, |(_, g)| g)
+}
+
+/// NTMapp: what a develop with Camera Raw parameters `p` reads besides the settings: the transfer curve stored with
+/// them ([`encoding_gamma`] of the document they were set on), which the dialog previews with.
+pub fn raw_inputs(p: &Value) -> camera_raw::DevelopInputs {
+    camera_raw::DevelopInputs { encoding_gamma: num(p, "encodingGamma", 0.0) as f32, ..Default::default() }
 }
 
 fn camera_raw_cmd(s: &mut Session, p: &Value) -> Result<Value> {
@@ -669,6 +756,7 @@ fn camera_raw_cmd(s: &mut Session, p: &Value) -> Result<Value> {
     cr.validate().map_err(|e| bad(RAW, e))?;
     // NTMapp: the local adjustments beside the settings, strict as well.
     let masks = raw_masks::new(RAW, p)?;
+    let inputs = raw_inputs(p);
     let identity = cr.is_identity() && !camera_raw::masks::active(&masks);
     // The pixel path works on the canvas plus the layer's content in one buffer; a legal
     // 65536×65536 canvas is 2^32 pixels, which overflowed the u32 size arithmetic (#962).
@@ -683,11 +771,19 @@ fn camera_raw_cmd(s: &mut Session, p: &Value) -> Result<Value> {
             ));
         }
     }
-    let t0 = Stopwatch::start();
-    let id = run_filter(s, RAW, "RAW Develop Filter", p, p.clone(), false, &|surf, canvas| {
-        raw_masks::surface(surf, canvas.union(&surf.content_bounds()), &cr, &masks, &camera_raw::DevelopInputs::default())
-    })?;
-    Ok(json!({"layer": id.0, "identity": identity, "ms": t0.ms()}))
+    run_filter(
+        s,
+        RAW,
+        "RAW Develop Filter",
+        p,
+        p.clone(),
+        false,
+        move |surf, canvas, ctx| {
+            let area = canvas.union(&surf.content_bounds());
+            raw_masks::surface(surf, area, &cr, &masks, &inputs, &|| ctx.cancelled()).unwrap_or_else(|| surf.clone())
+        },
+        move |id, ms| json!({"layer": id.0, "identity": identity, "ms": ms}),
+    )
 }
 
 fn lens_batch(s: &mut Session, p: &Value) -> Result<Value> {
@@ -1283,6 +1379,54 @@ mod tests {
         let d = s.active().unwrap();
         if let LayerContent::Smart(so) = &d.doc.layer(d.active_layer.unwrap()).unwrap().content {
             assert!(so.smart_filters[0].params.get("encodingGamma").is_none());
+        }
+    }
+
+    /// NTMapp: the develop uses the transfer curve kept with the settings, as the dialog's preview does. It was stored
+    /// and never read, so OK and every render of a Smart Filter fell back to the sRGB curve.
+    #[test]
+    fn camera_raw_develops_with_the_stored_transfer_curve() {
+        let settings = json!({"whites": 60, "blacks": -60});
+        for smart in [false, true] {
+            let mut s = session(16);
+            s.execute("edit.assignProfile", json!({"profile": "prophoto-compat"})).unwrap();
+            let d = s.active().unwrap();
+            let (surf, canvas) = (d.doc.layer(d.active_layer.unwrap()).unwrap().surface().unwrap().clone(), d.doc.bounds());
+            let cr = raw_params(RAW, &settings).unwrap();
+            let develop = |encoding_gamma| {
+                let inputs = camera_raw::DevelopInputs { encoding_gamma, ..Default::default() };
+                camera_raw_surface(&surf, canvas, &cr, &inputs).read_region(canvas)
+            };
+            let (own, srgb) = (develop(1.8), develop(0.0));
+            assert_ne!(own, srgb, "the curve matters for these settings");
+            if smart {
+                s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+            }
+            s.execute(RAW, settings.clone()).unwrap();
+            let d = s.active().unwrap();
+            let after = d.doc.layer(d.active_layer.unwrap()).unwrap().surface().unwrap().read_region(canvas);
+            assert_eq!(after, own, "developed with the document's curve (smart object: {smart})");
+        }
+    }
+
+    /// NTMapp: a develop can lift black (a negative Dehaze does). A fully transparent pixel stays as it was all the
+    /// same: a colour under alpha 0 shows nowhere, but the layer's bounds and its transform box would grow to it.
+    #[test]
+    fn camera_raw_leaves_transparent_pixels_empty() {
+        for p in [json!({"dehaze": -80}), json!({"masks": [{"shape": "linear", "start": [0.5, 1.5], "end": [0.5, 2.0], "dehaze": -80}]})] {
+            let mut s = session(16);
+            s.execute("select.rect", json!({"x": 60, "y": 0, "width": 60, "height": 80})).unwrap();
+            s.execute("edit.clear", json!({})).unwrap();
+            s.execute("select.deselect", json!({})).unwrap();
+            let bounds = |s: &Session| {
+                let d = s.active().unwrap();
+                d.doc.layer(d.active_layer.unwrap()).unwrap().surface().unwrap().content_bounds()
+            };
+            let (before, half) = (active_px(&s, 10, 40), bounds(&s));
+            assert_eq!(half, Rect::new(0, 0, 60, 80), "the right half is empty");
+            s.execute(RAW, p.clone()).unwrap();
+            assert_ne!(active_px(&s, 10, 40), before, "{p}: the picture is developed");
+            assert_eq!(bounds(&s), half, "{p}: the empty half stays empty");
         }
     }
 

@@ -14,8 +14,23 @@ pub(super) enum BuildState {
 pub(super) type Slot = Arc<Mutex<BuildState>>;
 pub(super) type Completion = Arc<Mutex<Option<Result<(), (String, bool)>>>>;
 
+// NTMapp: from upstream #16681, which passes the backend on to the compositor.
+/// Threads that build the pipelines. OpenGL has one context for all of them: threads that build side by side wait for
+/// each other there until the build gives up, and the picture is drawn without the graphics card.
 #[cfg(not(target_arch = "wasm32"))]
-pub(super) fn start(device: &eframe::wgpu::Device, format: eframe::wgpu::TextureFormat, ctx: &egui::Context, slot: &Slot, completion: &Completion) {
+fn threads(backend: eframe::wgpu::Backend) -> usize {
+    if backend == eframe::wgpu::Backend::Gl { 1 } else { std::thread::available_parallelism().map_or(1, |n| (n.get() / 2).max(1)) }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn start(
+    device: &eframe::wgpu::Device,
+    backend: eframe::wgpu::Backend,
+    format: eframe::wgpu::TextureFormat,
+    ctx: &egui::Context,
+    slot: &Slot,
+    completion: &Completion,
+) {
     let mut state = slot.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     if !matches!(*state, BuildState::NotStarted) {
         return;
@@ -24,9 +39,8 @@ pub(super) fn start(device: &eframe::wgpu::Device, format: eframe::wgpu::Texture
     let (device, ctx, out) = (device.clone(), ctx.clone(), slot.clone());
     let worker_completion = completion.clone();
     let spawned = std::thread::Builder::new().name("gpu-compositor-build".into()).spawn(move || {
-        let threads = std::thread::available_parallelism().map_or(1, |n| (n.get() / 2).max(1));
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            photocraft_gpu::Compositor::try_new_with_format_threads_classified(&device, format, threads)
+            photocraft_gpu::Compositor::try_new_with_format_threads_classified(&device, format, threads(backend))
         }));
         let (result, outcome) = match result {
             Ok(Ok(comp)) => (BuildState::Ready(Box::new(comp)), Ok(())),
@@ -57,6 +71,13 @@ fn record_spawn_failure(state: &mut BuildState, completion: &Completion, error: 
 
 #[cfg(test)]
 mod tests {
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn opengl_builds_one_pipeline_at_a_time() {
+        assert_eq!(super::threads(eframe::wgpu::Backend::Gl), 1);
+        assert_eq!(super::threads(eframe::wgpu::Backend::Dx12), std::thread::available_parallelism().map_or(1, |n| (n.get() / 2).max(1)));
+    }
+
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn spawn_failure_is_reported_as_retryable() {

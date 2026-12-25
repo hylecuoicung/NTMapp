@@ -20,8 +20,15 @@ pub(crate) struct AlertOnce {
 
 struct ResetWarningDialogs;
 
-/// The title every alert of the app carries.
-const TITLE: &str = "PhotoCraft";
+/// The title every alert of the app carries: the app's name.
+fn title() -> &'static str {
+    tl!("PhotoCraft")
+}
+
+/// NTMapp: `message` with the product's own name; most come from the engine as they are.
+fn worded(message: impl Into<String>) -> String {
+    crate::i18n::named(&message.into()).into_owned()
+}
 
 /// Shows `alert` on the host. One alert is open at a time, and the same message opened again while it
 /// is up adds nothing: the open alert's id comes back.
@@ -39,7 +46,7 @@ pub fn show(app: &mut PhotocraftApp, alert: Alert<'static>) -> DialogId {
 
 /// An alert titled "PhotoCraft" with `message` and OK; see [`show`] for the one-per-message rule.
 pub fn alert(app: &mut PhotocraftApp, message: impl Into<String>) -> DialogId {
-    show(app, Alert::new(TITLE, message.into()))
+    show(app, Alert::new(title(), worded(message)))
 }
 
 /// `message` with OK and "Don't show again", as the reference shows for warnings such as the
@@ -51,7 +58,7 @@ pub fn alert_once(app: &mut PhotocraftApp, message: impl Into<String>, pref: &'s
         return None;
     }
     let prompt =
-        StandardPrompt::custom(message.into()).title(TITLE).button(PromptChoice::Proceed, tl!("OK").to_owned()).dont_show_again().tag(AlertOnce { pref });
+        StandardPrompt::custom(worded(message)).title(title()).button(PromptChoice::Proceed, tl!("OK").to_owned()).dont_show_again().tag(AlertOnce { pref });
     open_prompt(app, prompt).ok().or_else(|| prompt_tagged::<AlertOnce>(app))
 }
 
@@ -63,8 +70,8 @@ pub fn alert_once_continue(app: &mut PhotocraftApp, message: impl Into<String>, 
     if dismissed(app, pref) {
         return None;
     }
-    let prompt = StandardPrompt::custom(message.into())
-        .title(TITLE)
+    let prompt = StandardPrompt::custom(worded(message))
+        .title(title())
         .button(PromptChoice::Proceed, tl!("Continue").to_owned())
         .button(PromptChoice::Cancel, tl!("Cancel").to_owned())
         .dont_show_again()
@@ -136,8 +143,8 @@ pub fn info_once(app: &mut PhotocraftApp, message: impl Into<String>, pref: &'st
     if dismissed(app, pref) {
         return None;
     }
-    let prompt = StandardPrompt::custom(message.into())
-        .title(TITLE)
+    let prompt = StandardPrompt::custom(worded(message))
+        .title(title())
         .icon(IconId::new("info"))
         .button(PromptChoice::Proceed, tl!("OK").to_owned())
         .dont_show_again()

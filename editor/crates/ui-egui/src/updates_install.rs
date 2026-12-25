@@ -15,7 +15,8 @@
 //! - At the app's exit a helper (Windows PowerShell, [`helper_script`]) waits for the app to end, runs
 //!   `msiexec` in the copy's own context or copies the portable files over the install folder (keeping its
 //!   `data` folder), writes what happened to a result file, and opens the app again. The next start reads
-//!   the result ([`read_result`]) and says how it went.
+//!   the result ([`take_last_update`]) and says how it went. A helper that was stopped before it wrote one
+//!   leaves the note of its start ([`note_started`]), and the next start says that instead.
 //!
 //! Everything but the registry reads and the spawn is plain Rust that the Linux tests cover.
 
@@ -39,6 +40,12 @@ const CRAFT_MISMATCH: &str = "the download doesn't match its published checksum,
 const MAX_SUMS: usize = 1 << 20;
 /// How long the helper waits for the app to end before it gives up, in seconds.
 const EXIT_WAIT_SECONDS: u32 = 300;
+/// NTMapp: how long after its start a helper can still be at work, in seconds. Later, its process id may be
+/// another program's.
+const HELPER_SECONDS: i64 = 60 * 60;
+/// NTMapp: the folder beside a portable copy's exe for the old files that a running program kept busy during
+/// an update, until a later start removes them ([`remove_replaced`]).
+const REPLACED_FOLDER: &str = "replaced-by-update";
 
 /// How a copy was installed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -54,6 +61,14 @@ impl Kind {
         match self {
             Kind::Msi => MSI_SUFFIX,
             Kind::Portable => PORTABLE_SUFFIX,
+        }
+    }
+
+    /// The kind as the helper's files name it.
+    fn name(self) -> &'static str {
+        match self {
+            Kind::Msi => "msi",
+            Kind::Portable => "portable",
         }
     }
 }
@@ -212,6 +227,11 @@ pub(crate) fn result_file(work: &Path) -> PathBuf {
     work.join("result.json")
 }
 
+/// NTMapp: the note in `work` that a helper was started ([`note_started`]).
+fn started_file(work: &Path) -> PathBuf {
+    work.join("started.json")
+}
+
 /// `path` as a single-quoted PowerShell literal: a `'` inside is written twice, and nothing else is
 /// special there. A path that isn't valid Unicode is refused.
 fn ps_literal(path: &Path) -> Result<String, String> {
@@ -248,6 +268,10 @@ pub(crate) fn msiexec_arguments(msi: &Path, scope: MsiScope, log: &Path) -> Stri
 /// [`EXIT_WAIT_SECONDS`]), installs, writes the result file (one JSON object: `kind`, `ok` or `code`,
 /// `version`, `log`, `error`) and opens the exe again, whatever happened. Every path is a PowerShell
 /// literal, so spaces, apostrophes and Vietnamese letters stay as they are.
+///
+/// NTMapp: a company policy can forbid .NET calls in scripts. Everything that can fail is inside a `try`, and
+/// the way of an MSI copy is cmdlets only, so the app is opened again there too. When the exe is gone at the
+/// end, no start of the app can say so: the helper does, in a message box.
 pub(crate) fn helper_script(job: &HelperJob, exe_name: &str) -> Result<String, String> {
     let result = ps_literal(&job.result_file())?;
     let log = ps_literal(&job.log_file())?;
@@ -255,10 +279,8 @@ pub(crate) fn helper_script(job: &HelperJob, exe_name: &str) -> Result<String, S
     let install_dir = ps_literal(&job.install_dir)?;
     let exe = ps_literal(&job.exe)?;
     let version = ps_quote(&job.version);
-    let kind = match job.kind {
-        Kind::Msi => "msi",
-        Kind::Portable => "portable",
-    };
+    let kind = job.kind.name();
+    let app = ntm_brand::editor::PRODUCT;
     let mut s = String::new();
     s.push_str(&format!(
         "$ErrorActionPreference = 'Stop'\n\
@@ -266,26 +288,28 @@ pub(crate) fn helper_script(job: &HelperJob, exe_name: &str) -> Result<String, S
          $log = {log}\n\
          $helperLog = {helper_log}\n\
          $version = {version}\n\
-         $utf8 = New-Object System.Text.UTF8Encoding $false\n\
-         function Say([string] $text) {{ try {{ [IO.File]::AppendAllText($helperLog, ((Get-Date).ToString('s') + ' ' + $text + \"`r`n\"), $utf8) }} catch {{ }} }}\n\
-         function Write-Result($fields) {{ $fields['kind'] = '{kind}'; $fields['version'] = $version; if (-not $fields.ContainsKey('log')) {{ $fields['log'] = $log }}; try {{ [IO.File]::WriteAllText($result, (ConvertTo-Json -InputObject $fields -Compress), $utf8) }} catch {{ Say ('could not write the result: ' + $_.Exception.Message) }} }}\n\
-         Say 'waiting for the app to close'\n\
-         $app = Get-Process -Id {pid} -ErrorAction SilentlyContinue\n\
-         if ($app -and -not $app.WaitForExit({wait_ms})) {{ Say 'the app did not close'; Write-Result @{{ ok = $false; closed = $false }}; exit 1 }}\n\
-         try {{\n",
+         $reason = ''\n\
+         function Say([string] $text) {{ try {{ Add-Content -LiteralPath $helperLog -Value ((Get-Date).ToString('s') + ' ' + $text) -Encoding UTF8 }} catch {{ }} }}\n\
+         function Write-Result($fields) {{ $fields['kind'] = '{kind}'; $fields['version'] = $version; if (-not $fields.ContainsKey('log')) {{ $fields['log'] = $log }}; try {{ Set-Content -LiteralPath $result -Value (ConvertTo-Json -InputObject $fields -Compress) -Encoding UTF8 }} catch {{ Say ('could not write the result: ' + $_.Exception.Message) }} }}\n\
+         try {{\n\
+         \x20 Say 'waiting for the app to close'\n\
+         \x20 $app = Get-Process -Id {pid} -ErrorAction SilentlyContinue\n\
+         \x20 if ($app) {{ Wait-Process -InputObject $app -Timeout {EXIT_WAIT_SECONDS} -ErrorAction SilentlyContinue }}\n\
+         \x20 if ($app -and -not $app.HasExited) {{ Say 'the app did not close'; Write-Result @{{ ok = $false; closed = $false }}; exit 1 }}\n",
         pid = job.pid,
-        wait_ms = u64::from(EXIT_WAIT_SECONDS) * 1000,
     ));
     match job.kind {
         Kind::Msi => {
             let scope = job.scope.ok_or("the MSI copy's context is unknown")?;
             let args = ps_quote(&msiexec_arguments(&job.package, scope, &job.log_file()));
+            let stopped = ps_quote(tl!("The installer stopped with code {code}."));
             s.push_str(&format!(
                 "  Say 'running msiexec'\n\
                  \x20 $msiexec = Join-Path $env:SystemRoot 'System32\\msiexec.exe'\n\
                  \x20 $process = Start-Process -FilePath $msiexec -ArgumentList {args} -Wait -PassThru\n\
                  \x20 $code = $process.ExitCode\n\
                  \x20 Say ('msiexec ended with ' + $code)\n\
+                 \x20 if (@(0, 1641, 3010) -notcontains $code) {{ $reason = {stopped}.Replace('{{code}}', [string]$code) }}\n\
                  \x20 Write-Result @{{ code = $code }}\n",
             ));
         }
@@ -295,6 +319,12 @@ pub(crate) fn helper_script(job: &HelperJob, exe_name: &str) -> Result<String, S
             let backup = ps_literal(&job.work.join("backup"))?;
             let exe_file = ps_quote(exe_name);
             let data = ps_quote(DATA_FOLDER);
+            let replaced = ps_quote(REPLACED_FOLDER);
+            let still_running = ps_quote(&tlf!(
+                "Still running from the same folder: {programs}. Close every {app} window, quit the AI app that is connected to {app}, and install the update again.",
+                programs = "{programs}",
+                app
+            ));
             s.push_str(&format!(
                 "  $staging = {staging}\n\
                  \x20 $backup = {backup}\n\
@@ -315,19 +345,43 @@ pub(crate) fn helper_script(job: &HelperJob, exe_name: &str) -> Result<String, S
                  \x20   $target = Join-Path $dest $rel\n\
                  \x20   if (Test-Path -LiteralPath $target) {{ $keep = Join-Path $backup $rel; New-Item -ItemType Directory -Force -Path (Split-Path -Parent $keep) | Out-Null; Copy-Item -LiteralPath $target -Destination $keep -Force; $saved += $rel }}\n\
                  \x20 }}\n\
+                 \x20 $replaced = Join-Path $dest {replaced}\n\
+                 \x20 $moved = @{{}}\n\
+                 \x20 function Move-Aside([string] $rel) {{\n\
+                 \x20   $target = Join-Path $dest $rel\n\
+                 \x20   $old = Join-Path $replaced ((Get-Date).ToString('yyyyMMddHHmmss') + '-' + $moved.Count + '-' + (Split-Path -Leaf $rel))\n\
+                 \x20   $new = $old + '.new'\n\
+                 \x20   New-Item -ItemType Directory -Force -Path $replaced | Out-Null\n\
+                 \x20   Copy-Item -LiteralPath (Join-Path $src $rel) -Destination $new -Force\n\
+                 \x20   try {{ [IO.File]::Move($target, $old) }} catch {{ $why = $_; Remove-Item -LiteralPath $new -Force -ErrorAction SilentlyContinue; throw $why }}\n\
+                 \x20   try {{ [IO.File]::Move($new, $target) }} catch {{ $why = $_; [IO.File]::Move($old, $target); throw $why }}\n\
+                 \x20   $moved[$rel] = $old\n\
+                 \x20   Say ($rel + ' was in use, so the old one is now ' + $old)\n\
+                 \x20 }}\n\
                  \x20 try {{\n\
                  \x20   foreach ($rel in $files) {{\n\
                  \x20     $target = Join-Path $dest $rel\n\
                  \x20     New-Item -ItemType Directory -Force -Path (Split-Path -Parent $target) | Out-Null\n\
                  \x20     for ($try = 1; ; $try++) {{\n\
-                 \x20       try {{ Copy-Item -LiteralPath (Join-Path $src $rel) -Destination $target -Force; break }}\n\
-                 \x20       catch {{ if ($try -ge 10) {{ throw }}; Start-Sleep -Milliseconds 500 }}\n\
+                 \x20       try {{ Copy-Item -LiteralPath (Join-Path $src $rel) -Destination $target -Force; break }} catch {{ $failure = $_ }}\n\
+                 \x20       try {{ Move-Aside $rel; break }} catch {{ Say ('could not move ' + $rel + ' aside: ' + $_.Exception.Message) }}\n\
+                 \x20       if ($try -ge 10) {{ throw $failure }}\n\
+                 \x20       Start-Sleep -Milliseconds 500\n\
                  \x20     }}\n\
                  \x20   }}\n\
                  \x20 }} catch {{\n\
                  \x20   $failure = $_\n\
                  \x20   Say ('copy failed, putting the old files back: ' + $failure.Exception.Message)\n\
-                 \x20   foreach ($rel in $saved) {{ try {{ Copy-Item -LiteralPath (Join-Path $backup $rel) -Destination (Join-Path $dest $rel) -Force }} catch {{ Say ('could not restore ' + $rel) }} }}\n\
+                 \x20   foreach ($rel in $saved) {{\n\
+                 \x20     $target = Join-Path $dest $rel\n\
+                 \x20     try {{\n\
+                 \x20       if ($moved.ContainsKey($rel)) {{ if (Test-Path -LiteralPath $target) {{ Remove-Item -LiteralPath $target -Force }}; [IO.File]::Move($moved[$rel], $target) }}\n\
+                 \x20       else {{ Copy-Item -LiteralPath (Join-Path $backup $rel) -Destination $target -Force }}\n\
+                 \x20     }} catch {{ Say ('could not restore ' + $rel) }}\n\
+                 \x20   }}\n\
+                 \x20   $names = @()\n\
+                 \x20   try {{ $names = @(Get-Process | ForEach-Object {{ try {{ $_.Path }} catch {{ }} }} | Where-Object {{ $_ -and $_.StartsWith($dest.TrimEnd('\\') + '\\', [StringComparison]::OrdinalIgnoreCase) }} | ForEach-Object {{ Split-Path -Leaf $_ }} | Sort-Object -Unique) }} catch {{ }}\n\
+                 \x20   if ($names.Count -gt 0) {{ throw ($failure.Exception.Message + ' ' + {still_running}.Replace('{{programs}}', ($names -join ', '))) }}\n\
                  \x20   throw $failure\n\
                  \x20 }}\n\
                  \x20 Say 'copied'\n\
@@ -335,12 +389,29 @@ pub(crate) fn helper_script(job: &HelperJob, exe_name: &str) -> Result<String, S
             ));
         }
     }
+    // NTMapp: `Start-Process` reads a `[` in its working folder as a wildcard, so the folder goes in escaped.
+    let gone = ps_quote(&tlf!("{app} can't be opened after the update: {exe} is missing.", app, exe = job.exe.display()));
+    let failed = ps_quote(tl!("The update could not be installed: {reason}"));
+    let again = ps_quote(&tlf!("To get it back, open {file}.", file = job.package.display()));
+    let logged = ps_quote(tl!("The log is at {log}"));
+    let title = ps_quote(app);
     s.push_str(&format!(
         "}} catch {{\n\
-         \x20 Say ('failed: ' + $_.Exception.Message)\n\
-         \x20 Write-Result @{{ ok = $false; error = $_.Exception.Message; log = $helperLog }}\n\
+         \x20 $reason = $_.Exception.Message\n\
+         \x20 $log = $helperLog\n\
+         \x20 Say ('failed: ' + $reason)\n\
+         \x20 Write-Result @{{ ok = $false; error = $reason }}\n\
          }}\n\
-         if (Test-Path -LiteralPath {exe}) {{ Say 'opening the app again'; Start-Process -FilePath {exe} -WorkingDirectory {install_dir} }}\n",
+         if (Test-Path -LiteralPath {exe}) {{\n\
+         \x20 Say 'opening the app again'\n\
+         \x20 try {{ Start-Process -FilePath {exe} -WorkingDirectory ([Management.Automation.WildcardPattern]::Escape({install_dir})) }} catch {{ Start-Process -FilePath {exe} }}\n\
+         }} else {{\n\
+         \x20 Say 'the app is gone'\n\
+         \x20 $text = @({gone})\n\
+         \x20 if ($reason) {{ $text += {failed}.Replace('{{reason}}', $reason) }}\n\
+         \x20 $text += @({again}, {logged}.Replace('{{log}}', $log))\n\
+         \x20 try {{ Add-Type -AssemblyName System.Windows.Forms; [void][Windows.Forms.MessageBox]::Show(($text -join \"`r`n`r`n\"), {title}, 'OK', 'Warning', 'Button1', 'DefaultDesktopOnly') }} catch {{ Say ('could not say so: ' + $_.Exception.Message) }}\n\
+         }}\n",
     ));
     Ok(s)
 }
@@ -394,6 +465,8 @@ pub(crate) enum Outcome {
     NotClosed,
     /// The installer said it worked, but this copy still runs `running`.
     StillOld { version: String, running: String, log: String },
+    /// NTMapp: the helper started but was ended before it wrote a result, and `version` isn't installed.
+    Stopped { version: String },
 }
 
 #[derive(serde::Deserialize)]
@@ -437,6 +510,104 @@ pub(crate) fn read_result(text: &str, running: &str) -> Option<Outcome> {
     } else {
         Some(Outcome::StillOld { version: file.version, running: running.to_owned(), log: file.log })
     }
+}
+
+/// NTMapp: the note a started helper leaves until its result is there: security software may stop it at once,
+/// and it can't say so itself.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Started {
+    kind: String,
+    version: String,
+    /// The helper's process, and when it started (Unix seconds).
+    #[serde(default)]
+    helper: u32,
+    #[serde(default)]
+    at: i64,
+}
+
+/// NTMapp: notes in `job`'s folder that its helper runs as the process `helper` since `now`.
+fn note_started(job: &HelperJob, helper: u32, now: i64) {
+    let note = Started { kind: job.kind.name().into(), version: job.version.clone(), helper, at: now };
+    if let Ok(text) = serde_json::to_string(&note)
+        && let Err(e) = std::fs::write(started_file(&job.work), text)
+    {
+        log::warn!("the start of the update helper couldn't be noted: {e}");
+    }
+}
+
+/// NTMapp: whether the last helper is still at work in `work` at `now`: it wrote no result yet, and its process
+/// is there (`runs`). It may only just have started: someone opened the app without waiting for it.
+pub(crate) fn helper_works(work: &Path, now: i64, runs: impl FnOnce(u32) -> bool) -> bool {
+    let started = || serde_json::from_str::<Started>(&std::fs::read_to_string(started_file(work)).ok()?).ok();
+    !result_file(work).exists() && started().is_some_and(|s| (0..HELPER_SECONDS).contains(&now.saturating_sub(s.at)) && runs(s.helper))
+}
+
+/// NTMapp: whether the process `pid` runs.
+#[cfg(windows)]
+pub(crate) fn process_runs(pid: u32) -> bool {
+    !craft::update::process::wait_for_exit(pid, std::time::Duration::ZERO)
+}
+
+/// Off Windows no helper is ever started.
+#[cfg(not(windows))]
+pub(crate) fn process_runs(_pid: u32) -> bool {
+    false
+}
+
+/// NTMapp: what the last update left in `work` came to, for a start running `running`, and the browser's link
+/// to its package: the helper's result, or [`Outcome::Stopped`] when only the note of its start is there. Both
+/// are read once. `None` when there is nothing to tell.
+pub(crate) fn take_last_update(work: &Path, running: &str) -> Option<(Outcome, String)> {
+    let take = |file: PathBuf| {
+        let text = std::fs::read_to_string(&file).ok()?;
+        let _ = std::fs::remove_file(&file);
+        Some(text)
+    };
+    let (started, result) = (take(started_file(work)), take(result_file(work)));
+    let text = result.as_ref().or(started.as_ref())?.trim_start_matches('\u{feff}');
+    let last: Option<Started> = serde_json::from_str(text).ok();
+    let outcome = match (&last, &result) {
+        (Some(_), Some(_)) => read_result(text, running),
+        (Some(last), None) => {
+            let versions = craft::update::parse_version(&last.version).zip(craft::update::parse_version(running));
+            if !versions.is_some_and(|(new, now)| craft::update::is_newer(&new, &now)) {
+                // The version is in place, by the helper or by hand: nothing is left to look at.
+                let _ = std::fs::remove_dir_all(work);
+                return None;
+            }
+            Some(Outcome::Stopped { version: last.version.clone() })
+        }
+        (None, _) => None,
+    };
+    if outcome.is_none() {
+        log::warn!("the last update left a result this version can't read");
+    }
+    outcome.zip(last.map(|last| package_link(&last.kind, &last.version)))
+}
+
+/// NTMapp: the browser's link to the package of `version` for a `kind` copy ([`Kind::name`]), built from this
+/// app's own release names, or to the releases when none can be built.
+fn package_link(kind: &str, version: &str) -> String {
+    let suffix = if kind == Kind::Portable.name() { PORTABLE_SUFFIX } else { MSI_SUFFIX };
+    let repo = crate::UPDATE_APP.repo;
+    let (tag, name) = (format!("{}v{version}", crate::release_feed::TAG_PREFIX), format!("{}-{version}{suffix}", ntm_brand::editor::EXE));
+    craft::update::parse_version(version)
+        .and_then(|_| craft::update::release::expected_download_url(repo, &tag, &name))
+        .unwrap_or_else(|| format!("https://github.com/{repo}/releases"))
+}
+
+/// NTMapp: removes the old files an update moved aside in the portable copy's folder `dir`, because a program
+/// was running from them. One that still runs stays until a later start.
+pub(crate) fn remove_replaced(dir: &Path) {
+    let folder = dir.join(REPLACED_FOLDER);
+    // Never through a link: only the folder an update made is emptied.
+    if !std::fs::symlink_metadata(&folder).is_ok_and(|m| m.is_dir()) {
+        return;
+    }
+    for entry in std::fs::read_dir(&folder).into_iter().flatten().flatten() {
+        let _ = std::fs::remove_file(entry.path());
+    }
+    let _ = std::fs::remove_dir(&folder);
 }
 
 /// The folder the download, the logs and the result file go in: in the temp folder, apart from the
@@ -488,11 +659,7 @@ fn msi_scope(exe: &Path) -> Result<MsiScope, String> {
 
 /// Writes a failed result for `job` when its helper couldn't even start, so the next start says so.
 pub(crate) fn record_failure(job: &HelperJob, error: &str) {
-    let kind = match job.kind {
-        Kind::Msi => "msi",
-        Kind::Portable => "portable",
-    };
-    let text = serde_json::json!({ "kind": kind, "ok": false, "error": error, "version": job.version, "log": "" }).to_string();
+    let text = serde_json::json!({ "kind": job.kind.name(), "ok": false, "error": error, "version": job.version, "log": "" }).to_string();
     let _ = std::fs::create_dir_all(&job.work);
     let _ = std::fs::write(job.result_file(), text);
 }
@@ -502,17 +669,37 @@ pub(crate) fn record_failure(job: &HelperJob, error: &str) {
 pub(crate) fn start_helper(job: &HelperJob) -> Result<(), String> {
     let not_started = |why: String| tlf!("The installer could not be started: {why}", why);
     let script = helper_script(job, &format!("{}.exe", ntm_brand::editor::EXE)).map_err(not_started)?;
-    let _ = std::fs::remove_file(job.result_file());
-    spawn_powershell(&powershell_arguments(&script)).map_err(not_started)
+    for last in [job.result_file(), started_file(&job.work)] {
+        let _ = std::fs::remove_file(last);
+    }
+    let helper = spawn_powershell(&powershell_arguments(&script)).map_err(not_started)?;
+    note_started(job, helper, craft::update::now());
+    Ok(())
 }
 
+/// Windows PowerShell with `args`.
+///
+/// NTMapp: it works in the Windows folder, never in the one it would inherit: Explorer opens the app in the
+/// folder of the file that was double-clicked, and `Start-Process` fails when that folder's name has a `[`.
+#[cfg(any(windows, test))]
+fn powershell(args: &[String]) -> std::process::Command {
+    let root = std::env::var_os("SystemRoot").map_or_else(|| PathBuf::from(r"C:\Windows"), PathBuf::from);
+    let mut cmd = craft::update::process::command(root.join(r"System32\WindowsPowerShell\v1.0\powershell.exe"));
+    cmd.args(args).current_dir(root);
+    cmd
+}
+
+/// Starts Windows PowerShell with `args`, with no window, without waiting for it; its process id.
 #[cfg(windows)]
-fn spawn_powershell(args: &[String]) -> Result<(), String> {
-    windows::spawn_powershell(args)
+fn spawn_powershell(args: &[String]) -> Result<u32, String> {
+    use std::process::Stdio;
+    let mut cmd = powershell(args);
+    cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    cmd.spawn().map(|helper| helper.id()).map_err(|e| format!("couldn't start it ({e})"))
 }
 
 #[cfg(not(windows))]
-fn spawn_powershell(_args: &[String]) -> Result<(), String> {
+fn spawn_powershell(_args: &[String]) -> Result<u32, String> {
     Err("the update helper runs on Windows only".into())
 }
 
@@ -604,7 +791,7 @@ pub(crate) fn helper_job(plan: &Plan, package: PathBuf, work: PathBuf) -> Result
     })
 }
 
-/// The registry reads and the spawn: the only parts that need Windows.
+/// The registry reads.
 #[cfg(windows)]
 mod windows {
     use std::path::PathBuf;
@@ -643,14 +830,6 @@ mod windows {
             }
         }
         (app_paths, products)
-    }
-
-    /// Starts Windows PowerShell with `args`, with no window, without waiting for it.
-    pub(super) fn spawn_powershell(args: &[String]) -> Result<(), String> {
-        let root = std::env::var_os("SystemRoot").map_or_else(|| PathBuf::from(r"C:\Windows"), PathBuf::from);
-        let mut cmd = craft::update::process::command(root.join(r"System32\WindowsPowerShell\v1.0\powershell.exe"));
-        cmd.args(args);
-        craft::update::process::spawn_detached(cmd)
     }
 }
 
@@ -898,6 +1077,94 @@ mod tests {
         assert!(helper_script(&HelperJob { scope: None, ..job(Kind::Msi) }, "pixeldigital-editor.exe").is_err(), "no context, no msiexec");
     }
 
+    /// NTMapp: Explorer opens the app in the folder of the double-clicked file, and `Start-Process` reads a `[` in
+    /// its working folder as a wildcard: started there, the helper installed nothing.
+    #[test]
+    fn a_folder_with_brackets_does_not_stop_the_helper() {
+        let cmd = powershell(&[]);
+        let folder = cmd.get_current_dir().expect("a folder of its own, not the one the app was opened in");
+        assert!(Path::new(cmd.get_program()).starts_with(folder), "the Windows folder: {}", folder.display());
+
+        let dir = r"D:\[KH ABC] TVC Tết\Pixel Digital Editor";
+        let job = HelperJob { install_dir: dir.into(), exe: PathBuf::from(format!(r"{dir}\pixeldigital-editor.exe")), ..job(Kind::Portable) };
+        let script = helper_script(&job, "pixeldigital-editor.exe").unwrap();
+        assert!(script.contains(&format!("$dest = '{dir}'")), "the files go into the folder as it is named: {script}");
+        assert!(!script.contains(&format!("-WorkingDirectory '{dir}'")), "the app would not open again: {script}");
+        assert!(script.contains(&format!("Escape('{dir}')")), "{script}");
+    }
+
+    /// NTMapp: what only the helper can say, since the app is gone or the file belongs to a running program.
+    #[test]
+    fn the_helper_tells_where_the_package_is_and_what_still_runs() {
+        for kind in [Kind::Msi, Kind::Portable] {
+            let job = job(kind);
+            let script = helper_script(&job, "pixeldigital-editor.exe").unwrap();
+            let (_, gone) = script.rsplit_once("} else {").expect("a branch for an app that is gone");
+            assert!(gone.contains("MessageBox") && gone.contains(job.package.to_str().unwrap()), "the way back is named: {gone}");
+            if kind == Kind::Portable {
+                assert!(script.contains("{programs}") && script.contains(ntm_brand::editor::PRODUCT), "{script}");
+                assert!(script.contains(&ps_quote(REPLACED_FOLDER)), "busy files go where a later start removes them: {script}");
+            }
+        }
+    }
+
+    /// NTMapp: security software may end the helper as soon as it starts, before it can say anything.
+    #[test]
+    fn a_helper_that_was_stopped_is_told_at_the_next_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let work = dir.path().join("update");
+        std::fs::create_dir(&work).unwrap();
+        let job = HelperJob { work: work.clone(), ..job(Kind::Portable) };
+        let started = 1_800_000_000;
+        assert_eq!(take_last_update(&work, "0.29.0"), None, "no update ran");
+
+        note_started(&job, 4242, started);
+        assert!(helper_works(&work, started + 60, |pid| pid == 4242), "it still works: nothing is told yet");
+        assert!(!helper_works(&work, started + 60, |_| false));
+        assert!(!helper_works(&work, started + 24 * 60 * 60, |_| true), "another program has its number by now");
+        let (outcome, link) = take_last_update(&work, "0.29.0").expect("the update that never came");
+        assert_eq!(outcome, Outcome::Stopped { version: "0.30.0".into() });
+        assert!(link.contains(crate::UPDATE_APP.repo) && link.ends_with("-0.30.0-windows-x64-portable.zip"), "{link}");
+        assert_eq!(take_last_update(&work, "0.29.0"), None, "told once");
+
+        // a result says more than the note of the start, and both are done with
+        note_started(&job, 4242, started);
+        record_failure(&job, "disk full");
+        assert!(!helper_works(&work, started + 60, |_| true), "it wrote its result");
+        assert!(matches!(take_last_update(&work, "0.29.0"), Some((Outcome::Failed { error, .. }, _)) if error == "disk full"));
+        assert_eq!(take_last_update(&work, "0.29.0"), None);
+
+        // installed by hand since: nothing to tell, and nothing is left behind
+        note_started(&job, 4242, started);
+        assert_eq!(take_last_update(&work, "0.30.0"), None);
+        assert!(!work.exists());
+    }
+
+    #[test]
+    fn a_link_is_only_built_from_a_version() {
+        let msi = package_link("msi", "0.30.0");
+        let expected = format!("/{}v0.30.0/{}-0.30.0{MSI_SUFFIX}", crate::release_feed::TAG_PREFIX, ntm_brand::editor::EXE);
+        assert!(msi.ends_with(&expected), "{msi}");
+        for odd in ["", "../../../someone/else", "0.30.0?x=1"] {
+            assert!(package_link("msi", odd).ends_with("/releases"), "{odd}");
+        }
+    }
+
+    /// NTMapp: the old files a running program kept busy are renamed by the update and removed by a later start.
+    #[test]
+    fn files_moved_aside_by_an_update_go_at_a_later_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("pixeldigital-editor.exe");
+        std::fs::write(&exe, "new").unwrap();
+        remove_replaced(dir.path());
+        let folder = dir.path().join(REPLACED_FOLDER);
+        std::fs::create_dir(&folder).unwrap();
+        std::fs::write(folder.join("20261224101500-0-pixeldigital-editor-cli.exe"), "old").unwrap();
+        remove_replaced(dir.path());
+        assert!(!folder.exists());
+        assert!(exe.exists(), "only that folder is emptied");
+    }
+
     #[test]
     fn base64_matches_the_standard_alphabet_and_padding() {
         assert_eq!(base64(b""), "");
@@ -930,5 +1197,199 @@ mod tests {
         assert_eq!(read_result(not_closed, "0.29.0"), Some(Outcome::NotClosed));
         assert_eq!(read_result("not json", "0.29.0"), None);
         assert_eq!(read_result(r#"{"kind":"other","ok":true}"#, "0.29.0"), None);
+    }
+
+    /// NTMapp: the helper run for real, by the Windows PowerShell of the computer the tests run on.
+    #[cfg(windows)]
+    mod on_windows {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        use std::process::{Child, Stdio};
+        use std::time::{Duration, Instant};
+
+        use super::*;
+
+        const EXE: &str = "pixeldigital-editor.exe";
+        const DATA: &str = DATA_FOLDER;
+
+        fn job(copy: &Portable) -> HelperJob {
+            HelperJob {
+                pid: ended(),
+                kind: Kind::Portable,
+                package: copy.zip.clone(),
+                install_dir: copy.dest.clone(),
+                exe: copy.dest.join(EXE),
+                scope: None,
+                work: copy.work.clone(),
+                version: "0.30.0".into(),
+            }
+        }
+
+        /// Waits for `child`; a helper that hangs (a window nobody answers) is ended and fails the test.
+        fn finish(mut child: Child) -> bool {
+            let started = Instant::now();
+            loop {
+                if let Some(status) = child.try_wait().unwrap() {
+                    return status.success();
+                }
+                if started.elapsed() > Duration::from_secs(150) {
+                    let _ = child.kill();
+                    panic!("the helper hangs");
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        }
+
+        /// A process that has ended, for the app that closed.
+        fn ended() -> u32 {
+            let mut app = craft::update::process::command("cmd.exe").args(["/c", "exit"]).spawn().unwrap();
+            app.wait().unwrap();
+            assert!(!process_runs(app.id()));
+            app.id()
+        }
+
+        fn system(file: &str) -> PathBuf {
+            PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32").join(file)
+        }
+
+        /// A portable copy in a folder with `[ ]`, Vietnamese letters and an apostrophe, a program running from it, and
+        /// the update's zip beside it.
+        struct Portable {
+            _root: tempfile::TempDir,
+            dest: PathBuf,
+            work: PathBuf,
+            zip: PathBuf,
+            cli: PathBuf,
+            running: Child,
+        }
+
+        impl Drop for Portable {
+            fn drop(&mut self) {
+                let _ = self.running.kill();
+                let _ = self.running.wait();
+            }
+        }
+
+        fn portable() -> Portable {
+            let root = tempfile::tempdir().unwrap();
+            let work = root.path().join("work");
+            // Windows' own long name: programs are found by the path they run from.
+            let long = std::fs::canonicalize(root.path()).unwrap();
+            let long = PathBuf::from(long.to_str().unwrap().trim_start_matches(r"\\?\"));
+            let (dest, new) = (long.join("[KH ABC] TVC Tết's").join("Photo app"), root.path().join("new"));
+            for dir in [&work, &dest.join(DATA), &new.join(DATA), &new.join("docs")] {
+                std::fs::create_dir_all(dir).unwrap();
+            }
+            let cli_name = EXE.replace(".exe", "-cli.exe");
+            // the app itself ends at once when it is opened again
+            for dir in [&dest, &new] {
+                std::fs::copy(system("whoami.exe"), dir.join(EXE)).unwrap();
+            }
+            std::fs::write(dest.join("a.txt"), "old").unwrap();
+            std::fs::write(dest.join(DATA).join("settings.txt"), "mine").unwrap();
+            std::fs::write(dest.join("z.txt"), "old").unwrap();
+            let cli = dest.join(&cli_name);
+            std::fs::copy(system("cmd.exe"), &cli).unwrap();
+            std::fs::write(new.join("a.txt"), "new").unwrap();
+            std::fs::write(new.join(&cli_name), "new").unwrap();
+            std::fs::write(new.join("docs").join("b.txt"), "new").unwrap();
+            std::fs::write(new.join(DATA).join("settings.txt"), "theirs").unwrap();
+            std::fs::write(new.join("z.txt"), "new").unwrap();
+            let zip = work.join("update.zip");
+            let pack = format!("Compress-Archive -Path '{}\\*' -DestinationPath '{}'", new.display(), zip.display());
+            assert!(finish(powershell(&["-NoProfile".to_owned(), "-Command".to_owned(), pack]).spawn().unwrap()), "the zip");
+            // it reads commands from a pipe that stays open: it runs until it is ended
+            let running = craft::update::process::command(&cli).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+            assert!(process_runs(running.id()));
+            Portable { _root: root, dest, work, zip, cli, running }
+        }
+
+        fn read(file: &Path) -> String {
+            String::from_utf8_lossy(&std::fs::read(file).unwrap()).into_owned()
+        }
+
+        #[test]
+        fn a_portable_copy_updates_while_its_command_line_program_runs() {
+            let mut copy = portable();
+            assert!(run(&job(&copy)), "the helper ends well: the app was opened again");
+            assert_eq!(read_result(&read(&result_file(&copy.work)), "0.30.0"), Some(Outcome::Updated { version: "0.30.0".into(), restart: false }));
+            for file in ["a.txt", "docs/b.txt", "z.txt"] {
+                assert_eq!(read(&copy.dest.join(file)), "new", "{file}");
+            }
+            assert_eq!(read(&copy.cli), "new", "the program that runs is replaced too");
+            assert_eq!(read(&copy.dest.join(DATA).join("settings.txt")), "mine");
+            assert!(copy.running.try_wait().unwrap().is_none(), "and goes on running");
+
+            // its old file stays while it runs, and goes at a later start
+            let aside = copy.dest.join(REPLACED_FOLDER);
+            assert_eq!(std::fs::read_dir(&aside).unwrap().count(), 1);
+            remove_replaced(&copy.dest);
+            assert!(aside.exists());
+            copy.running.kill().unwrap();
+            copy.running.wait().unwrap();
+            // Windows lets go of an ended program's file a moment later
+            for _ in 0..50 {
+                remove_replaced(&copy.dest);
+                if !aside.exists() {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            panic!("the old file is still there");
+        }
+
+        #[test]
+        fn a_portable_copy_that_cannot_be_updated_is_put_back_and_names_what_runs() {
+            let copy = portable();
+            // open in a program that lets nobody write or rename it (FILE_SHARE_READ only)
+            let held = std::fs::OpenOptions::new().read(true).share_mode(1).open(copy.dest.join("z.txt")).unwrap();
+            run(&job(&copy));
+            drop(held);
+            let Some(Outcome::Failed { error: why, .. }) = read_result(&read(&result_file(&copy.work)), "0.29.0") else {
+                panic!("a failure: {}", read(&result_file(&copy.work)))
+            };
+            assert!(why.contains(copy.cli.file_name().unwrap().to_str().unwrap()), "{why}");
+            for file in ["a.txt", "z.txt"] {
+                assert_eq!(read(&copy.dest.join(file)), "old", "{file}");
+            }
+            assert_eq!(std::fs::metadata(&copy.cli).unwrap().len(), std::fs::metadata(system("cmd.exe")).unwrap().len(), "the old program is back");
+        }
+
+        #[test]
+        fn the_installers_own_answer_reaches_the_next_start() {
+            let root = tempfile::tempdir().unwrap();
+            let work = root.path().join("work [1]");
+            std::fs::create_dir_all(&work).unwrap();
+            let exe = root.path().join(EXE);
+            std::fs::copy(system("whoami.exe"), &exe).unwrap();
+            let package = work.join("missing.msi");
+            assert!(run(&HelperJob {
+                pid: ended(),
+                kind: Kind::Msi,
+                package,
+                install_dir: root.path().into(),
+                exe,
+                scope: Some(MsiScope::PerUser),
+                work: work.clone(),
+                version: "0.30.0".into()
+            }));
+            // 1619: the package can't be opened. msiexec did run, and said so.
+            assert!(
+                matches!(read_result(&read(&result_file(&work)), "0.29.0"), Some(Outcome::InstallerFailed { code: 1619, .. })),
+                "{}",
+                read(&result_file(&work))
+            );
+        }
+
+        /// Runs the helper for `job`; whether it ended without an error.
+        fn run(job: &HelperJob) -> bool {
+            finish(
+                powershell(&powershell_arguments(&helper_script(job, EXE).unwrap()))
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .spawn()
+                    .unwrap(),
+            )
+        }
     }
 }

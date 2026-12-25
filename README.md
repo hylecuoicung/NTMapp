@@ -7,6 +7,7 @@ NTM Digital's desktop apps for Windows, each in its own folder:
 | [`editor/`](editor/) | **NTM Digital Editor**, a non-linear video editor | [storytold/filmcraft](https://github.com/storytold/filmcraft) | `editor-v<version>` |
 | [`photo/`](photo/) | **NTM Digital Photo**, an image editor | [storytold/photocraft](https://github.com/storytold/photocraft) | `photo-v<version>` |
 | [`brand/`](brand/) | The brands the apps are built under | | |
+| [`vendor/`](vendor/) | Copies of two libraries with one fix each, which both apps are built with | | |
 
 ## Brands
 
@@ -33,7 +34,7 @@ GitHub Actions workflows live here, in [`.github/workflows/`](.github/workflows/
 | Workflow | What it does |
 |---|---|
 | NTM Digital Editor: test build, NTM Digital Photo: test build | The installer and portable zip as a workflow artifact; nothing is published. |
-| NTM Digital Editor Release, NTM Digital Photo Release | Sets the version, builds, and publishes a release for the chosen brand (or both, with the same version). Leave the version empty to continue the app's numbering. |
+| NTM Digital Editor Release, NTM Digital Photo Release | Sets the version, builds, and publishes a release for the chosen brand (or both, with the same version). Leave the version empty to continue the app's numbering. Only a commit on main can be released, with a higher version than any published one. After a release, write its version in `<app>/packaging/windows/last-published-<brand>.txt`. |
 
 The `.github/` folders inside `editor/` and `photo/` are upstream's; GitHub does not run them.
 
@@ -49,6 +50,11 @@ git subtree pull --prefix=photo https://github.com/storytold/photocraft main --s
 
 Conflicts come up in the files this repository changes: names and links, the About dialog, the
 Home screen, the update check and the Windows packaging.
+
+Some fixes sit in libraries that upstream pins at one revision. Copies of those library crates, with
+the fixes marked in them, are in [`vendor/`](vendor/), `editor/vendor/` and `photo/vendor/`; the
+`[patch]` tables of the two `Cargo.toml` files point at them. When upstream moves a revision, each
+copy's `README.md` says what to do with it.
 
 ## Licence
 

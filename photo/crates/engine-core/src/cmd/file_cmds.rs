@@ -193,7 +193,12 @@ pub(crate) fn flattened(doc: &Document, fmt: PixelFormat) -> Surface {
 /// in full, however little it holds. Refused past the compositor's own per-render limit.
 pub(crate) fn flattened_checked(doc: &Document, fmt: PixelFormat, cmd: &str) -> Result<Surface> {
     check_flattenable(doc, cmd)?;
-    Ok(flattened(doc, fmt))
+    // NTMapp: the flattened copy doesn't show that a tile of `doc` could not be read, so what is
+    // saved or placed from it could not be refused later.
+    let reads = crate::artboard_cmds::ScratchGuard::new(doc)?;
+    let flat = flattened(doc, fmt);
+    reads.check()?;
+    Ok(flat)
 }
 
 /// The refusal [`flattened_checked`] gives a canvas past the compositor's per-render limit, for a

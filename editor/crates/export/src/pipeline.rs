@@ -14,6 +14,7 @@ use filmcraft_time::FrameRate;
 use rayon::prelude::*;
 
 use crate::settings::{ExportEffects, Placement, Scaling, TextOverlay};
+use crate::watch::Watch;
 use crate::{ExportError, ExportSettings, FrameRenderer, GpuRendering, Result, keep_idle_renderers, note_gpu_fallback, note_gpu_frame, take_frame_renderer};
 
 /// Image overlays originate outside the project and are expanded to f32 working images. This
@@ -159,6 +160,7 @@ pub(crate) struct Pipeline {
     /// with nothing to fit, no overlay): the renderers hand over the final 8-bit frame
     /// ([`FrameRenderer::render_rgba8`]).
     rgba8_direct: bool,
+    pub watch: Watch,
 }
 
 impl Drop for Pipeline {
@@ -279,6 +281,7 @@ impl Pipeline {
             effects,
             overlay,
             rgba8_direct,
+            watch: Watch::new(project.clone(), q),
         })
     }
 
@@ -286,6 +289,12 @@ impl Pipeline {
     /// (3 per pixel) for HDR exports and SDR exports to an encoder that codes more than 8 bits. With
     /// alpha, an SDR float frame also carries the RGBA8 picture, for its alpha.
     pub fn frame(&self, f: i64, sources: &dyn SourceProvider) -> (Vec<u8>, Vec<f32>) {
+        // NTMapp: damaged footage must not leave the film black (`watch`)
+        let span = (self.rate.tick_of(f), self.rate.tick_of(f + 1));
+        self.watch.picture(sources, span, |sources| self.render_frame(f, sources))
+    }
+
+    fn render_frame(&self, f: i64, sources: &dyn SourceProvider) -> (Vec<u8>, Vec<f32>) {
         let t = self.rate.tick_of(f);
         // The registered GPU renderer goes first; `None` (no adapter, a plan the GPU cannot
         // draw, any internal error) falls back to the CPU reference renderer below. A frame the

@@ -4,7 +4,7 @@ use super::audio::{AUDIO_RETRY_S, AUDIO_STALL_S};
 use super::gpu::{gpu_compositor_unsupported, plan_side};
 use super::*;
 
-mod clicked_keys;
+pub(crate) mod clicked_keys;
 pub(crate) mod control;
 mod files;
 mod frame;
@@ -78,6 +78,7 @@ impl FilmcraftApp {
             save_prompt: None,
             history_prompt: None,
             forms: Default::default(),
+            arrow_controls: Default::default(),
             mask_pen: None,
             eyedropper: Default::default(),
             graphics_tools: Default::default(),
@@ -115,6 +116,8 @@ impl FilmcraftApp {
             dock_live: Arc::new(dock::Workspace::new(dock::Layout::default())),
             dock_specs: craft::ui::contract::Tracked::new(dock_ui::FilmSpecs::default()),
             dock_windows: Vec::new(),
+            dock_levels: Vec::new(),
+            dock_main_focused: false,
             dock_id: None,
             dock_float_space: None,
             dock_focus: None,
@@ -135,6 +138,7 @@ impl FilmcraftApp {
             #[cfg(test)]
             test_now: None,
             loudness: None,
+            loudness_of: None,
             status_seen: (String::new(), 0.0),
             monitor_inexact: false,
             monitor_asked: HashMap::new(),

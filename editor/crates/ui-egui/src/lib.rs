@@ -295,6 +295,7 @@ pub struct FilmcraftApp {
     pub(crate) history_prompt: Option<craft::ui::dialog::DialogId>,
     /// The open hosted forms.
     pub(crate) forms: panels::command_forms::OpenForms,
+    pub(crate) arrow_controls: app::clicked_keys::ArrowControls,
     /// The mask pen in progress.
     pub(crate) mask_pen: Option<panels::masks::MaskPen>,
     /// The armed eyedropper.
@@ -358,6 +359,11 @@ pub struct FilmcraftApp {
     pub(crate) dock_specs: craft::ui::contract::Tracked<dock_ui::FilmSpecs>,
     /// The OS windows the floating windows showed in last pass, by a panel of each.
     pub(crate) dock_windows: Vec<(PanelKind, egui::ViewportId)>,
+    /// NTMapp: the level each of them was last given (`stand_viewers`); one it was given none has
+    /// the palette level it opened with.
+    pub(crate) dock_levels: Vec<(egui::ViewportId, craft::ui::runtime::windows::WindowLevel)>,
+    /// NTMapp: whether the main window had the focus as the last pass began.
+    pub(crate) dock_main_focused: bool,
     pub(crate) dock_id: Option<egui::Id>,
     /// Where the dock area floated panels last pass, for docking commands run outside it.
     pub(crate) dock_float_space: Option<craft::ui::docking::FloatSpace<PanelKind>>,
@@ -415,6 +421,8 @@ pub struct FilmcraftApp {
     test_now: Option<f64>,
     /// BS.1770 loudness of the programme as it plays, and the next sample position to feed.
     pub(crate) loudness: Option<(filmcraft_audio_dsp::LoudnessMeter, i64)>,
+    /// NTMapp: the sequence that reading is of.
+    pub(crate) loudness_of: Option<filmcraft_project::ItemId>,
     /// Status message last shown and when it first appeared (messages expire after a few seconds).
     status_seen: (String, f64),
     /// A paused monitor drew a stand-in (nearest cached) picture last frame: its exact frame is

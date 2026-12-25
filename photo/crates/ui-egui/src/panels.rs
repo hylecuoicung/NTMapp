@@ -67,6 +67,8 @@ mod layers_opacity_fill_tab_cycle_tests;
 #[cfg(test)]
 mod layers_opacity_typing_commit_tests;
 pub mod layers_panel_ui;
+#[cfg(test)]
+mod layers_pixels_after_mask_tests;
 pub(crate) mod layers_tree;
 pub(super) mod mask_props_ui;
 pub mod mask_thumbs_ui;
@@ -201,6 +203,9 @@ mod mask_properties_tests;
 
 #[cfg(test)]
 mod color_lookup_layer_props_tests;
+
+#[cfg(test)]
+mod properties_transform_session_edit_tests;
 
 #[cfg(test)]
 mod history_panel_select_tests;

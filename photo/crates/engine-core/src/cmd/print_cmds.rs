@@ -1297,7 +1297,11 @@ fn render_and_spool(doc: &Document, p: &Value, cmd: &str, spooler: Option<&Spool
     let driver = (fit && native_route(p, spooler)).then(|| with_driver_printable(p));
     let p = driver.as_ref().unwrap_or(p);
     let PrintLayout { paper: (pw, ph), rect: (x, y, w, h), scale, marks, emulsion_down } = layout(doc, p, cmd)?;
+    // NTMapp: the page is a flattened copy, which doesn't show that a tile could not be read; it was
+    // printed, or written over an old PDF, with blank parts.
+    let reads = crate::artboard_cmds::ScratchGuard::new(doc)?;
     let (img, color) = print_image(doc, p, cmd)?;
+    reads.check()?;
     let description = p
         .get("description")
         .and_then(Value::as_bool)

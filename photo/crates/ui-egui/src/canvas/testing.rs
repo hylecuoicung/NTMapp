@@ -144,6 +144,15 @@ pub(crate) fn hold_ime_reset_answer(app: &PhotocraftApp) {
     let _ = ctx(app).data_mut(|d| d.remove_temp::<Vec<egui::Event>>(egui::Id::unique(OS_IME_RESETS)));
 }
 
+/// NTMapp: runs one frame that finds `events` waiting together, as the platform hands over what an input method sent
+/// between two frames, then a frame to rest.
+pub(crate) fn os_events(app: &mut PhotocraftApp, events: Vec<egui::Event>) {
+    let key = egui::Id::unique(OS_IME_RESETS);
+    ctx(app).data_mut(|d| d.get_temp_mut_or_default::<Vec<egui::Event>>(key).extend(events));
+    run_frame(app);
+    run_frame(app);
+}
+
 /// Runs frames until the window host has delivered everything queued.
 fn settle(app: &mut PhotocraftApp) {
     let host = WindowHost::of(&ctx(app));

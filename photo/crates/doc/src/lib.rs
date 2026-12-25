@@ -1295,6 +1295,22 @@ impl Document {
         health
     }
 
+    // NTMapp: a tile that failed once (memory was short, the disk was busy) stayed unreadable until
+    // something drew it again; one on a hidden layer kept the document from being saved for good.
+    /// [`Document::scratch_health`] after another try to read the tiles that could not be read.
+    pub fn reread_unreadable(&self) -> Result<(), String> {
+        if !photocraft_raster::spill::any_failed() {
+            return Ok(());
+        }
+        let mut health = Ok(());
+        self.for_each_surface(|surface| {
+            if health.is_ok() {
+                health = surface.reread_unreadable();
+            }
+        });
+        health
+    }
+
     /// Depth-first walk yielding `(path, depth, layer)` bottom-to-top. Each call counts in
     /// [`walks`].
     pub fn walk(&self) -> Vec<(LayerPath, usize, &Layer)> {

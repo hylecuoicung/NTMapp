@@ -1,8 +1,9 @@
 use super::sampling::{AllLayers, sample_all_layers};
 use super::{
-    BlendMode, BrushSettings, Document, EngineError, Footprint, IndexedParallelIterator, LayerId, ParallelIterator, ParallelSliceMut, PixelFormat, Rect,
-    Region, Result, Session, Smudge, Stroke, StrokePoint, Surface, ToneRange, Value, alpha_index, apply_dab_stroke, bad, damage_json, dodge_burn, flag,
-    from_rgba_into, has_pixel_layer, json, local_sharpen, num, parse_blend, parse_brush, run_stroke, sponge, string, to_rgba,
+    BlendMode, BrushSettings, Document, EngineError, Footprint, IndexedParallelIterator, LayerId, ParallelIterator, ParallelSliceMut, PixelFormat, PointBounds,
+    Rect, Region, Result, Session, Smudge, Stroke, StrokePoint, Surface, ToneRange, Value, alpha_index, apply_dab_stroke, bad, damage_json, dodge_burn, flag,
+    from_rgba_into, has_pixel_layer, json, local_sharpen, num, parse_blend, parse_brush, reject_huge_extent, reject_huge_stroke_within, run_stroke, sponge,
+    string, stroke_budget, to_rgba,
 };
 use photocraft_algo::retouch::{
     SPONGE_SINGLE_CHANNEL_FLOW, local_blur3x3, local_sharpen3x3, luma, single_channel_midtones, sponge_chroma_gain, sponge_oklab_chroma, sponge_rgb,
@@ -682,12 +683,18 @@ fn mode_refusal(s: &Session, cmd: &str) -> Result<()> {
 pub(super) fn dab_cmd(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
     mode_refusal(s, cmd)?;
     let (stroke, id) = parse_brush(s, p, cmd)?;
+    // NTMapp: from upstream #9644, with a budget that knows the picture's size.
+    let max = stroke_budget(s.active().ok_or(EngineError::NoDocument)?.doc.bounds(), &stroke.brush);
+    reject_huge_stroke_within(cmd, &stroke, max)?;
     let (tool, label) = DabTool::parse(s, cmd, p, &stroke)?;
     let all = matches!(tool, DabTool::Focus { .. } | DabTool::Smudge { .. }) && sample_all_layers(p);
     // The live stroke the canvas already drew for exactly this commit (`LiveDab::into_commit`):
     // take its pixels instead of running every dab again (the hitch on release).
     let live = s.live_commit.take().filter(|l| l.matches(s, cmd, p, &stroke.points));
     let from_live = live.is_some();
+    if !from_live {
+        reject_huge_extent(cmd, &stroke, tool.neighborhood().halo(), max)?;
+    }
     let dmg = run_stroke(s, label, id, p, |pre, surf, sel, lock| {
         if let Some(l) = live {
             *surf = l.surface;
@@ -831,6 +838,11 @@ pub struct LiveDab {
     footprint_mods: bool,
     /// Every point rendered so far, in order.
     points: Vec<StrokePoint>,
+    point_bounds: PointBounds,
+    /// The most pixels the stroke may span ([`stroke_budget`]).
+    max_pixels: u64,
+    /// See [`LiveCommit::reads`](crate::brush_cmds::LiveCommit::reads).
+    reads: u64,
 }
 
 impl LiveDab {
@@ -914,6 +926,14 @@ impl LiveDab {
         neighborhood: DabNeighborhood,
         effect: impl FnOnce(&Surface) -> DabEffect,
     ) -> Result<Self> {
+        // NTMapp: from upstream #9644.
+        // Background Eraser initializes without points so it can disable the transparency lock
+        // before painting. `push` checks the bounds when those points arrive (#8666).
+        let max_pixels = stroke_budget(doc.bounds(), &stroke.brush);
+        if !stroke.points.is_empty() {
+            reject_huge_stroke_within(cmd, &stroke, max_pixels)?;
+        }
+        let reads = photocraft_raster::spill::read_error_generation();
         let colors = crate::color_channels::explicit(p, crate::channel_cmds::color_count(&doc))?;
         let sel = doc.selection.clone();
         let (surf, lock) = crate::channel_cmds::target_surface(&mut doc, id, p)?;
@@ -948,6 +968,9 @@ impl LiveDab {
             base: None,
             footprint_mods: false,
             points: Vec::new(),
+            point_bounds: PointBounds::EMPTY,
+            max_pixels,
+            reads,
         };
         live.push(&stroke.points)?;
         Ok(live)
@@ -1014,6 +1037,23 @@ impl LiveDab {
         Ok(())
     }
 
+    // NTMapp: this read and mixed the whole box around the step's dabs, which for a fast swipe over
+    // a large photo is most of the picture, several times over in memory (upstream #8666).
+    /// [`Self::show`] the stroke's own working pixels inside `r`, tile by tile. Only tiles a dab wrote
+    /// to, or that show the previous finishing dabs (`tail`), differ from what the document shows.
+    fn show_work(&mut self, r: Rect, tail: Rect) -> Result<()> {
+        let (surf, _) = crate::channel_cmds::target_surface(std::sync::Arc::make_mut(&mut self.doc), self.id, &self.params)?;
+        for c in WorkTiles::coords(r) {
+            let part = WorkTiles::tile_rect(c).intersect(&r);
+            if !self.work.tiles.contains_key(&c) && part.intersect(&tail).is_empty() {
+                continue;
+            }
+            let (original, work) = (Region::read(&self.pre_surf, part), self.work.read(&self.pre_surf, part));
+            photocraft_paint::retouch::mix_back(surf, &original, &work, part, self.opacity, self.sel.as_ref(), self.lock);
+        }
+        Ok(())
+    }
+
     /// Render more points; returns the rectangle that changed.
     /// Invalid coordinates reject the whole batch without changing the preview.
     /// Only the position and pressure (with whether it was supplied) of `pts` are used: the commands take no tilt or times.
@@ -1029,6 +1069,14 @@ impl LiveDab {
     fn push_inner(&mut self, pts: &[StrokePoint]) -> Result<Rect> {
         crate::brush_cmds::check_coords(pts, &self.cmd)?;
         let pts: Vec<_> = pts.iter().map(|q| StrokePoint { pressure_present: q.pressure_present, ..StrokePoint::new(q.x, q.y, q.pressure) }).collect();
+        // NTMapp: from upstream #9644.
+        // A live stroke grows after it starts: admit the grown box before anything is mutated (#8666).
+        if !pts.is_empty() {
+            let mut grown = self.point_bounds;
+            grown.add(&pts);
+            grown.reject_huge(&self.cmd, &self.ctx.brush, self.max_pixels)?;
+            self.point_bounds = grown;
+        }
         self.points.extend_from_slice(&pts);
         self.generator.push(&pts, &mut self.pending, &mut self.dual_pending);
         let dmg = self.run_new_dabs();
@@ -1061,10 +1109,7 @@ impl LiveDab {
             return Ok(Rect::EMPTY);
         }
         self.bounds = self.bounds.union(&dmg).union(&tail_rect);
-        if !shown.is_empty() {
-            let work = self.work.read(&self.pre_surf, shown);
-            self.show(shown, &work)?;
-        }
+        self.show_work(shown, old)?;
         if let Some((r, work)) = tail {
             self.show(r, &work)?;
             self.tail = r;
@@ -1088,10 +1133,7 @@ impl LiveDab {
         self.generator.finish(&mut self.pending, &mut self.dual_pending);
         let dmg = self.run_new_dabs();
         let shown = dmg.union(&self.tail);
-        if !shown.is_empty() {
-            let work = self.work.read(&self.pre_surf, shown);
-            self.show(shown, &work)?;
-        }
+        self.show_work(shown, self.tail)?;
         self.bounds = self.bounds.union(&dmg);
         let (surf, _) = crate::channel_cmds::target_surface(std::sync::Arc::make_mut(&mut self.doc), self.id, &self.params)?;
         if let Some(colors) = self.colors {
@@ -1107,6 +1149,7 @@ impl LiveDab {
             points: self.points,
             surface,
             bounds: self.bounds,
+            reads: self.reads,
         })
     }
 }

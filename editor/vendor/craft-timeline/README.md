@@ -28,6 +28,18 @@ and for every craft-libs crate that uses it. The folder is excluded from the wor
   `f9fa1467f3` and `6fd80b8926`): a clip edge that the XML leaves to a transition (`-1`) comes from
   that transition. Clips between two transitions were skipped, and a clip after one got a wrong
   in-point or speed. Changes to `src/fcpxml.rs` up to that commit are not here.
+- `src/fcp7.rs`, ours, for the exchange with Premiere Pro (`tests/it/premiere_exchange.rs` of the
+  editor's interchange crate covers them):
+  - a retimed clip's `in`, `out` and keyframes count the frames of the clip as it plays, those of a clip
+    played backwards from the end of its media; the reader tells such documents from those of earlier
+    versions of this writer, which have source frames (storytold/filmcraft#2429, #6729);
+  - the sound of a retimed clip has a Time Remap filter too, so that its speed and direction stay;
+  - `center` counts in the size of the source, for a nested sequence from its corner, where the parameter
+    says `authoringApp="PremierePro"`, which this writer now says (storytold/filmcraft#1562, #5501);
+  - Scale to Frame Size is written as the scale it comes to;
+  - two `<sourcetrack>`s in one clip item are its left and right channel, and a clip item with
+    `premiereChannelType="mono"` is one channel in the middle;
+  - a file's duration counts frames of the rate written beside it.
 
 ## When the folder can go
 

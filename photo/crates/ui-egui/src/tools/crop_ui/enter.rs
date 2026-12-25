@@ -12,8 +12,8 @@
 //! commit takes it), and a plain Enter or Escape that the frame would not act on is taken out of the frame's input
 //! before it is read (`PhotocraftApp::raw_input_hook`) and does what the check mark and the cancel button do. The keys
 //! stay what they were while a text field has the keyboard (Enter enters its value, Escape puts it back), while a menu
-//! or a list is open (Enter picks the row, Escape closes it), in a dialog and during a drag. Space still presses the
-//! control the keyboard is on.
+//! or a list is open (Enter picks the row, Escape closes it), in a dialog, on Home and during a drag. Space still
+//! presses the control the keyboard is on.
 //!
 //! The keyboard also goes back to the picture once the bar is done with it, so the next Enter is the crop's and not
 //! the control's again: after a pointer's pick from the ratio list ([`picked`]), in the frame of the pick, and after
@@ -23,7 +23,7 @@
 
 use craft::behavior::geometry::CropBox;
 use craft::behavior::kurbo::Rect;
-use craft::ui::runtime::focus::{self, FocusTarget};
+use craft::ui::runtime::focus::{self, FocusTarget, KeepKeys};
 use craft::ui::runtime::overlay;
 
 use crate::PhotocraftApp;
@@ -55,9 +55,32 @@ pub(crate) fn to_canvas(app: &PhotocraftApp) {
     let _ = focus::request(app.ctx(), FocusTarget::Id(CanvasHost::primary(app, idx).canvas_id()));
 }
 
-/// A text field outside a dialog has the keyboard while the Crop tool is picked: a ratio or size field of the bar.
+/// Something in front of the picture has the keys: Home, a dialog, the type being edited, the search, or a menu or
+/// picker of the canvas.
+pub(crate) fn elsewhere(app: &PhotocraftApp) -> bool {
+    app.ui.chrome.home.is_some()
+        || app.dialog_open()
+        || app.ui.text_edit.is_some()
+        || app.ui.palette.open
+        || app.ui.canvas_tool_menu.is_some()
+        || app.ui.brush_picker.is_some()
+}
+
+/// Whether the active document's canvas, or nothing, has the keyboard: the canvas's own controls get the keys then.
+pub(crate) fn on_canvas(app: &PhotocraftApp, ctx: &egui::Context) -> bool {
+    !focus::has_any(ctx) || app.session.active_index().is_some_and(|idx| focus::has(ctx, CanvasHost::primary(app, idx).canvas_id()))
+}
+
+/// A text field that Enter enters the value of has the keyboard. In a field of several lines (a note) Enter is a new
+/// line, and the field keeps the keyboard.
+pub(crate) fn one_line_field(ctx: &egui::Context) -> bool {
+    let lines = |keep: KeepKeys| matches!(keep, KeepKeys::BlockArrows | KeepKeys::Tab);
+    ctx.text_edit_focused() && !focus::focused_rec(ctx).is_some_and(|rec| lines(rec.stop.keys.keep))
+}
+
+/// A field of one line has the keyboard while the Crop tool is picked: a ratio or size field of the bar.
 fn in_field(app: &PhotocraftApp, ctx: &egui::Context) -> bool {
-    app.ui.tool == Tool::Crop && !app.dialog_open() && app.ui.text_edit.is_none() && ctx.text_edit_focused()
+    app.ui.tool == Tool::Crop && !elsewhere(app) && one_line_field(ctx)
 }
 
 /// Where [`before_input`] notes that Enter was pressed in a field, for the frame after it.
@@ -74,7 +97,7 @@ pub(super) fn picked(app: &PhotocraftApp) {
 
 /// Whether a plain Enter or Escape is the crop's now and the frame itself would not act on it.
 fn takes_keys(app: &PhotocraftApp, ctx: &egui::Context) -> bool {
-    if app.ui.tool != Tool::Crop || app.dialog_open() || app.ui.text_edit.is_some() || app.ui.canvas_tool_menu.is_some() || ctx.text_edit_focused() {
+    if app.ui.tool != Tool::Crop || elsewhere(app) || ctx.text_edit_focused() {
         return false;
     }
     // An open transform is in front of the frame: the keys are its own (`transform_tool::enter`).
@@ -90,8 +113,7 @@ fn takes_keys(app: &PhotocraftApp, ctx: &egui::Context) -> bool {
         return false;
     }
     // A pending frame takes its keys itself while the canvas, or nothing, has the keyboard.
-    let on_canvas = !focus::has_any(ctx) || app.session.active_index().is_some_and(|idx| focus::has(ctx, CanvasHost::primary(app, idx).canvas_id()));
-    !(pending && on_canvas)
+    !(pending && on_canvas(app, ctx))
 }
 
 /// The press of a plain Enter (`Some(true)`) or Escape (`Some(false)`) in `event`.
@@ -102,6 +124,12 @@ pub(crate) fn pressed(event: &egui::Event) -> Option<bool> {
         }
         _ => None,
     }
+}
+
+/// Takes the plain Enter (`enter`) or Escape out of `events`.
+pub(crate) fn take(events: &mut Vec<egui::Event>, enter: bool) {
+    let taken = if enter { egui::Key::Enter } else { egui::Key::Escape };
+    events.retain(|event| !matches!(event, egui::Event::Key { key, modifiers, .. } if *key == taken && modifiers.is_none()));
 }
 
 /// Before the frame reads its input: a plain Enter or Escape that is the crop's leaves `events`, and the crop is made
@@ -125,8 +153,7 @@ pub(crate) fn before_input(app: &mut PhotocraftApp, ctx: &egui::Context, events:
     if !takes_keys(app, ctx) {
         return;
     }
-    let taken = if enter { egui::Key::Enter } else { egui::Key::Escape };
-    events.retain(|event| !matches!(event, egui::Event::Key { key, modifiers, .. } if *key == taken && modifiers.is_none()));
+    take(events, enter);
     if enter {
         super::apply(app);
     } else {
@@ -137,4 +164,4 @@ pub(crate) fn before_input(app: &mut PhotocraftApp, ctx: &egui::Context, events:
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

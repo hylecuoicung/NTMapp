@@ -246,8 +246,12 @@ fn save_for_web_impl(s: &mut Session, p: &Value, write: &mut dyn FnMut(&str, &[u
         // Tag the post-move copy, never the open document.
         std::sync::Arc::make_mut(&mut doc).icc_profile = Some(profile.to_bytes());
     }
+    // NTMapp: every file is cut from this flattened copy, which doesn't show that a tile could not
+    // be read.
+    let reads = crate::artboard_cmds::ScratchGuard::new(&doc)?;
     let (wdoc, sx, sy) = web_document(&doc, p, &st)?;
     let buf = photocraft_compose::flatten(&wdoc);
+    reads.check()?;
     let bw = wdoc.size.width as usize;
     // Copies that retain the working space are tagged above. Keep the default sRGB tag for
     // the remaining untagged web output (#9325).

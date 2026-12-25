@@ -22,6 +22,14 @@ fn unwarped_type(app: &PhotocraftApp, layer: u64) -> bool {
     app.session.active().and_then(|st| st.doc.layer(LayerId(layer))).is_some_and(|l| matches!(&l.content, LayerContent::Text(text) if text.warp.is_none()))
 }
 
+// NTMapp: after upstream #29028.
+/// Whether the box shows the stored warp of a turned smart object, a fit made for editing it, as it opened.
+fn untouched_fitted_warp(app: &PhotocraftApp, t: &FreeTransform) -> bool {
+    t.warp_opening.is_some()
+        && !t.warp_differs_from_opening()
+        && app.session.active().and_then(|st| st.doc.layer(LayerId(t.layer))).is_some_and(photocraft_engine::warp_cmds::is_fitted_for_editing)
+}
+
 pub fn commit(app: &mut PhotocraftApp) {
     if committing(app).is_some() {
         return;
@@ -37,6 +45,7 @@ pub fn commit(app: &mut PhotocraftApp) {
     // corners, so compare against the opened placement and preserve the identity step (#17911).
     let smart_step = untouched_smart_step(app, &t);
     let (untouched, map) = (t.untouched(), t.doc_map());
+    let fitted_untouched = untouched_fitted_warp(app, &t);
     // The framework regards the source rectangle as identity. For a placed object it may be a
     // real edit from the opened placement, so keep its draft before the session closes it.
     let source_box_result = (t.placed.is_some() && !untouched && t.session.warp().is_none() && t.session.is_untouched())
@@ -49,6 +58,8 @@ pub fn commit(app: &mut PhotocraftApp) {
     // Type without a Warp Text opens at Arc 0 (#12499): left so, Enter adds no step and stores
     // no Warp Text. Type with one still goes to the engine, so it can be warped back to None.
     let result = result.filter(|r| !r.3.as_ref().is_some_and(|w| w.on_type && w.warp.is_identity() && unwarped_type(app, t.layer)));
+    // NTMapp: the stored warp of a turned smart object, left as Warp mode showed it, stays as it is.
+    let result = result.filter(|_| !fitted_untouched);
     if crate::frame_tool::frame_transform(&t) {
         app.frame_preview = None;
         if result.is_some() {
@@ -291,7 +302,7 @@ fn finish(app: &mut PhotocraftApp, document: Option<DocId>, layer: LayerId, made
 }
 
 // NTMapp: from upstream #13499.
-fn saves_document(id: &str) -> bool {
+pub(crate) fn saves_document(id: &str) -> bool {
     // NTMapp: from upstream #24995.
     matches!(
         id,

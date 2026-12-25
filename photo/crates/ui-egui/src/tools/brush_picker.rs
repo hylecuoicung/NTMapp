@@ -17,6 +17,7 @@ use craft::ui::choice::Checkbox;
 use craft::ui::contract::{Bind, MemoProps, MemoView, Outbox, Props as _, SaveKey, Show as _, TooltipSpec, Tracked, bind_tracked, tooltip};
 use craft::ui::patterns::presets::PresetSource;
 use craft::ui::runtime::env::Env;
+use craft::ui::runtime::{frame, keys, measure, overlay};
 use craft::ui::text::RangeAlert;
 use photocraft_engine::BrushSettings;
 use photocraft_engine::paint::{BrushPreset, MAX_BRUSH_SIZE, TipShape};
@@ -290,13 +291,51 @@ fn canvas_view(props: &mut CanvasProps<'_>, ui: &mut egui::Ui) {
     let mut open = true;
     let mut compact = props.compact.map(|(tool, brush, tolerance)| CompactRows::new(tool, brush, tolerance));
     let mut input = PickerInput::new(props.presets, props.tip, props.face, props.current.clone(), props.state.parts);
-    let picker = input.picker(bind_tracked!(props.state)).open_at(egui::pos2(props.at[0], props.at[1]), Bind::bound(&mut open));
+    let picker = input.picker(bind_tracked!(props.state));
+    let picker = picker.open_at(egui::pos2(props.at[0], props.at[1]), Bind::bound(&mut open));
     let out = with_rows(picker, compact.as_mut()).show(ui);
+    close_on_enter(ui, &out, compact.as_ref());
     let keys = if out.picks.is_empty() { Vec::new() } else { input.keys(ui) };
     // The popover writes its binding when it closes. Its output reports it closed in a run that shows no layer (the
     // view's measuring run) too, so that is no close.
     let closed = !open;
     props.out.send(CanvasEvent { out, keys, compact, closed });
+}
+
+/// NTMapp: Enter that entered a value of the open picker closes it, as upstream #22949 does through a library option our
+/// revision lacks. Not under a range alert, whose value is still to be corrected, and not while the gear menu is open.
+///
+/// The picker closes in the next run of its view, which still shows it. The options bar's view is kept from then on, so
+/// it would show that run, picker and all, until the pointer came near: it runs once more.
+fn close_on_enter(ui: &egui::Ui, out: &BrushPresetPickerOutput<BrushKey>, rows: Option<&CompactRows>) {
+    let ctx = ui.ctx();
+    let closing = egui::Id::unique("photocraft.brush_picker.closing");
+    if !out.open && !measure::active(ctx) && ctx.data_mut(|data| data.remove_temp::<bool>(closing)).is_some() {
+        frame::request_repaint(ctx);
+    }
+    if out.open
+        && out.out_of_range.is_none()
+        && rows.is_none_or(|rows| rows.out_of_range.is_none())
+        && let Some(picker) = popup_with_keyboard(ctx)
+        && keys::take_submit(ctx)
+    {
+        overlay::request_close(ctx, picker, overlay::CloseReason::Enter);
+        ctx.data_mut(|data| data.insert_temp(closing, true));
+    }
+}
+
+/// The open popup the keyboard is in, when no other hangs from it. The flyout of a panel collapsed to its icon stays
+/// open beside the picker and is a popup to the framework too.
+fn popup_with_keyboard(ctx: &egui::Context) -> Option<egui::Id> {
+    let popups = overlay::open_popups(ctx);
+    let [(only, ..)] = popups.as_slice() else {
+        let field = ctx.memory(|memory| memory.focused()).and_then(|id| ctx.read_response(id))?.rect.center();
+        let mut under = popups.iter().filter(|(_, _, area)| area.contains(field));
+        let (Some((id, from, area)), None) = (under.next(), under.next()) else { return None };
+        let hangs = |(other, at, over): &(egui::Id, egui::Rect, egui::Rect)| other != id && (area.contains(at.center()) || over.contains(from.center()));
+        return (!popups.iter().any(hangs)).then_some(*id);
+    };
+    Some(*only)
 }
 
 /// `picker` in its compact form with `rows` under the head, or as it is without them.
@@ -367,6 +406,7 @@ fn field_view(props: &mut FieldProps<'_>, ui: &mut egui::Ui) {
     let picker = input.picker(bind_tracked!(props.state)).enabled(props.enabled);
     let picker = if props.size_and_hardness { picker.compact(true) } else { picker };
     let out = with_rows(picker, compact.as_mut()).show(ui);
+    close_on_enter(ui, &out, compact.as_ref());
     if props.clone_stamp && !out.open {
         let face = &out.response;
         let at = face.hover_pos().or_else(|| face.has_focus().then(|| face.rect.center()));

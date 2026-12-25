@@ -1019,11 +1019,15 @@ pub fn is_empty_layer(e: &EngineError) -> bool {
 
 pub fn layer_document(doc: &Document, id: LayerId) -> Result<Document> {
     let l = doc.layer(id).ok_or(EngineError::NoLayer(id))?;
+    // NTMapp: a layer whose tiles could not be read is an error, not an empty layer or a file with
+    // blank parts.
+    let reads = crate::artboard_cmds::ScratchGuard::new(doc)?;
     let mut tmp = doc.clone();
     tmp.layers = clipping_stack(doc, id).unwrap_or_else(|| vec![export_base(l)]).into();
     tmp.selection = None;
     let area = doc.bounds();
     let buf = photocraft_compose::render(&tmp, area);
+    reads.check()?;
     let w = area.width() as usize;
     let mut b = Rect::EMPTY;
     for (i, q) in buf.px.iter().enumerate() {

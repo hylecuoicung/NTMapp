@@ -25,7 +25,18 @@ pub(crate) struct Runtime {
     /// NTMapp: Download and Install of the offered release (Windows).
     #[cfg(not(target_arch = "wasm32"))]
     install: crate::update_install::State,
+    /// NTMapp: where each check that GitHub answered is noted ([`crate::release_feed::note_check`]), shared with the
+    /// check's thread; set at the first pass, from the settings folder.
+    #[cfg(not(target_arch = "wasm32"))]
+    check_note: CheckNoteFile,
+    /// NTMapp: whether the check at start waits because one was answered lately; found once.
+    #[cfg(not(target_arch = "wasm32"))]
+    checked_lately: Option<bool>,
 }
+
+/// NTMapp: the note's file, once it is known.
+#[cfg(not(target_arch = "wasm32"))]
+type CheckNoteFile = std::sync::Arc<std::sync::OnceLock<std::path::PathBuf>>;
 
 #[cfg(not(target_arch = "wasm32"))]
 fn stable_updater<T>(identity: Option<crate::os_window::LaunchIdentity>, make: impl FnOnce() -> T) -> Option<T> {
@@ -34,10 +45,12 @@ fn stable_updater<T>(identity: Option<crate::os_window::LaunchIdentity>, make: i
 
 impl Default for Runtime {
     fn default() -> Self {
+        #[cfg(not(target_arch = "wasm32"))]
+        let check_note = CheckNoteFile::default();
         Self {
             #[cfg(not(target_arch = "wasm32"))]
             updater: stable_updater(crate::os_window::selected_identity(), || {
-                craft::update::updater::Updater::new(&crate::UPDATE_APP, photocraft_engine::build_info::VERSION).with_source(fork_source())
+                craft::update::updater::Updater::new(&crate::UPDATE_APP, photocraft_engine::build_info::VERSION).with_source(fork_source(check_note.clone()))
             }),
             #[cfg(not(target_arch = "wasm32"))]
             result_dialog: None,
@@ -45,17 +58,26 @@ impl Default for Runtime {
             outcome_announced: false,
             #[cfg(not(target_arch = "wasm32"))]
             install: Default::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            check_note,
+            #[cfg(not(target_arch = "wasm32"))]
+            checked_lately: None,
         }
     }
 }
 
 /// This fork's newest release of this app and brand, from its own repository ([`crate::release_feed`]).
-/// Only public release metadata is requested.
+/// Only public release metadata is requested. Each answer is noted in the file `note` names, once it is known.
 #[cfg(not(target_arch = "wasm32"))]
-fn fork_source() -> craft::update::updater::CheckSource {
-    std::sync::Arc::new(|| {
+fn fork_source(note: CheckNoteFile) -> craft::update::updater::CheckSource {
+    std::sync::Arc::new(move || {
+        let running = photocraft_engine::build_info::VERSION;
         let http = craft::update::Http::new(&format!("{}/Update", ntm_brand::photo::FOLDER))?;
-        Ok(crate::release_feed::check_for_update(&http, photocraft_engine::build_info::VERSION)?)
+        let found = crate::release_feed::check_for_update(&http, running)?;
+        if let Some(file) = note.get() {
+            crate::release_feed::note_check(file, found.as_ref(), running, craft::update::now());
+        }
+        Ok(found)
     })
 }
 
@@ -100,7 +122,17 @@ pub(crate) fn check(_app: &mut PhotocraftApp, _ctx: &egui::Context, _params: Val
 pub(crate) fn tick(app: &mut PhotocraftApp) {
     use craft::update::updater::Status;
     let Some(updater) = app.updates_rt.updater.as_mut() else { return };
-    if app.session.prefs().general.automatically_check_updates {
+    if app.updates_rt.check_note.get().is_none()
+        && let Some(dir) = app.services.settings.as_ref().and_then(|(store, _)| store.dir())
+    {
+        let _ = app.updates_rt.check_note.set(crate::release_feed::check_note(dir));
+    }
+    // NTMapp: everyone in an office shares GitHub's limit, so a start soon after an answer doesn't ask.
+    let note = app.updates_rt.check_note.get();
+    let lately = *app.updates_rt.checked_lately.get_or_insert_with(|| {
+        note.is_some_and(|file| crate::release_feed::checked_lately(file, photocraft_engine::build_info::VERSION, craft::update::now()))
+    });
+    if app.session.prefs().general.automatically_check_updates && !lately {
         updater.check_at_start();
     } else {
         updater.read_last_update();
@@ -131,7 +163,8 @@ pub(crate) fn show(app: &mut PhotocraftApp, ctx: &egui::Context) {
     let action = match app.updates_rt.updater.as_mut() {
         Some(updater) => {
             updater.tick(ctx);
-            updater.run(&mut app.framework.dialogs, clean)
+            // NTMapp: why the last update failed is read first; the prompt that offers it again waits for that window.
+            if crate::update_install::tells_failure(&app.updates_rt.install) { Action::None } else { updater.run(&mut app.framework.dialogs, clean) }
         }
         None => return,
     };
@@ -224,7 +257,8 @@ pub fn preview_release(app: &mut PhotocraftApp, version: &str, url: &str) {
     if app.updates_rt.updater.is_none() {
         // The snapshot harness can offer a synthetic release without enabling live checks.
         app.updates_rt.updater = stable_updater(Some(crate::os_window::identity()), || {
-            let mut updater = craft::update::updater::Updater::new(&crate::UPDATE_APP, photocraft_engine::build_info::VERSION).with_source(fork_source());
+            let mut updater =
+                craft::update::updater::Updater::new(&crate::UPDATE_APP, photocraft_engine::build_info::VERSION).with_source(fork_source(Default::default()));
             updater.set_checks_enabled(false);
             updater
         });

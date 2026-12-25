@@ -89,6 +89,9 @@ pub fn export_layers_report_with(s: &Session, p: &Value, mut write: impl FnMut(&
         let profile = crate::color_cmds::export_working_profile(s, doc.mode)?.to_bytes();
         std::sync::Arc::make_mut(&mut doc).icc_profile = Some(profile);
     }
+    // NTMapp: a trimmed file is a copy of the layer's pixels, which doesn't show that a tile could
+    // not be read.
+    let reads = crate::artboard_cmds::ScratchGuard::new(&doc)?;
     let mut report = LayerExportReport::default();
     let mut planned = Vec::new();
     plan_layer_exports(&doc.layers, &mut Vec::new(), "", &format, visible_only, &mut planned, &mut report.skipped)?;
@@ -164,6 +167,7 @@ pub fn export_layers_report_with(s: &Session, p: &Value, mut write: impl FnMut(&
             save.tiff_transparency = Some(false);
         }
         let (bytes, _warnings) = encode(&one, &name, save)?;
+        reads.check()?;
         write(&name, &bytes)?;
         report.files.push(name);
     }

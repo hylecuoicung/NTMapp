@@ -48,6 +48,21 @@ fn a_filter_with_local_adjustments_says_so_and_keeps_them_on_ok() {
     assert_eq!(stored["masks"], masks, "the masks it cannot show are still the filter's");
 }
 
+/// The preview develops with the transfer curve stored in the filter, as the filter itself does: the document's can be
+/// another one by now (Assign Profile), and OK keeps the stored one.
+#[test]
+fn an_edited_filter_previews_with_its_own_transfer_curve() {
+    let previewed = |app: &mut PhotocraftApp| {
+        open_filter(app);
+        app.raw.as_ref().expect("the dialog is open").source.inputs.encoding_gamma
+    };
+    let mut app = smart_object_with_filter(json!({"whites": 40, "encodingGamma": 1.8}));
+    assert_eq!(previewed(&mut app), 1.8, "set on a ProPhoto picture, now in an sRGB one");
+    let mut app = smart_object_with_filter(json!({"whites": 40}));
+    app.run("edit.assignProfile", json!({"profile": "prophoto-compat"})).unwrap();
+    assert_eq!(previewed(&mut app), 0.0, "set on an sRGB picture, now in a ProPhoto one");
+}
+
 #[test]
 fn a_filter_without_local_adjustments_opens_without_the_note() {
     let mut app = smart_object_with_filter(json!({"contrast": 20, "masks": [{"shape": "radial"}]}));

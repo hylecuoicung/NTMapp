@@ -136,7 +136,12 @@ pub struct LiveMixer {
     cmyk: Option<Arc<photocraft_color::convert::CmykSpace>>,
     original: Arc<Document>,
     points: Vec<StrokePoint>,
+    point_bounds: crate::retouch_cmds::PointBounds,
+    /// The most pixels the stroke may span (`stroke_budget`).
+    max_pixels: u64,
     original_state: MixerState,
+    /// See [`LiveCommit::reads`].
+    reads: u64,
 }
 
 impl LiveMixer {
@@ -161,6 +166,7 @@ impl LiveMixer {
 
     /// Validate the params and capture the document and paint load, without rendering a dab.
     fn prepare(s: &Session, p: &Value, preview_limits: bool) -> Result<(Self, Vec<StrokePoint>)> {
+        let reads = photocraft_raster::spill::read_error_generation();
         mode_refusal(s)?;
         let captured = crate::channel_cmds::inject_target(s, CMD, p.clone());
         let p = &captured;
@@ -170,6 +176,10 @@ impl LiveMixer {
         }
         let points = parse_points(p, CMD)?;
         let brush = resolve_brush(s, p, CMD)?;
+        // NTMapp: from upstream #9644, with a budget that knows the picture's size.
+        // Dabs are tiled, but a stroke far beyond the canvas still means an unbounded dab count (#8666).
+        let max_pixels = crate::retouch_cmds::stroke_budget(s.active().ok_or(EngineError::NoDocument)?.doc.bounds(), &brush);
+        crate::retouch_cmds::reject_huge_stroke_within(CMD, &Stroke { brush: brush.clone(), points: points.clone() }, max_pixels)?;
         let bm = &brush.mixer;
         let settings = MixerSettings {
             wet: pct(p, "wet", bm.wet * 100.0),
@@ -249,7 +259,10 @@ impl LiveMixer {
             cmyk: doc_cmyk_space(s),
             original: s.active().ok_or(EngineError::NoDocument)?.doc.clone(),
             points: Vec::new(),
+            point_bounds: crate::retouch_cmds::PointBounds::EMPTY,
+            max_pixels,
             original_state: s.tools.mixer.clone(),
+            reads,
         };
         Ok((live, points))
     }
@@ -269,6 +282,14 @@ impl LiveMixer {
         check_coords(points, CMD)?;
         if self.core.preview_limits && self.points.len().saturating_add(points.len()) > 65_536 {
             return Err(bad(CMD, "stroke exceeds 65536 recorded input samples"));
+        }
+        // NTMapp: from upstream #9644.
+        // A live stroke grows after it starts: admit the grown box before anything is mutated (#8666).
+        if !points.is_empty() {
+            let mut grown = self.point_bounds;
+            grown.add(points);
+            grown.reject_huge(CMD, &self.core.ctx.brush, self.max_pixels)?;
+            self.point_bounds = grown;
         }
         let cmyk = self.cmyk.clone();
         photocraft_color::convert::with_cmyk_space(cmyk.as_ref(), || {
@@ -350,6 +371,7 @@ impl LiveMixer {
             surface,
             bounds,
             mixer: Some((self.original_state, after)),
+            reads: self.reads,
         });
         Ok(params)
     }

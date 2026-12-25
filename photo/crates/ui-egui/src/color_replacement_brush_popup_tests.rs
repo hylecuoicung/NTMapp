@@ -84,18 +84,93 @@ fn number(h: &Harness<'static, Box<PhotocraftApp>>, label: &str) -> f64 {
 
 /// Types `text` into the spin field named `label`, then Tab.
 fn type_into(h: &mut Harness<'static, Box<PhotocraftApp>>, label: &str, text: &str) {
+    type_into_then(h, label, text, egui::Key::Tab);
+}
+
+fn type_into_then(h: &mut Harness<'static, Box<PhotocraftApp>>, label: &str, text: &str, key: egui::Key) {
     let field = h.query_all_by_role(Role::SpinButton).find(|n| n.accesskit_node().label().as_deref() == Some(label));
     field.unwrap_or_else(|| panic!("the {label} field")).click();
     h.run_steps(1);
     h.key_press_modifiers(Modifiers::COMMAND, egui::Key::A);
     h.event(Event::Text(text.into()));
     h.run_steps(1);
-    h.key_press(egui::Key::Tab);
+    h.key_press(key);
     h.run_steps(3);
 }
 
 fn alerts(h: &Harness<'static, Box<PhotocraftApp>>) -> usize {
     h.state().framework.dialogs.open_dialogs().len()
+}
+
+#[test]
+fn enter_applies_the_value_and_closes_both_brush_picker_forms() {
+    for how in [Opened::Canvas, Opened::Field] {
+        for (tool, label) in [(Tool::Brush, "Size"), (Tool::ColorReplacement, "Spacing")] {
+            let mut h = opened(tool, how);
+            type_into_then(&mut h, label, "40", egui::Key::Enter);
+            let brush = &h.state().session.tools.brush;
+            if tool == Tool::Brush {
+                assert_eq!(brush.size, 40.0, "{how:?}: Size commits");
+            } else {
+                assert!((brush.spacing - 0.4).abs() < 1e-4, "{how:?}: Spacing commits");
+            }
+            let picker_open = h.query_all_by_role(Role::SpinButton).any(|node| node.accesskit_node().label().as_deref() == Some(label));
+            assert!(!picker_open, "{how:?}: {label} closes");
+        }
+    }
+}
+
+#[test]
+fn enter_on_a_value_out_of_range_keeps_the_picker_open_under_the_alert() {
+    for how in [Opened::Canvas, Opened::Field] {
+        for (label, typed) in [("Spacing", "2000"), ("Angle", "9999"), ("Roundness", "500")] {
+            let mut h = opened(Tool::ColorReplacement, how);
+            type_into_then(&mut h, label, typed, egui::Key::Enter);
+            assert_eq!(alerts(&h), 1, "{how:?} {label}: one range alert");
+            let picker_open = h.query_all_by_role(Role::SpinButton).any(|node| node.accesskit_node().label().as_deref() == Some(label));
+            assert!(picker_open, "{how:?}: {label} stays open under the alert");
+        }
+    }
+}
+
+/// The picker's popover.
+fn popover(h: &Harness<'static, Box<PhotocraftApp>>) -> egui::Rect {
+    let picker = |n: &egui_kittest::Node<'_>| n.accesskit_node().label().is_some_and(|label| label.starts_with("Brush Preset"));
+    h.query_all_by_role(Role::Dialog).find(picker).expect("the open picker").rect()
+}
+
+/// Drags the popover's bottom edge by `dy`.
+fn drag_bottom(h: &mut Harness<'static, Box<PhotocraftApp>>, dy: f32) {
+    let edge = popover(h).center_bottom() - vec2(0.0, 1.0);
+    let button = |pos, pressed| Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+    h.event(Event::PointerMoved(edge));
+    h.run_steps(2);
+    h.event(button(edge, true));
+    h.run_steps(1);
+    for step in 1..=4 {
+        h.event(Event::PointerMoved(edge + vec2(0.0, dy * step as f32 / 4.0)));
+        h.run_steps(1);
+    }
+    h.event(button(edge + vec2(0.0, dy), false));
+    h.run_steps(4);
+}
+
+/// NTMapp: a drag of the edge of the options bar's picker closed the program (upstream #26308), and so did opening it at
+/// a size the canvas picker was dragged to.
+#[test]
+fn dragging_the_edge_of_either_picker_leaves_both_usable() {
+    let mut h = opened(Tool::Brush, Opened::Field);
+    drag_bottom(&mut h, 120.0);
+    assert!(popover(&h).is_finite());
+    h.key_press(egui::Key::Escape);
+    h.run_steps(4);
+    open(&mut h, Opened::Canvas);
+    drag_bottom(&mut h, 60.0);
+    assert!(popover(&h).is_finite());
+    h.key_press(egui::Key::Escape);
+    h.run_steps(4);
+    open(&mut h, Opened::Field);
+    assert!(popover(&h).is_finite() && popover(&h).is_positive());
 }
 
 #[test]

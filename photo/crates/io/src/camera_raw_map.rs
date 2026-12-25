@@ -12,6 +12,8 @@ pub(super) const CLASS: &str = "Adobe Camera Raw Filter";
 pub(super) const COMMAND: &str = "filter.cameraRaw";
 /// NTMapp: the parameter this fork keeps Camera Raw's local adjustments under.
 const MASKS: &str = "masks";
+/// NTMapp: a transfer curve other than sRGB's, noted by the command beside the settings (`lens_cmds::raw_inputs`).
+const TRANSFER_CURVE: &str = "encodingGamma";
 const FILTER_ID: i32 = 2783;
 const TEMPLATE_KEY: &str = "__cameraRawPsd";
 const MAX_TEMPLATE_BYTES: usize = 1024 * 1024;
@@ -242,13 +244,19 @@ pub(super) fn has_masks(params: &J) -> bool {
     params.get(MASKS).is_some_and(|masks| !masks.is_null() && masks.as_array().is_none_or(|masks| !masks.is_empty()))
 }
 
+/// NTMapp: whether `f` is a Camera Raw filter that develops with a transfer curve of its own, which [`export_item`]
+/// leaves out: PSD has no place for it, and without it the filter would develop with the sRGB curve.
+pub(crate) fn has_transfer_curve(f: &SmartFilter) -> bool {
+    f.command == COMMAND && f.params.get(TRANSFER_CURVE).is_some()
+}
+
 pub(super) fn export_item(params: &J) -> Result<Descriptor, String> {
     let object = params.as_object().ok_or("Camera Raw parameters must be an object")?;
     let defaults = default_params().ok_or("cannot encode Camera Raw defaults")?;
     for key in object.keys() {
-        // NTMapp: `encodingGamma` only notes the document's transfer curve (raws open in ProPhoto) and nothing develops
-        // with it, so it is no reason to leave the filter out. Nor are local adjustments ([`has_masks`]).
-        if !matches!(key.as_str(), "layer" | "encodingGamma" | MASKS) && !key.starts_with("__") && defaults.get(key).is_none() {
+        // NTMapp: `encodingGamma` is the document's transfer curve (raws open in ProPhoto), which our own block keeps
+        // ([`has_transfer_curve`]): no reason to leave the filter out. Nor are local adjustments ([`has_masks`]).
+        if !matches!(key.as_str(), "layer" | TRANSFER_CURVE | MASKS) && !key.starts_with("__") && defaults.get(key).is_none() {
             return Err(format!("Camera Raw setting `{key}` has no verified PSD mapping"));
         }
     }

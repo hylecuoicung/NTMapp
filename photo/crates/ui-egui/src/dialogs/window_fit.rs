@@ -106,7 +106,8 @@ fn fitted(outer: Rect, work: Rect) -> Option<Rect> {
         return None;
     }
     let size = outer.size().min(work.size());
-    let room = work.max - size;
+    // NTMapp: rounding on a scaled screen can leave it a hair before `work.min`, which `clamp` answers with a panic.
+    let room = (work.max - size).max(work.min);
     Some(Rect::from_min_size(pos2(outer.min.x.clamp(work.min.x, room.x), outer.min.y.clamp(work.min.y, room.y)), size))
 }
 
@@ -271,6 +272,41 @@ mod tests {
         assert!(work.contains_rect(now), "{command}: the window, footer and scroll bar included, lies on the screen: opened at {opened:?}, now {now:?}");
     }
 
+    /// NTMapp: the report (photocraft#23489): Preferences left on a second screen that is gone since then opened there
+    /// again, out of sight, with the main window waiting for it.
+    #[test]
+    fn preferences_left_on_a_screen_that_is_gone_open_on_the_one_that_is_there() {
+        let work = laptop();
+        let folder = tempfile::tempdir().expect("a settings folder");
+        let mut store = craft::window::restore::Store::at(&folder.path().join(craft::window::restore::FILE_NAME));
+        let mut left = craft::behavior::placement::Placement::new([900.0, 600.0], 1.0);
+        left.normal.pos = [2400.0, 300.0];
+        left.position_px = Some([2400, 300]);
+        left.monitor = Some(MonitorKey::new("Second", [1920, 1080]));
+        store.set("photocraft.preferences", &left);
+        let ctx = Context::default();
+        let system = FakeSystem::new();
+        system.set_monitors(vec![Monitor::new(MonitorKey::new("laptop", [1366, 768]), [0, 0], [1366, 768], 1.0).with_work_px([0, 0], [1366, 728])]);
+        let spec = craft::ui::runtime::InstallSpec::new(craft::host::target::ShellInfo::default(), Arc::new(system));
+        craft::ui::runtime::install(&ctx, spec.placement(Arc::new(std::sync::Mutex::new(store)))).expect("a fresh context takes the runtime");
+        PhotocraftApp::setup_context(&ctx, Default::default());
+        ctx.set_embed_viewports(false);
+        let mut app = PhotocraftApp::with_context(ctx.clone(), photocraft_engine::Session::new(), Default::default());
+        let windows = framed_windows();
+        for _ in 0..3 {
+            pass(&mut app, &ctx, &windows, work);
+        }
+        crate::menus::invoke(&mut app, &ctx, "edit.preferences.general", json!({})).unwrap();
+        for _ in 0..6 {
+            pass(&mut app, &ctx, &windows, work);
+        }
+        let window = *windows.borrow().values().next().expect("Preferences opened a window of its own");
+        let now = window.outer();
+        // The title bar, to drag it by, and OK and Cancel at the right are on the screen.
+        assert!(work.contains(now.min + vec2(BORDER, BORDER)) && work.contains(now.right_top() + vec2(-2.0 * BORDER, BORDER)), "{now:?} lies on {work:?}");
+        assert!(work.contains(now.center()), "{now:?} lies on {work:?}");
+    }
+
     /// A 1366 × 768 screen whose taskbar takes the bottom 40 pixels.
     fn laptop() -> Rect {
         Rect::from_min_size(pos2(0.0, 0.0), vec2(1366.0, 728.0))
@@ -306,6 +342,22 @@ mod tests {
         let work = laptop();
         let snapped = Rect::from_min_max(pos2(-7.0, 0.0), pos2(690.0, work.max.y + 7.0));
         assert_eq!(fitted(snapped, work), None);
+    }
+
+    // NTMapp: the app closed when such a window opened on a scaled screen whose work area starts beside a whole point.
+    #[test]
+    fn a_window_larger_than_a_scaled_screen_beside_the_main_one_is_brought_inside() {
+        for scale in [1.25_f32, 1.5, 1.75] {
+            // A second screen a little lower or higher than the main one, and a taskbar on its left.
+            for (x, y) in [(0, 1), (0, -108), (1, 0), (1920, 1), (-1920, 37), (1367, -211), (62, 0)] {
+                let screen = Monitor::new(MonitorKey::new("Second", [1920, 1080]), [x, y], [1920, 1080], scale).with_work_px([x, y], [1920, 1040]);
+                let corner = pos2(x as f32 / scale, y as f32 / scale);
+                let outer = Rect::from_min_size(corner, vec2(1920.0, 1040.0) / scale + vec2(16.0, 39.0));
+                let work = work_area(&[screen], outer, scale).expect("the screen shows the window");
+                let place = fitted(outer, work).expect("the window sticks out of the screen");
+                assert!(work.expand(0.01).contains_rect(place), "at {scale} from {x}, {y}: {place:?} lies in {work:?}");
+            }
+        }
     }
 
     #[test]

@@ -460,7 +460,12 @@ pub fn intercept(app: &mut PhotocraftApp, id: &str) -> Option<Result<Value, Stri
 
 /// A History jump waits for a drawn frame: it would resize the document under the frame, which keeps its coordinates.
 pub fn holds_history(app: &PhotocraftApp, id: &str) -> bool {
-    pending(app) && matches!(id, "history.selectState" | "history.selectSnapshot" | "history.stepBackward" | "history.stepForward" | "history.deleteState")
+    pending(app) && jumps_in_history(id)
+}
+
+/// Whether command `id` takes the document to another of its history's states.
+pub(crate) fn jumps_in_history(id: &str) -> bool {
+    matches!(id, "history.selectState" | "history.selectSnapshot" | "history.stepBackward" | "history.stepForward" | "history.deleteState")
 }
 
 /// Menu commands Photoshop greys out while a crop is pending, until it is committed or cancelled.

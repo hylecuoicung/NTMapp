@@ -1529,6 +1529,34 @@ impl StrokeRenderer {
         r.intersect(&self.bounds())
     }
 
+    // NTMapp: a step of a fast swipe took dense copies of the box around it (upstream #8666).
+    /// [`take_dirty_rect`](Self::take_dirty_rect) for a caller that makes dense copies of what it
+    /// redraws: a big rectangle comes in pieces, one per row of tiles and only as wide as the tiles
+    /// touched there, so a step costs about what the stroke covers, not the box around it.
+    pub fn take_dirty_rects(&mut self) -> Vec<Rect> {
+        /// Pixels redrawn as one rectangle.
+        const WHOLE: u64 = 1 << 22;
+        let dirty = self.cov.take_dirty();
+        if let Some(d) = self.dual.as_mut() {
+            d.dirty.clear();
+        }
+        let bounds = self.bounds();
+        let mut rows: std::collections::BTreeMap<i32, Rect> = std::collections::BTreeMap::new();
+        for (tx, ty) in dirty {
+            let tile = Rect::new(tx * COV_TILE, ty * COV_TILE, (tx + 1) * COV_TILE, (ty + 1) * COV_TILE);
+            let row = rows.entry(ty).or_insert(Rect::EMPTY);
+            *row = row.union(&tile);
+        }
+        let whole = rows.values().fold(Rect::EMPTY, |acc, r| acc.union(r)).intersect(&bounds);
+        if whole.is_empty() {
+            return Vec::new();
+        }
+        if u64::from(whole.width()) * u64::from(whole.height()) <= WHOLE {
+            return vec![whole];
+        }
+        rows.into_values().map(|r| r.intersect(&bounds)).filter(|r| !r.is_empty()).collect()
+    }
+
     /// Final coverage over `r`, one value per pixel in rows (as [`dense_coverage`](Self::dense_coverage)
     /// over its bounds).
     pub fn coverage_in(&self, r: Rect) -> Vec<f32> {

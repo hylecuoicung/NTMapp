@@ -320,8 +320,14 @@ pub fn validate(masks: &[LocalMask]) -> Result<(), String> {
 /// Develops `masks` over `px` (`w` × `h`, straight RGBA, already globally developed with the same
 /// `inputs`). Alpha is never touched. `float` is the document's depth, as for the global develop.
 pub fn apply(px: &mut [[f32; 4]], w: usize, h: usize, masks: &[LocalMask], inputs: &DevelopInputs, float: bool) {
+    apply_until(px, w, h, masks, inputs, float, &|| false);
+}
+
+/// [`apply`], asking `stop` before each stage of each mask's develop: `false` when it ended early, with `px` part-way
+/// and not to be shown.
+pub fn apply_until(px: &mut [[f32; 4]], w: usize, h: usize, masks: &[LocalMask], inputs: &DevelopInputs, float: bool, stop: &dyn Fn() -> bool) -> bool {
     if w == 0 || px.len() != w.saturating_mul(h) {
-        return;
+        return true;
     }
     for m in masks.iter().take(MAX_MASKS) {
         if m.is_neutral() {
@@ -332,7 +338,9 @@ pub fn apply(px: &mut [[f32; 4]], w: usize, h: usize, masks: &[LocalMask], input
             continue;
         }
         let mut developed = px.to_vec();
-        super::develop(&mut developed, w, h, &local, inputs, float);
+        if !super::develop_until(&mut developed, w, h, &local, inputs, float, stop) {
+            return false;
+        }
         let field = m.field(w, h);
         let amount = bounded(m.amount, 0.0, 100.0, 0.0) / 100.0;
         par_rows(px, w, 1, |y, row| {
@@ -348,6 +356,7 @@ pub fn apply(px: &mut [[f32; 4]], w: usize, h: usize, masks: &[LocalMask], input
             }
         });
     }
+    true
 }
 
 #[cfg(test)]
@@ -521,6 +530,23 @@ mod tests {
         assert_eq!(with[8 * w + 8], without[8 * w + 8], "the middle is outside the inverted mask");
         assert!(with[0][0] < without[0][0], "the corner is darkened by the local −1 stop");
         assert!(with.iter().all(|q| q[3] == 0.7));
+    }
+
+    #[test]
+    fn a_stopped_develop_ends_between_the_masks() {
+        let (w, h) = (24, 16);
+        let masks = vec![exposure_mask(MaskShape::Linear, 1.0); 4];
+        let run = |allowed: usize| {
+            let asked = std::cell::Cell::new(0);
+            let done = apply_until(&mut grey(w, h, 0.4), w, h, &masks, &DevelopInputs::default(), false, &|| {
+                asked.set(asked.get() + 1);
+                asked.get() > allowed
+            });
+            (done, asked.get())
+        };
+        let (done, all) = run(usize::MAX);
+        assert!(done, "never stopped: every mask is developed");
+        assert_eq!(run(all / 2), (false, all / 2 + 1), "stopped half-way: nothing is developed after that");
     }
 
     #[test]

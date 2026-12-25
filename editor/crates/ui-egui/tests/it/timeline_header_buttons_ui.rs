@@ -2,7 +2,7 @@
 //! has two lines, its buttons on the upper one and the track's name under them: every button takes a click where it is
 //! drawn, and a double click on the name's line still changes the track's height.
 
-use crate::support::{Drive, Launch, driver};
+use crate::support::{Drive, Launch, builder, demo_session, driver};
 use filmcraft_project::Sequence;
 use serde_json::json;
 
@@ -47,7 +47,8 @@ fn the_buttons_on_the_upper_line_of_a_track_header_take_their_clicks() {
 
 #[test]
 fn a_double_click_under_the_buttons_of_a_track_header_changes_the_tracks_height() {
-    let mut d = Driver::demo();
+    // Frames as on a display: at the harness's own quarter of a second the two presses are two single clicks.
+    let mut d = Driver::open(demo_session(), builder().with_step_dt(1.0 / 60.0));
     let (height, shown) = (d.app().ui.timeline.video_track_h, d.read(|q| q.video_tracks[0].enabled));
     d.click_column("timeline.track.V1.enabled", LINE, 2);
     assert_ne!(d.app().ui.timeline.video_track_h, height, "the track's height changes");

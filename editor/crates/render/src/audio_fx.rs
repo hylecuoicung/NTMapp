@@ -379,6 +379,25 @@ fn run(chain: &mut Chain, item: &TrackItem, in0: i64, input: &mut [Vec<f32>], sr
     }
 }
 
+/// How much of a clip's head DeNoise learns its noise floor from: the time it looks for the floor in.
+const LEARN_S: f64 = 1.6;
+
+/// NTMapp: before a chain that starts at the head of a clip plays, the noise floor of its DeNoise
+/// effects is learned from the head itself. Before the clip there is only digital silence, and with
+/// that for a floor the first second and a half after every cut stayed noisy (upstream issue #6673).
+fn learn(fx: &mut [Box<dyn AudioEffect>], item: &TrackItem, start: i64, sr: u32, width: usize, latency: usize, read: &dyn Fn(i64, usize) -> Vec<Vec<f32>>) {
+    let act = active(item);
+    let fresh = |m: &Mapping| filmcraft_audio_dsp::create_effect(m.dsp, sr as f32, width);
+    let mut learner = Chain { fx: act.iter().filter_map(|(_, m)| fresh(m)).collect(), latency, next_out: start };
+    let mut head = read(start, (LEARN_S * f64::from(sr)) as usize);
+    run(&mut learner, item, start, &mut head, sr);
+    for (d, mut learned) in fx.iter_mut().zip(learner.fx) {
+        if learned.reset_learned() {
+            *d = learned;
+        }
+    }
+}
+
 /// Process the item's audio for timeline samples `[a0, a0 + n)`. `read(x0, len)` returns the clip's
 /// raw planar audio (2 channels, or 6 on a 5.1 track) for timeline samples `[x0, x0 + len)`
 /// (silence outside the clip).
@@ -417,8 +436,12 @@ pub(crate) fn process_for_source(
                 }
             }
             let latency = fx.iter().map(|d| d.latency()).sum::<usize>();
-            let chain = Chain { fx, latency, next_out: a0 - pre as i64 };
             let x0 = a0 - pre as i64;
+            let start = item.start.to_units_floor(i64::from(sr));
+            if x0 < start && act.iter().any(|(_, m)| m.dsp == "denoise") {
+                learn(&mut fx, item, start, sr, width, latency, read);
+            }
+            let chain = Chain { fx, latency, next_out: x0 };
             (chain, read(x0 + latency as i64, pre + n), pre)
         }
     };
