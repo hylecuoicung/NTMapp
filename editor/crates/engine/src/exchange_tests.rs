@@ -68,11 +68,11 @@ fn open_project_keeps_the_open_project_when_the_embedded_sound_cannot_be_written
     // where the sound would go: a file has the name of its folder
     let mut probe = Session::default();
     let r = probe.execute("file.import", json!({"path": text(&document)})).unwrap();
-    let sound = probe.project.items.values().filter_map(|i| match &i.as_media()?.media {
+    let mut sound = probe.project.items.values().filter_map(|i| match &i.as_media()?.media {
         filmcraft_project::MediaRef::File { path } if path.ends_with(".wav") => Some(std::path::PathBuf::from(path)),
         _ => None,
     });
-    let sound = sound.last().unwrap_or_else(|| panic!("no embedded sound: {r}"));
+    let sound = sound.next_back().unwrap_or_else(|| panic!("no embedded sound: {r}"));
     let folder = sound.parent().unwrap();
     assert_ne!(folder, d.as_path(), "it goes into a folder of its own");
     std::fs::remove_dir_all(folder).unwrap();

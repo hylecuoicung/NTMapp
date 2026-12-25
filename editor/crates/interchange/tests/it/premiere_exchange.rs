@@ -136,10 +136,10 @@ fn retimed_clips_count_their_own_frames_and_so_does_their_sound() {
     let remaps = |c: &Node| {
         c.descendants()
             .filter(|n| n.has_tag_name("mediatype") && n.parent().is_some_and(|e| text(e, &["effectid"]) == "timeremap"))
-            .filter_map(|n| n.text())
+            .filter_map(|n| n.text().map(str::to_string))
             .collect::<Vec<_>>()
     };
-    assert_eq!((remaps(&video[0][1]), remaps(&audio[1][1])), (vec!["video"], vec!["audio"]), "{xml}");
+    assert_eq!((remaps(&video[0][1]), remaps(&audio[1][1])), (vec!["video".to_string()], vec!["audio".to_string()]), "{xml}");
 
     let back = read(&xml);
     let q = only_seq(&back);
@@ -424,7 +424,10 @@ fn a_clip_of_a_file_with_more_channels_is_a_pair_of_the_two_it_plays() {
 /// The first pair of a 5.1 file is its left and right, not all six channels folded into two.
 #[test]
 fn a_pair_of_a_file_with_six_channels_plays_those_two() {
-    let halves = |n| half_track(n, &half(n, ("a", "b"), 0, if n == 1 { &file(6) } else { "<file id=\"file-1\"/>" }, Some(n as u32)));
+    let halves = |n| {
+        let file = if n == 1 { file(6) } else { "<file id=\"file-1\"/>".into() };
+        half_track(n, &half(n, ("a", "b"), 0, &file, Some(n as u32)))
+    };
     let back = read(&document("", &(halves(1) + &halves(2))));
     let sides: Vec<_> = track_clips(&back.project, only_seq(&back), TrackKind::Audio).iter().map(|c| c.source_channels.clone()).collect();
     assert_eq!(sides, [[0, 1]]);
