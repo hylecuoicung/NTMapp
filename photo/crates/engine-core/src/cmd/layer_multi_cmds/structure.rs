@@ -353,9 +353,11 @@ pub(crate) fn merge_down_target(doc: &Document, id: LayerId) -> std::result::Res
     let Some(below) = below else { return Err("no layer below to merge into") };
     let (Some(upper), Some(lower)) = (doc.layer(id), doc.layer_at(&below)) else { return Err("no layer below to merge into") };
     let locks = doc.effective_locks(lower.id);
+    // What merges into a clipped layer is clipped with it: under a hidden base it would vanish from the picture.
+    let base_hidden = lower.clipped && !upper.clipped && crate::clip_group::base_of(doc, lower.id).and_then(|b| doc.layer(b)).is_some_and(|b| !b.visible);
     if !upper.visible {
         Err("the layer is hidden")
-    } else if !lower.visible {
+    } else if !lower.visible || base_hidden {
         Err("the layer below is hidden")
     } else if matches!(lower.content, LayerContent::Adjustment(_)) {
         Err("the layer below is an adjustment layer")

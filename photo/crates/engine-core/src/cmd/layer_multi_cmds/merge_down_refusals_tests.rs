@@ -51,6 +51,15 @@ type Case = (&'static str, fn(&mut Session, LayerId, LayerId), &'static str);
 
 const REFUSED: &[Case] = &[
     ("the layer below is hidden", |s, below, _| hide(s, below), "the layer below is hidden"),
+    (
+        "the layer below is clipped to a hidden one",
+        |s, below, _| {
+            s.execute("layer.createClippingMask", json!({})).unwrap();
+            hide(s, below);
+            paint(s, "Note", Rect::new(10, 10, 20, 20), [0.0, 1.0, 0.0, 1.0]);
+        },
+        "the layer below is hidden",
+    ),
     ("the active layer is hidden", |s, _, top| hide(s, top), "the layer is hidden"),
     (
         "an adjustment layer is below",
