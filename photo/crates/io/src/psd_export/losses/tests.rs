@@ -174,3 +174,57 @@ fn type_in_a_shape_stays_type_and_is_no_loss() {
     assert!(matches!(&back.layers[0].content, LayerContent::Text(t) if t.text == "words"), "{:?}", back.layers[0].content);
     assert!(lost(&doc).is_empty(), "{:?}", lost(&doc));
 }
+
+/// NTMapp: a save that becomes the document's own file fails when a linked file is gone, also one inside another smart
+/// object; a copy writes the layer's pixels and says so.
+#[test]
+fn a_missing_linked_file_fails_the_save_of_the_documents_own_file() {
+    let format = document().pixel_format();
+    let linked = |path: &str| {
+        let mut pixels = photocraft_doc::Surface::new(format);
+        pixels.fill_rect(photocraft_doc::Rect::new(0, 0, 4, 4), &[1.0, 0.0, 0.0, 1.0]);
+        let mut sm = SmartObject::new(SmartSource::Linked { path: path.into() }, Affine::IDENTITY, Some(pixels));
+        sm.smart_filters.push(filter("filter.blur.gaussianBlur", json!({"radius": 2.0}), BlendMode::Normal));
+        Layer::new("Photo", LayerContent::Smart(sm))
+    };
+    let dir = std::env::temp_dir().join(format!("pc-linked-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let there = dir.join("there.png");
+    std::fs::write(&there, crate::export(&filled(), "there.png", &Default::default()).unwrap().bytes).unwrap();
+    let gone = dir.join("gone.png");
+    let own = crate::ExportOptions { require_linked_files: true, tiff_layers: true, ..Default::default() };
+    let copy = crate::ExportOptions { require_linked_files: false, ..own.clone() };
+    for name in ["x.psd", "x.tif"] {
+        for nested in [false, true] {
+            let doc = |path: &std::path::Path| {
+                let mut doc = document();
+                doc.layers.push(linked(&path.to_string_lossy()));
+                if !nested {
+                    return doc;
+                }
+                let bytes = photocraft_format::save_to_bytes(&doc, &Default::default()).unwrap();
+                let source = SmartSource::Embedded { file_name: "outer.pcraft".into(), bytes: Arc::new(bytes) };
+                let mut outer = document();
+                outer.layers.push(Layer::new("Outer", LayerContent::Smart(SmartObject::new(source, Affine::IDENTITY, None))));
+                outer
+            };
+            crate::export(&doc(&there), name, &own).unwrap();
+            match crate::export(&doc(&gone), name, &own) {
+                Err(crate::IoError::LinkedFile(why)) => assert!(why.contains("Photo") && why.contains("gone.png"), "{why}"),
+                other => panic!("{name}, nested {nested}: {:?}", other.map(|r| r.warnings)),
+            }
+            let written = crate::export(&doc(&gone), name, &copy).unwrap();
+            assert!(written.warnings.iter().any(|w| w.contains("written as pixels")), "{:?}", written.warnings);
+        }
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A document with one layer of colour.
+fn filled() -> Document {
+    let mut doc = document();
+    let mut layer = Layer::raster("Colour", doc.pixel_format());
+    layer.surface_mut().unwrap().fill_rect(doc.bounds(), &[0.2, 0.4, 0.6, 1.0]);
+    doc.layers.push(layer);
+    doc
+}

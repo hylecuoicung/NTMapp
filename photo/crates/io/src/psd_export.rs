@@ -107,6 +107,9 @@ pub struct PsdExportOptions {
     /// off, since a stored path is document data rather than a granted file: such a layer is
     /// then written as pixels, with a warning.
     pub read_linked_files: bool,
+    /// NTMapp: fail with [`crate::IoError::LinkedFile`] when a linked smart object's file can't be read, instead of
+    /// writing the layer as pixels: for a save that becomes the document's own file. Off by default.
+    pub require_linked_files: bool,
     /// Park each encoded channel on the scratch disk, not in memory, when the document's raw
     /// pixel bytes (layers and composite) reach this and spilling is on (`None`: never). The
     /// save then holds the file model's structure, not a second copy of its pixels (#5333).
@@ -126,6 +129,7 @@ impl Default for PsdExportOptions {
             maximize_compatibility: true,
             document_path: None,
             read_linked_files: true,
+            require_linked_files: false,
             stage_on_scratch_from: None,
             embed_icc: true,
         }
@@ -145,6 +149,10 @@ struct Ex<'c> {
     document: Option<std::path::PathBuf>,
     /// Whether linked files may be read and embedded ([`PsdExportOptions::read_linked_files`]).
     read_linked_files: bool,
+    /// NTMapp: whether a linked file that can't be read fails the save ([`PsdExportOptions::require_linked_files`]).
+    require_linked_files: bool,
+    /// The first linked smart object that had to be written as pixels against [`Self::require_linked_files`].
+    lost_link: Option<String>,
     /// Character/paragraph styles written into every type layer's engine data.
     text_styles: photocraft_doc::TextStyles,
     mask_fmt: PixelFormat,
@@ -794,6 +802,7 @@ impl Ex<'_> {
         let src = match self.smart_source(sm, template.as_ref()) {
             Ok(s) => s,
             Err(e) => {
+                self.note_lost_link(l, sm, template.as_ref(), &e);
                 raw.retain(|(k, _)| !matches!(k, b"SoLd" | b"PlLd" | b"SoLE"));
                 self.warnings.push(format!("layer \"{}\": smart object written as pixels ({e})", l.name));
                 return;
@@ -936,6 +945,16 @@ impl Ex<'_> {
             }
         }
         self.warnings.extend(warnings.into_iter().map(|w| if w.starts_with("layer ") { w } else { format!("layer \"{}\": {w}", l.name) }));
+    }
+
+    /// NTMapp: notes that `sm` can only be written as pixels, for `why`, when its file on disk was required.
+    fn note_lost_link(&mut self, l: &Layer, sm: &photocraft_doc::SmartObject, template: Option<&crate::smart_map::Placed>, why: &str) {
+        let photocraft_doc::SmartSource::Linked { path } = &sm.source else { return };
+        // A link the file itself holds (an opened PSD's) isn't one to a file on disk.
+        let in_file = self.smart.known.contains(path) || template.is_some_and(|t| t.idnt == *path);
+        if self.require_linked_files && self.lost_link.is_none() && !in_file {
+            self.lost_link = Some(format!("layer \"{}\": {why}", l.name));
+        }
     }
 
     /// Whether a CS2 placed layer (`PlLd` with no `SoLd`, #2465) no longer matches its record:
@@ -1123,11 +1142,24 @@ impl Ex<'_> {
             let doc = photocraft_format::load_from_bytes(bytes).map_err(|e| format!("its contents can't be read: {e}"))?;
             let (file, warnings) = document_to_psd_nested(
                 &doc,
-                &PsdExportOptions { force_psb: true, document_path: self.document.clone(), read_linked_files: self.read_linked_files, ..Default::default() },
+                &PsdExportOptions {
+                    force_psb: true,
+                    document_path: self.document.clone(),
+                    read_linked_files: self.read_linked_files,
+                    require_linked_files: self.require_linked_files,
+                    ..Default::default()
+                },
                 self.smart.depth + 1,
                 &Interrupt::NONE,
             )
-            .map_err(|e| format!("its annotations cannot be written: {e}"))?;
+            .map_err(|e| match e {
+                crate::IoError::LinkedFile(lost) => {
+                    let lost = format!("smart object {file_name}: {lost}");
+                    self.lost_link.get_or_insert_with(|| lost.clone());
+                    lost
+                }
+                e => format!("its annotations cannot be written: {e}"),
+            })?;
             let data = file.to_bytes().map_err(|e| format!("its contents can't be written: {e}"))?;
             let stem = file_name.rsplit_once('.').map_or(file_name, |(a, _)| a);
             self.warnings.extend(warnings.into_iter().map(|w| format!("smart object {stem}: {w}")));

@@ -592,6 +592,8 @@ impl PhotocraftApp {
     /// `None` when the save went to a background job (#2017), which finishes it in
     /// [`jobs_ui::tick`].
     pub(crate) fn write_document(&mut self, path: String, settings: &ExportSettings, copy: bool) -> Result<Option<(String, Vec<String>)>, String> {
+        // NTMapp: the document's own file is never replaced by one that lost a linked smart object.
+        let settings = &ExportSettings { require_linked_files: !copy, ..settings.clone() };
         if self.background_jobs
             && let Some(save) = self.services.save_file.clone()
         {
