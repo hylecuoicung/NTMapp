@@ -57,7 +57,7 @@ jobs:
           sudo fallocate -l 10G /mnt/pictures-swap && sudo chmod 600 /mnt/pictures-swap
           sudo mkswap -q /mnt/pictures-swap && sudo swapon /mnt/pictures-swap
       - name: Install Rust
-        run: rustup toolchain install stable --profile minimal -c clippy -c rustfmt && rustup show active-toolchain
+        run: rustup toolchain install && rustup show active-toolchain
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest@0.9.150
