@@ -36,10 +36,16 @@ fn lists_open(h: &App) -> usize {
     craft::ui::runtime::overlay::open_popups(&h.ctx).len()
 }
 
+/// Opens the bar's Interpolation list with a click. In a wide interface font, as Windows has, the bar is longer than
+/// this window and the list stands past its edge until the bar is scrolled.
 fn open_interpolation(h: &mut App) {
-    h.query_all_by_label("Interpolation").next().expect("the bar's Interpolation list").click();
+    h.query_all_by_label("Interpolation").next().expect("the bar's Interpolation list").scroll_to_me();
     h.run_steps(6);
-    assert_eq!(lists_open(h), 1, "the list opens on a click");
+    let list = h.query_all_by_label("Interpolation").next().expect("the list is still in the bar");
+    let at = list.rect();
+    list.click();
+    h.run_steps(6);
+    assert_eq!(lists_open(h), 1, "the list at {at:?} opens on a click");
 }
 
 fn pick_interpolation(h: &mut App, entry: &str) {
