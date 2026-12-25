@@ -290,10 +290,11 @@ fn random_edit(s: &Session, dice: &mut Dice, item: ItemId) -> (&'static str, Val
 /// frames, nothing overlaps and linked sound keeps the edges of its picture.
 #[test]
 fn random_edits_keep_every_picture_on_frames() {
+    let mut wrong = Vec::new();
     for (n, fps) in RATES.into_iter().enumerate() {
         for seed in 1..=12_u64 {
             let mut s = Session::default();
-            let mut dice = Dice(seed * 0x9E37_79B9_7F4A_7C15 + n as u64);
+            let mut dice = Dice(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ n as u64);
             // the clipboard comes from a sequence of another rate, or of this one
             three_clips(&mut s, RATES[dice.below(3) as usize]);
             s.execute("edit.selectAll", json!({})).unwrap();
@@ -315,9 +316,16 @@ fn random_edits_keep_every_picture_on_frames() {
                 changed += usize::from(s.project != before);
                 done.push(format!("{command} {p} -> {answer:?}"));
                 let faults = faults(&s);
-                assert!(faults.is_empty(), "{fps} fps, seed {seed}: {faults:?} after\n{}\n{:?}", done.join("\n"), frames(&s));
+                if !faults.is_empty() {
+                    let last = done.split_off(done.len().saturating_sub(3)).join("\n");
+                    wrong.push(format!("{fps} fps, seed {seed}: {faults:?} after\n{last}\n{:?}", frames(&s)));
+                    break;
+                }
             }
-            assert!(changed > 15, "{fps} fps, seed {seed}: only {changed} edits did something:\n{}", done.join("\n"));
+            if wrong.is_empty() && changed <= 15 {
+                wrong.push(format!("{fps} fps, seed {seed}: only {changed} edits did something:\n{}", done.join("\n")));
+            }
         }
     }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n\n"));
 }
