@@ -600,8 +600,12 @@ fn profile_cancel_cancels_whole_queue_including_memory_prompts() {
         },
     );
 
+    // NTMapp: a file of the same set that waits for its turn.
+    app.jobs.pending_opens.push_back(crate::jobs_ui::PendingOpen { path: "/photos/waiting.png".into(), slot: None, order: None });
+
     let r = crate::open_prompt::answer(&mut app, None).unwrap();
-    assert_eq!(r["cancelled"], 2, "both held open and memory prompt dropped");
+    assert_eq!(r["cancelled"], 3, "held open, memory prompt and waiting file dropped");
+    assert!(app.jobs.pending_opens.is_empty(), "no file opens after Cancel");
     assert!(app.held_opens.is_empty());
     assert!(app.held_memory_prompts.is_empty());
     assert!(app.prompt_order.is_empty());

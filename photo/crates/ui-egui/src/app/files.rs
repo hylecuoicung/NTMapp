@@ -533,8 +533,8 @@ impl PhotocraftApp {
     /// whether it gets its real merged image. Ask When Saving has no dialog here yet, so it saves
     /// both, as Photoshop's checkboxes start on. Save Full-Size Composite in .pcraft Files decides
     /// whether a `.pcraft` save also writes `composite/full.png`. A JPEG or WebP is written the way the active
-    /// document's file was (its JPEG quality, a WebP lossy at its quality or lossless), as
-    /// Photoshop's Save and Save As options start there.
+    /// document's file was (its JPEG quality and full colour, a WebP lossy at its quality or
+    /// lossless), as Photoshop's Save and Save As options start there.
     pub(crate) fn save_settings(&self) -> ExportSettings {
         let file_handling = &self.session.prefs().file_handling;
         let previews = file_handling.image_previews != photocraft_engine::prefs::Ask::Never;
@@ -548,6 +548,7 @@ impl PhotocraftApp {
         if let Some(st) = self.session.active() {
             let e = &st.doc.file_encoding;
             settings.jpeg_quality = e.jpeg_quality.map(|q| q.clamp(1, 100));
+            settings.jpeg_chroma_subsampling = e.jpeg_full_chroma != Some(true);
             settings.webp_lossless = e.webp_lossless.unwrap_or(settings.webp_lossless);
             settings.webp_quality = e.webp_quality.map(|q| q.min(100));
             settings.document_path = st.path.as_deref().map(std::path::PathBuf::from);
@@ -563,7 +564,7 @@ impl PhotocraftApp {
         // is written as a copy, as in Photoshop: the document keeps its file, so Save still
         // writes the layered original and the edits stay unsaved (#2550).
         // An OpenRaster file that can't hold everything (adjustment layers, styles…) is a copy too,
-        // and so is a PSD (a smart filter it has no form for), so the editable document isn't
+        // and so is a PSD (a blend mode it has no form for), so the editable document isn't
         // marked saved after losing them (#3806).
         let st = self.session.active().ok_or("no document")?;
         let tiff = |p: &str| matches!(photocraft_engine::file_cmds::extension(p).as_deref(), Some("tif" | "tiff"));
@@ -827,7 +828,7 @@ impl PhotocraftApp {
             let state = self.session.active().ok_or("no document")?;
             // As File › Save: without `path` only a layered file is written back (#416).
             path.or_else(|| state.path.clone().filter(|p| photocraft_engine::file_cmds::holds_at(&state.doc, p))).ok_or(
-                "pass `path`: a save without one writes back only to the document's own PSD, PSB, .pcraft or OpenRaster file, and only when it holds everything (OpenRaster has no adjustment layers, styles or masks; PSD lacks some smart filters and blend modes)",
+                "pass `path`: a save without one writes back only to the document's own PSD, PSB, .pcraft or OpenRaster file, and only when it holds everything (OpenRaster has no adjustment layers, styles or masks; PSD lacks some blend modes)",
             )?
         };
         let reply = |path: &str, warnings: &[String]| json!({"path": path, "warnings": warnings});

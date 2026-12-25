@@ -944,6 +944,33 @@ fn files_dropped_past_the_job_limit_wait_and_open() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// NTMapp: a large set, picked or dropped, never takes every job slot, so other work still starts while it opens.
+#[test]
+fn a_large_set_leaves_job_slots_for_other_work() {
+    let names: Vec<String> = (0..40).map(|i| format!("img{i:02}.png")).collect();
+    let (dir, paths) = files("slots-left", &names.iter().map(String::as_str).collect::<Vec<_>>(), &png_bytes(40, 40));
+    let (mut app, _) = app_with(Vec::new());
+    let ctx = app.ctx().clone();
+    app.background_jobs = true;
+    let (picked, dragged) = paths.split_at(20);
+    app.open_paths(picked);
+    assert!(app.session.job_slot_free(), "a slot is left at the start");
+    let t = std::time::Instant::now();
+    while !app.jobs.pending_opens.is_empty() {
+        assert!(t.elapsed() < std::time::Duration::from_secs(30), "not done after 30 s");
+        crate::jobs_ui::tick(&mut app, &ctx);
+        assert!(app.jobs.opens.len() <= crate::jobs_ui::OPENS_AT_ONCE, "and while the waiting files follow");
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    tick_until(&mut app, &ctx, |app| app.jobs.opens.is_empty());
+    let drops = dragged.iter().map(|p| dropped(p.clone(), Err("read from the path".into()))).collect();
+    app.open_dropped(&ctx, drops, DropTo::Window);
+    assert!(app.session.job_slot_free(), "nor does a drop take them all");
+    tick_until(&mut app, &ctx, |app| app.jobs.pending_opens.is_empty() && app.jobs.opens.is_empty());
+    assert_eq!(app.session.documents().len(), names.len(), "every file opened");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Cancelling the place says so, places nothing and goes on with the queue.
 #[test]
 fn cancelling_a_background_place_continues_the_queue() {
@@ -1206,8 +1233,9 @@ fn closing_the_document_while_its_file_is_placed_places_nothing_elsewhere() {
     assert_eq!((layer_count(&app), history_steps(&app)), (b_layers, b_steps));
 }
 
-/// Without background jobs too: leaving A's Free Transform for B cancels that place (#1099) and A's
-/// next file waits for A instead of going into B.
+// NTMapp: from upstream #23077.
+/// Without background jobs too: leaving A's Free Transform for B applies that place in A (#9735)
+/// and A's next file waits for A instead of going into B.
 #[test]
 fn inline_drops_stay_with_their_document_when_the_tab_changes() {
     let mut app = app_with_canvas();
@@ -1227,7 +1255,7 @@ fn inline_drops_stay_with_their_document_when_the_tab_changes() {
     app.sync_views();
     app.place_next_dropped(&ctx);
     assert_eq!(app.ui.transform.as_ref().and_then(|t| t.made), Some(crate::state::MadeLayer::Place));
-    assert_eq!(layer_count(&app), layers + 1, "the first was cancelled by leaving it, the second placed");
+    assert_eq!(layer_count(&app), layers + 2, "the first was applied in A on leaving it, the second placed");
     let st = app.session.active().unwrap();
     assert_eq!(st.doc.layer(st.active_layer.unwrap()).unwrap().name, "second");
 }
