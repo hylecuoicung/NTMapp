@@ -181,6 +181,15 @@ fn connect_ai_apps_registers_the_editor_and_replaces_damaged_settings_only_when_
     d.frames(3);
     assert_eq!(r["connected"], json!([{"app": "codex", "path": toml}]), "the TOML file already had the entry");
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "{ \"preferences\": {} } }", "left as it was");
+    // Enter and Escape close the window: only the Replace button replaces
+    for key in ["Enter", "Escape"] {
+        d.ok("ui.key", json!({"key": key}));
+        d.frames(3);
+        assert!(d.app().ui.ai_connect.is_none(), "{key} closes it");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "{ \"preferences\": {} } }", "{key} replaces nothing");
+        d.ok("ui.menu.invoke", json!({"id": "help.connectAiApps", "params": params}));
+        d.frames(3);
+    }
     d.click("aiConnect.replace");
     let report = d.app().ui.ai_connect.clone().unwrap();
     assert_eq!((report.connected.len(), report.broken.len()), (2, 0));
