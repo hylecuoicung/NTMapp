@@ -188,6 +188,26 @@ fn escape_in_a_dialogs_field_still_cancels_the_dialog() {
     assert_eq!(steps(&h), before, "and changes nothing");
 }
 
+/// Tab onto a dialog's check box, then Enter: it switched the box, and the dialog stayed open. Space switches it.
+#[test]
+fn enter_on_a_dialogs_check_box_presses_ok() {
+    let mut h = app(Tool::Move);
+    let steps = |h: &H| h.state().session.active().expect("a document").history.past_len();
+    let before = steps(&h);
+    crate::dialogs::open_command_dialog(h.state_mut(), "filter.blur.gaussianBlur", "Gaussian Blur").expect("the dialog opens");
+    h.run_steps(6);
+    let on = |h: &H| h.get_by_role_and_label(Role::CheckBox, "Preview").accesskit_node().toggled();
+    let first = on(&h);
+    h.get_by_role_and_label(Role::CheckBox, "Preview").focus();
+    h.run_steps(3);
+    press(&mut h, Key::Space);
+    assert_ne!(on(&h), first, "Space switches the box");
+    press(&mut h, Key::Enter);
+    h.run_steps(30);
+    assert!(!h.state().dialog_open(), "Enter presses OK");
+    assert_eq!(steps(&h), before + 1, "and the filter is applied");
+}
+
 fn box_top(h: &H) -> f64 {
     h.state().ui.transform.as_ref().expect("Free Transform is open").session.quad()[0].y
 }

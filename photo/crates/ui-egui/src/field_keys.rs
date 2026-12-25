@@ -19,12 +19,11 @@
 //! as the rows keep them while a box is open (`panels::layers_arrows_to_tool`).
 
 use craft::draw::ui::crop::CropSizeFields;
-use craft::ui::runtime::focus::{self, KeepKeys};
 use craft::ui::runtime::{keys, measure, overlay};
 use egui::{Context, Event, Id, Key, RawInput, ViewportId};
 
 use crate::PhotocraftApp;
-use crate::crop_ui::enter::{pressed, to_canvas};
+use crate::crop_ui::enter::{self, elsewhere, pressed, to_canvas};
 
 /// What the frames before this one saw.
 #[derive(Clone, Default)]
@@ -70,16 +69,6 @@ impl Kept {
     }
 }
 
-/// Something in front of the picture and the panels has the keyboard, or the type being edited.
-fn elsewhere(app: &PhotocraftApp) -> bool {
-    app.ui.chrome.home.is_some()
-        || app.dialog_open()
-        || app.ui.text_edit.is_some()
-        || app.ui.palette.open
-        || app.ui.canvas_tool_menu.is_some()
-        || app.ui.brush_picker.is_some()
-}
-
 /// A menu, a list or a popover is open. The flyout of a panel collapsed to its icon is a popup to the framework too; here
 /// it is a panel, unless it closes when the keyboard leaves it (Auto-Collapse Iconic Panels).
 fn popup_open(app: &PhotocraftApp, ctx: &Context) -> bool {
@@ -89,9 +78,7 @@ fn popup_open(app: &PhotocraftApp, ctx: &Context) -> bool {
 
 /// The field of one line that has the keyboard. Enter in a text of several lines is a line break.
 fn one_line_field(ctx: &Context) -> Option<Id> {
-    let lines = |keep: KeepKeys| matches!(keep, KeepKeys::BlockArrows | KeepKeys::Tab);
-    let one_line = ctx.text_edit_focused() && !focus::focused_rec(ctx).is_some_and(|rec| lines(rec.stop.keys.keep));
-    ctx.memory(|memory| memory.focused()).filter(|_| one_line)
+    ctx.memory(|memory| memory.focused()).filter(|_| enter::one_line_field(ctx))
 }
 
 /// Whether this frame's Escape is for a field of a bar or a panel, which gives the keyboard up with it.
