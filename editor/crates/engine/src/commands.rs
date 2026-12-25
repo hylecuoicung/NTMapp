@@ -4640,6 +4640,8 @@ fn reset_params(e: &mut filmcraft_project::EffectInstance, only: Option<&str>, f
     let Some(d) = e.def() else { return false };
     let mut fresh = d.instance();
     resolve_auto_points(&mut fresh, if d.intrinsic { frame } else { source }, source);
+    // NTMapp: keyframes of Time Remapping are not played: a reset takes them away instead of adding one
+    let keeps_keys = !e.is_time_remap();
     let mut any = false;
     for (id, prm) in fresh.params {
         if only.is_some_and(|o| o != id) {
@@ -4647,7 +4649,7 @@ fn reset_params(e: &mut filmcraft_project::EffectInstance, only: Option<&str>, f
         }
         any = true;
         match e.params.get_mut(&id) {
-            Some(old) if old.is_animated() => old.set_at(mt, prm.value),
+            Some(old) if keeps_keys && old.is_animated() => old.set_at(mt, prm.value),
             _ => {
                 e.params.insert(id, prm);
             }
