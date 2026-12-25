@@ -944,6 +944,33 @@ fn files_dropped_past_the_job_limit_wait_and_open() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// NTMapp: a large set, picked or dropped, never takes every job slot, so other work still starts while it opens.
+#[test]
+fn a_large_set_leaves_job_slots_for_other_work() {
+    let names: Vec<String> = (0..40).map(|i| format!("img{i:02}.png")).collect();
+    let (dir, paths) = files("slots-left", &names.iter().map(String::as_str).collect::<Vec<_>>(), &png_bytes(40, 40));
+    let (mut app, _) = app_with(Vec::new());
+    let ctx = app.ctx().clone();
+    app.background_jobs = true;
+    let (picked, dragged) = paths.split_at(20);
+    app.open_paths(picked);
+    assert!(app.session.job_slot_free(), "a slot is left at the start");
+    let t = std::time::Instant::now();
+    while !app.jobs.pending_opens.is_empty() {
+        assert!(t.elapsed() < std::time::Duration::from_secs(30), "not done after 30 s");
+        crate::jobs_ui::tick(&mut app, &ctx);
+        assert!(app.jobs.opens.len() <= crate::jobs_ui::OPENS_AT_ONCE, "and while the waiting files follow");
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    tick_until(&mut app, &ctx, |app| app.jobs.opens.is_empty());
+    let drops = dragged.iter().map(|p| dropped(p.clone(), Err("read from the path".into()))).collect();
+    app.open_dropped(&ctx, drops, DropTo::Window);
+    assert!(app.session.job_slot_free(), "nor does a drop take them all");
+    tick_until(&mut app, &ctx, |app| app.jobs.pending_opens.is_empty() && app.jobs.opens.is_empty());
+    assert_eq!(app.session.documents().len(), names.len(), "every file opened");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Cancelling the place says so, places nothing and goes on with the queue.
 #[test]
 fn cancelling_a_background_place_continues_the_queue() {

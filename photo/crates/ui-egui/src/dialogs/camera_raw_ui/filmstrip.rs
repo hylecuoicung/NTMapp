@@ -482,6 +482,9 @@ pub(super) fn done(app: &mut PhotocraftApp, settings: &CameraRaw, raw: &RawOpen,
         app.ui.status_error = true;
         return json!({"done": false, "saved": []});
     }
+    // NTMapp: ratings and labels given here have no sidecar to go to either, and Done says so.
+    let marked = |raw: &RawOpen| !raw.trash && super::sidecar::shown_marks(&raw.marks) != super::sidecar::shown_marks(&raw.read_marks);
+    let marks_lost = ignore && (marked(raw) || others.clone().any(|held| marked(&held.raw)));
     let mut raws = vec![(raw.clone(), settings.clone(), shown_edited)];
     for held in others {
         let mut held_raw = held.raw.clone();
@@ -514,12 +517,12 @@ pub(super) fn done(app: &mut PhotocraftApp, settings: &CameraRaw, raw: &RawOpen,
     }
     app.ui.status = if !saved.is_empty() {
         crate::i18n::fmt(tl!("Saved RAW Develop settings to {file}"), &[("file", &saved.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", "))])
-    } else if stored.iter().all(|s| *s == Stored::Defaults) {
+    } else if !marks_lost && stored.iter().all(|s| *s == Stored::Defaults) {
         tl!("Nothing to save: these raws are at their default settings").to_string()
     } else {
         tl!("No settings saved: these raws can't keep a sidecar here").to_string()
     };
-    app.ui.status_error = saved.is_empty() && stored.contains(&Stored::Skipped);
+    app.ui.status_error = saved.is_empty() && (marks_lost || stored.contains(&Stored::Skipped));
     let mut saved: Vec<String> = saved.into_iter().cloned().collect();
     app.raw_shelf.clear();
     let marked: Vec<RawOpen> = raws.iter().filter(|(raw, _, _)| raw.trash).map(|(raw, _, _)| raw.clone()).collect();
@@ -543,7 +546,7 @@ pub(super) fn done(app: &mut PhotocraftApp, settings: &CameraRaw, raw: &RawOpen,
     app.sync_views();
     if !trashed.is_empty() {
         let moved = crate::i18n::fmt(tl!("Moved {files} to the trash"), &[("files", &trashed.join(", "))]);
-        app.ui.status = if stored.is_empty() { moved } else { format!("{}; {moved}", app.ui.status) };
+        app.ui.status = if stored.is_empty() && !marks_lost { moved } else { format!("{}; {moved}", app.ui.status) };
     }
     let not_trashed: Vec<&String> = kept.iter().map(|raw| &raw.name).collect();
     json!({"done": true, "saved": saved, "trashed": trashed, "notTrashed": not_trashed})
