@@ -2505,6 +2505,54 @@ fn export_commands_commit_the_open_transform() {
     }
 }
 
+/// An app with a square moved 8 px right by a Free Transform that is still open, and no printer to list.
+fn moved_square_to_print() -> (Box<PhotocraftApp>, egui::Context) {
+    use photocraft_engine::print_cmds::PrintExt;
+    let mut app = app_with_square(64, photocraft_geom::Rect::new(8, 8, 24, 24));
+    *app.session.printer_source_mut() = Some(std::sync::Arc::new(Vec::new));
+    app.background_jobs = false;
+    let ctx = app.ctx().clone();
+    begin(&mut app, &ctx).unwrap();
+    set_quad(&mut app, corners([16.0, 8.0, 32.0, 24.0]));
+    (app, ctx)
+}
+
+/// NTMapp: Print One Copy commits the open Free Transform first, as Save does, so the paper shows what the canvas
+/// does; a script is told to commit it.
+#[test]
+fn print_one_copy_prints_the_open_transform() {
+    let dir = tempfile::tempdir().unwrap();
+    let (one, shown) = (dir.path().join("one.pdf"), dir.path().join("shown.pdf"));
+    let (mut app, ctx) = moved_square_to_print();
+    // The settings to repeat write a file: nothing reaches a printer.
+    app.session.file_menu.last_print = Some(json!({"paper": "a4", "dryRun": true, "send": false, "output": one}));
+    assert!(app.run("file.printOneCopy", json!({})).is_err());
+    assert!(!one.exists());
+    crate::menus::invoke(&mut app, &ctx, "file.printOneCopy", json!({})).unwrap();
+    assert!(app.ui.transform.is_none(), "the transform is committed");
+    app.run("file.print", json!({"paper": "a4", "dryRun": true, "send": false, "output": shown})).unwrap();
+    assert!(std::fs::read(&one).unwrap() == std::fs::read(&shown).unwrap(), "the page holds the square where it was moved to");
+}
+
+/// NTMapp: Print, and Print One Copy before any print, open the Print dialog on the committed picture, also when the
+/// commit runs in the background: then once it has landed.
+#[test]
+fn the_print_dialog_opens_on_the_committed_transform() {
+    for id in ["file.print", "file.printOneCopy"] {
+        for background in [false, true] {
+            let (mut app, ctx) = moved_square_to_print();
+            app.background_jobs = background;
+            crate::menus::invoke(&mut app, &ctx, id, json!({})).unwrap();
+            land_jobs(&mut app);
+            assert!(app.ui.transform.is_none(), "{id} commits the transform (background: {background})");
+            let doc = &app.session.active().unwrap().doc;
+            let moved = photocraft_geom::Rect::new(16, 8, 32, 24);
+            assert!(doc.layers.iter().any(|layer| layer.surface().is_some_and(|s| s.content_bounds() == moved)), "{id} (background: {background})");
+            assert!(!app.framework.dialogs.is_empty(), "{id} opens the Print dialog (background: {background})");
+        }
+    }
+}
+
 /// #15548: Free Transform on an unturned, unskewed box shows the horizontal skew as "0", not "-0". The field's value
 /// reads the unit it draws after the number.
 #[test]
