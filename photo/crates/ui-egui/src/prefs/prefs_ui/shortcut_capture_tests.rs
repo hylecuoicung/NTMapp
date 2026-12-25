@@ -219,6 +219,57 @@ fn the_legacy_channel_checkbox_is_applied_by_ok_and_discarded_by_cancel() {
     }
 }
 
+/// NTMapp: Enter is OK on both tabs of Keyboard Shortcuts and Menus, and saves what was changed; Escape is Cancel.
+#[test]
+fn enter_is_ok_and_escape_is_cancel_on_both_tabs() {
+    for tab in [0, 1] {
+        for (key, saved) in [(Key::Enter, true), (Key::Escape, false)] {
+            let mut h = harness();
+            crate::prefs_ui::open_shortcuts(h.state_mut(), tab);
+            h.run_steps(3);
+            rebind(h.state_mut(), &CommandRef::new("tools.select.pencil"), Binding::parse("F6").unwrap(), Policy::Steal).unwrap();
+            h.state_mut().prefs_rt.shortcuts.as_mut().unwrap().menus.hidden.insert("file.new".to_owned());
+            tap(&mut h, key, Modifiers::NONE);
+            assert!(!crate::prefs_ui::shortcuts_open(h.state()), "{key:?} closes tab {tab}");
+            let prefs = h.state().session.prefs();
+            assert_eq!(prefs.shortcuts.contains_key("tools.select.pencil"), saved, "tab {tab}, {key:?}: the shortcut");
+            assert_eq!(prefs.menus.hidden.iter().any(|id| id == "file.new"), saved, "tab {tab}, {key:?}: the hidden menu item");
+        }
+    }
+}
+
+/// NTMapp: the Menus tab scrolls to the last menu item, and only the rows in view are drawn: with all of them in every
+/// frame the dialog crept.
+#[test]
+fn the_menus_tab_draws_the_rows_in_view_and_scrolls_to_the_last_one() {
+    let mut h = harness();
+    crate::prefs_ui::open_shortcuts(h.state_mut(), 1);
+    h.run_steps(5);
+    let rows = crate::menus::base_rows(h.state());
+    let items: Vec<String> = rows.iter().filter(|row| row.label != "---").map(|row| format!("{} › {}", row.path.join(" › "), row.label)).collect();
+    let drawn = h.query_all_by_label("Color").count();
+    assert!((5..items.len() / 4).contains(&drawn), "{drawn} rows of {} are drawn", items.len());
+    assert!(h.query_by_label(&items[0]).is_some(), "the first item is in view");
+
+    let (last, middle) = (items.last().unwrap(), egui::pos2(550.0, 400.0));
+    for _ in 0..60 {
+        if h.query_by_label(last).is_some() {
+            break;
+        }
+        h.event(Event::PointerMoved(middle));
+        h.event(Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -2000.0),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Trackpad,
+            modifiers: Modifiers::NONE,
+        });
+        h.run_steps(3);
+    }
+    let row = h.get_by_label(last).rect();
+    assert!(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1100.0, 760.0)).contains_rect(row), "the last item is in view: {row:?}");
+}
+
 /// #15534: Keyboard Shortcuts and Menus lays out both tabs with their full names and switches
 /// between them without clipping or overflowing.
 #[test]
