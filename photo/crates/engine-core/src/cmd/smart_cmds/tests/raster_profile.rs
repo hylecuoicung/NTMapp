@@ -129,6 +129,26 @@ fn contents_in_the_same_profile_written_in_other_bytes_keep_their_inks() {
     assert_eq!(render(dst, &sm).unwrap().unwrap().pixel(2, 2), black);
 }
 
+/// NTMapp: Preferences › Always Create Smart Objects When Placing turned off.
+#[test]
+fn a_picture_placed_as_pixels_has_the_colours_of_one_placed_as_a_smart_object() {
+    for mode in ["rgb", "cmyk"] {
+        let placed = |smart: bool| {
+            let mut s = crate::session();
+            s.execute("file.new", json!({"width": 8, "height": 8, "depth": 8, "mode": mode})).unwrap();
+            if mode == "rgb" {
+                s.execute("edit.assignProfile", json!({"profile": "linear-srgb"})).unwrap();
+            }
+            crate::file_cmds::place_bytes(&mut s, "colour.png", png(), None, &json!({"smartObject": smart, "scale": 100})).unwrap();
+            let state = s.active().unwrap();
+            let layer = state.doc.layer(state.active_layer.unwrap()).unwrap();
+            assert_eq!(matches!(layer.content, LayerContent::Smart(_)), smart);
+            layer.surface().unwrap().pixel(2, 2)
+        };
+        assert_eq!(placed(false), placed(true), "{mode}");
+    }
+}
+
 #[test]
 fn untagged_float_source_keeps_hdr_and_converts_before_narrowing() {
     let mut src = Document::new("float", Size::new(2, 2), ColorMode::Rgb, SampleType::F32);
