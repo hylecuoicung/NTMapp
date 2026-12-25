@@ -20,6 +20,11 @@ use crate::menus::items;
 /// The name the app menu, About, Hide and Quit show.
 pub const APP_NAME: &str = "PhotoCraft";
 
+/// NTMapp: [`APP_NAME`] as this build's product, which "About …" in the Help menu says too.
+pub(crate) fn app_name() -> std::borrow::Cow<'static, str> {
+    crate::i18n::named(APP_NAME)
+}
+
 /// [`items::model`]'s menus laid out as a Mac menu bar, in the UI language.
 ///
 /// The one place that lays the model out for macOS: the first install, every re-sync and the tests
@@ -29,7 +34,8 @@ pub(crate) fn laid_out(app: &mut PhotocraftApp, ctx: &egui::Context) -> Layout {
     let label = |english: &'static str| crate::i18n::tr(lang, english).to_string();
     // The system items give way to the command the keymap gives a key to, in a menu or not (tool keys, canvas keys).
     let keys = |chord: &craft::keymap::Chord| holder(ctx, chord);
-    let options = LayoutOptions::new(APP_NAME).label(&label).keys(&keys);
+    let name = app_name();
+    let options = LayoutOptions::new(&name).label(&label).keys(&keys);
     mac_layout(items::model(app, ctx).source(), &options)
 }
 

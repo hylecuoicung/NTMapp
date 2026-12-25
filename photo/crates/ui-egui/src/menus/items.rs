@@ -553,7 +553,8 @@ fn build(app: &PhotocraftApp) -> Built {
     put_in_window(&mut bar, language);
     let label = |s: &'static str| crate::i18n::tr(lang, s).to_string();
     let keys = |chord: &Chord| craft::ui::runtime::commands::holder(app.ctx(), chord);
-    let options = LayoutOptions::new(crate::native_menu::APP_NAME).label(&label).keys(&keys);
+    let name = crate::native_menu::app_name();
+    let options = LayoutOptions::new(&name).label(&label).keys(&keys);
     let align_to_selection = app.session.active().and_then(|state| state.doc.selection.as_ref()).is_some_and(|mask| !mask.content_bounds().is_empty());
     translate_titles(&mut bar, lang, align_to_selection);
     let laid = layout(&bar, target(app.ctx()), &options).bar;
