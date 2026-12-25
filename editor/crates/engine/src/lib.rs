@@ -514,6 +514,10 @@ pub struct EditorState {
     /// from: their Position is in its pixels.
     #[serde(skip)]
     pub clipboard_frame: (u32, u32),
+    /// NTMapp: frame rate of the sequence the clips or captions on the clipboard come from: their cuts are
+    /// on its frames.
+    #[serde(skip)]
+    pub clipboard_rate: FrameRate,
     pub default_video_transition: String,
     pub default_audio_transition: String,
     /// Selected edit points (trim mode).
@@ -1616,7 +1620,8 @@ impl Session {
         if let Some(s) = self.state.active_sequence
             && p.sequence(s).is_none()
         {
-            self.state.active_sequence = p.sequences().next().map(|i| i.id);
+            let mut open = active.into_iter().chain(self.state.open_sequences.iter().rev().copied());
+            self.state.active_sequence = open.find(|s| p.sequence(*s).is_some()).or_else(|| p.sequences().next().map(|i| i.id));
         }
         self.state.open_sequences.retain(|s| p.sequence(*s).is_some());
         self.state.timeline_views.retain(|s, _| p.sequence(*s).is_some());

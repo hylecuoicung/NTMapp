@@ -39,7 +39,7 @@ use filmcraft_time::{FrameRate, Tick, TimeRange};
 use serde_json::{Value, json};
 
 use crate::commands::{
-    CommandSpec, always, bad, bool_p, clips_p, has_seq, marker_color_p, sequence_time_p, source_mark_time, str_p, time_p, track_p, with_links,
+    CommandSpec, always, bad, bool_p, clips_p, frame_time_p, has_seq, marker_color_p, sequence_frame_p, source_mark_time, str_p, track_p, with_links,
 };
 use crate::{EngineError, Result, Session};
 
@@ -245,7 +245,7 @@ fn groups() -> Vec<(&'static str, Vec<CommandSpec>)> {
                     r#"{"time":ticks?,"name":str?,"comment":str?,"color":label_or_hex?,"author":str?}"#,
                     has_seq,
                     |s, p| {
-                        let t = sequence_time_p(s, p, "", "markers.addChapter")?.unwrap_or(s.playhead());
+                        let t = sequence_frame_p(s, p, "", "markers.addChapter")?.unwrap_or(s.playhead());
                         let n = s.active_sequence().map(|q| q.markers.iter().filter(|m| m.kind == MarkerKind::Chapter).count()).unwrap_or(0) + 1;
                         let name = str_p(p, "name").map(str::to_string).unwrap_or_else(|| format!("Chapter {n}"));
                         let id = add_marker(
@@ -564,9 +564,7 @@ fn make_subsequence(s: &mut Session, p: &Value) -> Result<Value> {
     let q = s.active_sequence().ok_or(EngineError::NoSequence)?.clone();
     let seq_name = s.project.item(seq_id).map(|i| i.name.clone()).unwrap_or_default();
     let sel = with_links(s, &s.state.selection);
-    let range = (q.mark_in.is_some() || q.mark_out.is_some())
-        .then(|| TimeRange::from_bounds(q.mark_in.unwrap_or(Tick::ZERO), marked_end(q.mark_out, q.settings.frame_rate).unwrap_or(q.duration())))
-        .filter(|r| r.duration > Tick::ZERO);
+    let range = (q.mark_in.is_some() || q.mark_out.is_some()).then(|| crate::commands::in_out_range(s).ok()).flatten();
     if sel.is_empty() && range.is_none() {
         return Err(EngineError::Other("select clips or mark In and Out first".into()));
     }
@@ -588,7 +586,8 @@ fn make_subsequence(s: &mut Session, p: &Value) -> Result<Value> {
     if items.is_empty() {
         return Err(EngineError::Other("there are no clips between In and Out on the targeted tracks".into()));
     }
-    let offset = range.map(|r| r.start).unwrap_or_else(|| items.iter().map(|i| i.2.start).min().unwrap_or_default());
+    let first = || edit::grid::group_start(q.settings.frame_rate, items.iter().map(|i| (i.0 == TrackKind::Video, i.2.start)));
+    let offset = range.map(|r| r.start).unwrap_or_else(first);
     let name = match str_p(p, "name") {
         Some(n) => n.to_string(),
         None => (1..)
@@ -746,8 +745,7 @@ pub(crate) fn place_sequence_clips(s: &mut Session, placement: crate::commands::
             let id = p.sequence(seq_id).and_then(|q| q.tracks(kind).get(index)).map(|t| t.id).ok_or(EngineError::NoSequence)?;
             dest.insert((is_audio, lane), id);
         }
-        let placements: Vec<(TrackId, TrackItem)> = placed.into_iter().filter_map(|(k, lane, it)| Some((*dest.get(&(audio(k), lane))?, it))).collect();
-        let span = placements.iter().map(|x| x.1.start).min().zip(placements.iter().map(|x| x.1.end()).max());
+        let mut placements: Vec<(TrackId, TrackItem)> = placed.into_iter().filter_map(|(k, lane, it)| Some((*dest.get(&(audio(k), lane))?, it))).collect();
         let snapshot = std::sync::Arc::new(p.clone());
         let snap = snapshot.clone();
         let durations = move |id: ItemId| crate::media_duration(&snapshot, &media, id);
@@ -756,9 +754,13 @@ pub(crate) fn place_sequence_clips(s: &mut Session, placement: crate::commands::
         let seq = p.sequence_mut(seq_id).ok_or(EngineError::NoSequence)?;
         let min = seq.settings.frame_rate.frame_duration();
         let mut ctx = edit::EditCtx { next_id: &mut next, media_duration: &durations, media_start: &starts, min_duration: min };
+        // NTMapp: on the frames of this sequence, as a paste
+        let edges = edit::grid::settle_placements(seq, (src.settings.frame_rate, at - range.start), &mut placements, &ctx);
+        let gap = edit::grid::insert_span(seq, &placements);
         let new = if insert { edit::insert(seq, placements, &mut ctx)? } else { edit::overwrite(seq, placements, &mut ctx)? };
-        for (kind, lane, t) in transitions {
+        for (kind, lane, mut t) in transitions {
             if let Some(tr) = dest.get(&(audio(kind), lane)).and_then(|id| seq.track_mut(*id)) {
+                edges.settle_transition(&mut t, tr);
                 tr.transitions.push(t);
             }
         }
@@ -766,11 +768,8 @@ pub(crate) fn place_sequence_clips(s: &mut Session, placement: crate::commands::
             tr.sort();
         }
         seq.check().map_err(EngineError::Other)?;
-        if insert
-            && st.ripple_sequence_markers
-            && let Some((a, b)) = span
-        {
-            ripple_markers(&mut seq.markers, a, b - a);
+        if insert && st.ripple_sequence_markers {
+            ripple_markers(&mut seq.markers, gap.start, gap.duration);
         }
         p.next_id = next;
         st.selection = new.clone();
@@ -1059,7 +1058,7 @@ fn mark_split(s: &mut Session, p: &Value, side: Side) -> Result<Value> {
         return Ok(serde_json::to_value(split).unwrap_or_default());
     }
     s.active_sequence().ok_or(EngineError::NoSequence)?;
-    let t = time_p(s, p, "").unwrap_or(s.playhead());
+    let t = frame_time_p(s, p, "").unwrap_or(s.playhead());
     let split = s.edit_sequence(&label, |q, _, _| {
         side.set(&mut q.split, t);
         Ok(q.split)
@@ -1156,7 +1155,7 @@ fn add_marker(s: &mut Session, input: MarkerInput<'_>) -> Result<MarkerId> {
 /// `duration` say otherwise) at the playhead.
 fn add_range_marker(s: &mut Session, p: &Value) -> Result<Value> {
     let rate = s.sequence_rate();
-    let t = sequence_time_p(s, p, "", "markers.addRange")?.unwrap_or(s.playhead());
+    let t = sequence_frame_p(s, p, "", "markers.addRange")?.unwrap_or(s.playhead());
     let dur = p
         .get("duration")
         .and_then(Value::as_i64)
