@@ -39,6 +39,11 @@ fn filtered(filter: SmartFilter) -> Layer {
     Layer::new("Art", LayerContent::Smart(sm))
 }
 
+fn filters(layer: &Layer) -> &[SmartFilter] {
+    let LayerContent::Smart(sm) = &layer.content else { panic!("the smart object itself is kept") };
+    &sm.smart_filters
+}
+
 /// Every blend mode in `doc`: of its layers, of their effects and of their smart filters.
 fn blends(doc: &Document) -> Vec<BlendMode> {
     let mut found = Vec::new();
@@ -67,35 +72,79 @@ fn a_blend_mode_is_lost_when_the_psd_opens_with_another() {
         doc.layers.push(styled);
         doc.layers.push(filtered(filter("filter.blur.gaussianBlur", json!({"radius": 2.0}), mode)));
 
-        let (lost, kept) = (lost(&doc), blends(&reopened(&doc)) == blends(&doc));
+        let back = reopened(&doc);
+        let (lost, kept) = (lost(&doc), blends(&back) == blends(&doc));
         assert_eq!(lost.is_empty(), kept, "{}: {lost:?}", mode.label());
         let named = |layer: &str| lost.iter().any(|l| l.contains(layer) && l.contains(mode.label()));
-        assert!(kept || ["Paint", "Styled", "Art"].into_iter().all(named), "{}: {lost:?}", mode.label());
+        assert!(kept || ["Paint", "Styled"].into_iter().all(named), "{}: {lost:?}", mode.label());
         assert_eq!(kept, mode.has_psd_equivalent(), "{}", mode.label());
+        // NTMapp: a smart filter's is kept beside what PSD can say of it (`own_filters`).
+        assert!(!named("Art") && filters(&back.layers[2]).iter().all(|f| f.blend == mode), "{}: {lost:?}", mode.label());
     }
 }
 
+/// NTMapp: also a filter PSD has no form for is there again, unless its settings are too large for our own block.
 #[test]
 fn a_smart_filter_is_lost_when_the_psd_opens_without_it() {
     let masked = json!({"exposure": 0.5, "masks": [{"shape": "linear", "exposure": 1.0}]});
     for (command, params, holds) in [
         ("filter.blur.gaussianBlur", json!({"radius": 2.0}), true),
         ("filter.cameraRaw", json!({"exposure": 0.5, "encodingGamma": 1.8}), true),
-        ("filter.cameraRaw", masked, false),
-        ("filter.smoothSkin", json!({"amount": 60}), false),
-        ("image.adjustments.vibrance", json!({"vibrance": 20}), false),
+        ("filter.cameraRaw", masked.clone(), true),
+        ("filter.smoothSkin", json!({"amount": 60}), true),
+        ("image.adjustments.vibrance", json!({"vibrance": 20}), true),
+        ("filter.smoothSkin", json!({"note": "x".repeat(17 << 20)}), false),
     ] {
         let mut doc = document();
-        doc.layers.push(filtered(filter(command, params, BlendMode::Normal)));
+        doc.layers.push(filtered(filter(command, params.clone(), BlendMode::Normal)));
         let back = reopened(&doc);
-        let LayerContent::Smart(sm) = &back.layers[0].content else { panic!("{command}: the smart object itself is kept") };
-        assert_eq!(sm.smart_filters.iter().any(|f| f.command == command), holds, "{command}");
+        assert_eq!(filters(&back.layers[0]).iter().any(|f| f.command == command), holds, "{command}");
+        if [&json!({"amount": 60}), &masked].contains(&&params) {
+            assert_eq!(filters(&back.layers[0])[0].params, params, "{command}");
+        }
         let lost = lost(&doc);
         assert_eq!(lost.is_empty(), holds, "{command}: {lost:?}");
         // The list says which filter, by the name it was given.
         assert!(holds || lost.iter().any(|l| l.contains("Art") && l.contains(&format!("<{command}>"))), "{lost:?}");
         assert!(super::losses(&back, &str::to_owned).is_empty(), "{command}: an opened PSD holds what came from it");
     }
+}
+
+#[test]
+fn stack_modes_video_frames_and_data_sets_are_lost() {
+    let plain = |doc: &Document| {
+        let back = reopened(doc);
+        assert!(lost(&back).is_empty(), "an opened PSD holds what came from it");
+        back
+    };
+    let mut doc = document();
+    let mut stacked = filtered(filter("filter.blur.gaussianBlur", json!({"radius": 2.0}), BlendMode::Normal));
+    doc.layers.push(stacked.clone());
+    assert!(lost(&doc).is_empty(), "{:?}", lost(&doc));
+    let LayerContent::Smart(sm) = &mut stacked.content else { panic!("made as a smart object") };
+    sm.stack_mode = Some(photocraft_doc::StackMode::Median);
+    let mut doc = document();
+    doc.layers.push(stacked);
+    assert!(lost(&doc).iter().any(|l| l.contains("Art") && l.contains("Stack Mode")), "{:?}", lost(&doc));
+    assert!(matches!(&plain(&doc).layers[0].content, LayerContent::Smart(sm) if sm.stack_mode.is_none()));
+
+    for (frames, holds) in [(1, true), (3, false)] {
+        let mut doc = document();
+        let mut clip = Layer::raster("Clip", doc.pixel_format());
+        let frame = photocraft_doc::Surface::new(doc.pixel_format());
+        clip.video = Some(photocraft_doc::VideoData::new(vec![frame; frames], 25.0));
+        doc.layers.push(clip);
+        assert_eq!(lost(&doc).is_empty(), holds, "{:?}", lost(&doc));
+        assert!(plain(&doc).layers[0].video.is_none());
+    }
+
+    let mut doc = document();
+    let name = Layer::raster("Name", doc.pixel_format());
+    let def = photocraft_doc::VariableDef { name: "shown".into(), layer: name.id, kind: photocraft_doc::VarKind::Visibility };
+    doc.layers.push(name);
+    doc.variables.defs.push(def);
+    assert!(lost(&doc).iter().any(|l| l.contains("data sets")), "{:?}", lost(&doc));
+    assert!(plain(&doc).variables.defs.is_empty());
 }
 
 #[test]

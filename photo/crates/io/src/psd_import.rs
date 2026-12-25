@@ -709,7 +709,16 @@ impl Ctx<'_> {
         };
         let contents_id = if id.is_empty() { SmartContentsId::fresh() } else { *self.smart_contents.entry(id.clone()).or_insert_with(SmartContentsId::fresh) };
         // Smart filters (`filterFX` in the placed-layer data) and their mask (`FEid`).
-        let placed = rec.block(b"SoLd").or_else(|| rec.block(b"SoLE")).and_then(|b| crate::smart_map::parse_sold(&b.data));
+        let record = rec.block(b"SoLd").or_else(|| rec.block(b"SoLE"));
+        let mut placed = record.and_then(|b| crate::smart_map::parse_sold(&b.data));
+        let shown = placed.as_ref().and_then(|p| p.stack.as_ref()).is_some_and(crate::smart_map::FilterStack::shows);
+        // NTMapp: the filters PSD has no form for, from our own block beside the record.
+        if let (Some(p), Some(record), Some(own)) = (&mut placed, record, rec.block(&crate::own_filters::PSD_KEY)) {
+            crate::own_filters::restore(p, &own.data, &record.data);
+            if p.own.is_none() {
+                self.warn(format!("layer \"{name}\": another app or an older version changed it, so the smart filters only this app knows were left out"));
+            }
+        }
         let stack = placed.as_ref().and_then(|p| p.stack.clone()).unwrap_or_default();
         let filter_mask = match &placed {
             Some(p) if !stack.filters.is_empty() => self.filter_mask(&p.placed, &stack, name),
@@ -718,7 +727,6 @@ impl Ctx<'_> {
         // Photoshop stores the filtered pixels without the filter mask and mixes the unfiltered
         // ones (`FEid`) back in through it; our smart objects hold the mixed result.
         let stored = self.record_surface(rec, name);
-        let shown = stack.enabled && stack.filters.iter().any(|f| f.visible);
         // A pruned white mask leaves the stored filtered pixels unchanged and needs no source.
         let cache = match (&placed, filter_mask.as_ref().filter(|m| m.enabled && shown && m.surface.tile_count() != 0)) {
             (Some(p), Some(m)) => {

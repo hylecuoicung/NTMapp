@@ -139,7 +139,8 @@ pub(crate) fn panel_rows(app: &PhotocraftApp) -> Vec<PanelRow> {
     let adjustment = active.is_some_and(|l| matches!(l.content, photocraft_doc::LayerContent::Adjustment(_)));
     let clip_releases = crate::shortcut_dispatch::clip_key_releases(app);
     let merge_id = "layer.mergeLayers";
-    let merge_live = crate::menus::is_enabled(app, merge_id);
+    // NTMapp: greyed, not left out, while the active layer just cannot merge down (Merge Down refuses a hidden layer).
+    let merge_shown = crate::menus::is_enabled(app, merge_id) || (active.is_some() && st.is_some_and(|st| st.doc.layers.len() > 1));
     // A row that runs its own command and shows the key of the Layer menu command it stands for (#18479): Lock Layers…
     // opens the dialog and shows Lock Layers' key, Show Layers shows the visibility key. No key: the row shows none.
     let keyed = |row: CommandRef, key_of: &str| match crate::shortcuts::shortcut_label(app, key_of) {
@@ -163,7 +164,7 @@ pub(crate) fn panel_rows(app: &PhotocraftApp) -> Vec<PanelRow> {
         rows.push(command("layer.exportAs"));
     }
     rows.push(PanelRow::Separator);
-    if merge_live {
+    if merge_shown {
         rows.push(command(merge_id));
     }
     rows.extend([

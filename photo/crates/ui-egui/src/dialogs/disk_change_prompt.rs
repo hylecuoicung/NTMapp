@@ -35,13 +35,26 @@ pub(crate) fn intercept(app: &mut PhotocraftApp, doc: DocId, path: &str, flat: b
     }))
 }
 
+// NTMapp:
+/// Whether the prompt is up. A close that asked for the save waits for its answer.
+pub(crate) fn is_open(app: &PhotocraftApp) -> bool {
+    alerts::prompt_tagged::<HeldSave>(app).is_some()
+}
+
 /// The `PROMPTS` entry: Replace runs the save the prompt held back, Cancel leaves the file. `false`
 /// for another family's answer.
-pub(crate) fn answer(app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut PromptAnswer) -> bool {
+pub(crate) fn answer(app: &mut PhotocraftApp, ctx: &egui::Context, answer: &mut PromptAnswer) -> bool {
     let Some(held) = answer.take_tag::<HeldSave>() else { return false };
     if answer.choice == PromptChoice::Proceed {
+        let doc = held.doc;
         let result = replace(app, held);
+        // NTMapp: a close waiting on this save goes on. A save in the background, or one that asks for the
+        // format's options first, tells it once it is written.
+        let written = result.is_ok() && !app.saving();
         alerts::report(app, result);
+        if written {
+            crate::discard_ui::saved_document(app, ctx, doc);
+        }
     }
     true
 }
