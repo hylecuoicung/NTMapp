@@ -82,6 +82,7 @@ impl<'a> PickerInput<'a> {
             .max_diameter(f64::from(MAX_BRUSH_SIZE))
             .import()
             .gear_rows(gear_rows)
+            .resizable(SaveKey::new("photocraft.brush_picker"))
             .tip(tip_paint(self.tip, (self.face.hardness, self.face.angle, self.face.roundness)))
             .recent_source(&self.recent)
     }
@@ -290,10 +291,7 @@ fn canvas_view(props: &mut CanvasProps<'_>, ui: &mut egui::Ui) {
     let mut open = true;
     let mut compact = props.compact.map(|(tool, brush, tolerance)| CompactRows::new(tool, brush, tolerance));
     let mut input = PickerInput::new(props.presets, props.tip, props.face, props.current.clone(), props.state.parts);
-    // NTMapp: only this form has a grip. The field's popover hangs from the options bar, whose endless width the library
-    // measured a resized picker in: a drag of its grip, or just opening it at a saved size, closed the program (upstream
-    // #26320, whose fix is in the library).
-    let picker = input.picker(bind_tracked!(props.state)).resizable(SaveKey::new("photocraft.brush_picker"));
+    let picker = input.picker(bind_tracked!(props.state));
     let picker = picker.open_at(egui::pos2(props.at[0], props.at[1]), Bind::bound(&mut open));
     let out = with_rows(picker, compact.as_mut()).show(ui);
     close_on_enter(ui, &out, compact.as_ref());
