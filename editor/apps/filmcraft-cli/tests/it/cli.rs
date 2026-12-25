@@ -493,7 +493,7 @@ fn a_missing_project_gets_no_lock_file_and_keeps_its_error() {
 fn a_run_that_stops_saves_nothing_and_says_so() {
     let (dir, proj) = lock_test_project("run-stops");
     let run = |args: &[&str], script: &str| {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_filmcraft-cli"))
+        let mut child = crate::filmcraft_command()
             .args(["--project", &proj])
             .args(args)
             .args(["run", "-"])

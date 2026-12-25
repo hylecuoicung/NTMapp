@@ -30,16 +30,24 @@ struct Held(&'static str, Value);
 pub(super) fn start(app: &mut FilmcraftApp, ctx: &egui::Context, command: &'static str, params: Value) {
     let asked = app.ui.export.started.asked.take();
     let name = |path: &String| std::path::Path::new(path).file_name().map_or_else(|| path.clone(), |name| name.to_string_lossy().into_owned());
-    let prompt = match filmcraft_engine::export_tools::replaces(&app.session, command, &params).as_slice() {
-        [] => return run(app, ctx, command, params),
-        [file] if asked.as_ref() == Some(file) => return run(app, ctx, command, params),
-        [file] => StandardPrompt::replace_file(name(file), None),
-        [file, other] => StandardPrompt::replace_file(name(file), None).message(tlf!(
+    let files = filmcraft_engine::export_tools::replaces(&app.session, command, &params);
+    // on Windows a player that still shows the last export keeps it from being replaced; a long
+    // sequence is not asked about still by still
+    let held = files.iter().take(8).find(|file| filmcraft_export::is_held(file));
+    let prompt = match (held, files.as_slice()) {
+        (_, []) => return run(app, ctx, command, params),
+        (Some(file), _) => StandardPrompt::replace_file(name(file), None).message(tlf!(
+            "“{name}” already exists and is open in another program, such as a player. Close it there, then choose Replace. If it stays open, the new export is saved beside it under another name.",
+            name = name(file)
+        )),
+        (None, [file]) if asked.as_ref() == Some(file) => return run(app, ctx, command, params),
+        (None, [file]) => StandardPrompt::replace_file(name(file), None),
+        (None, [file, other]) => StandardPrompt::replace_file(name(file), None).message(tlf!(
             "“{name}” and “{other}” already exist. Replace them?",
             name = name(file),
             other = name(other)
         )),
-        [file, others @ ..] => StandardPrompt::replace_file(name(file), None).message(tlf!(
+        (None, [file, others @ ..]) => StandardPrompt::replace_file(name(file), None).message(tlf!(
             "“{name}” and {n} more files already exist. Replace them?",
             name = name(file),
             n = others.len()
