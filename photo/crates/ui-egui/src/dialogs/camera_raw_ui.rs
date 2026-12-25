@@ -61,6 +61,7 @@ mod sidecar;
 
 pub(crate) use close::answer as answer_discard;
 pub use filmstrip::HeldRaw;
+pub(crate) use filmstrip::open_completed;
 pub use menu::menu;
 pub use open::{
     REDEVELOP_JOB, RawOpen, Redevelop, on_redevelop_event, open, open_smart_filter, opened_without_dialog, queue_open_dialog, wants_open_dialog,
@@ -742,9 +743,12 @@ pub(crate) fn take_with(app: &mut PhotocraftApp, ctx: &egui::Context) -> Option<
     // A raw queued by an open (`queue_open_dialog`) shows its dialog on the next pass; the shelf keeps it as the
     // filmstrip's tile while it is shown. The workspace can't add a tile once it is open, so it waits for raws
     // still opening in the background: raws opened together share one filmstrip (#23540).
-    // NTMapp: from upstream #23780.
+    // NTMapp: from upstream #23780. A raw that was already edited in the meantime is left out, its edits would be lost.
     let shelf_ready = app.raw.is_none() && hosted(app).is_none() && !app.raw_shelf.is_empty() && !raw_still_opening(app);
-    if shelf_ready && let Err(e) = filmstrip::open_held(app, ctx, 0) {
+    if shelf_ready
+        && filmstrip::leave_edited(app)
+        && let Err(e) = filmstrip::open_held(app, ctx, 0)
+    {
         // The document stays open, developed with the defaults.
         app.raw_shelf.remove(0);
         app.ui.status = e;

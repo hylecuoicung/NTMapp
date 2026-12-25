@@ -1034,6 +1034,7 @@ pub(crate) fn after_open(
     }
     // Script events bound to "Open Document".
     photocraft_engine::automate_cmds::document_opened(&mut app.session);
+    crate::camera_raw_ui::open_completed(app, document);
     app.sync_views();
     Ok(())
 }

@@ -29,6 +29,8 @@ pub struct HeldRaw {
     /// The default develop at thumbnail size (straight RGBA, width, height): an edit synced to the
     /// raw redraws its thumbnail from it.
     thumb_px: Option<std::sync::Arc<ThumbPixels>>,
+    /// Its document's revision and path when it opened: an edit or a save since then shows by them ([`leave_edited`]).
+    opened: (u64, Option<String>),
     // PLAN: the framework tile takes a `SizedTexture`, which does not own its texture: the handle stays here so the texture lives as long as the raw is held.
     tex: Option<egui::TextureHandle>,
 }
@@ -44,8 +46,45 @@ impl HeldRaw {
     pub(super) fn new(app: &PhotocraftApp, raw: RawOpen) -> Self {
         let px = super::open::document_index(app, raw.document).and_then(|i| thumbnail_pixels(app, i));
         let thumb = px.as_ref().and_then(|t| thumb_image(app, raw.document, &t.px, t.w, t.h));
-        HeldRaw { raw, kept: None, thumb, thumb_px: px.map(std::sync::Arc::new), tex: None }
+        let opened = opened_as(app, raw.document);
+        HeldRaw { raw, kept: None, thumb, thumb_px: px.map(std::sync::Arc::new), opened, tex: None }
     }
+}
+
+fn opened_as(app: &PhotocraftApp, document: photocraft_doc::DocId) -> (u64, Option<String>) {
+    app.session.documents().iter().find(|st| st.doc.id == document).map(|st| (st.revision, st.path.clone())).unwrap_or_default()
+}
+
+/// The open of `document` is complete, its Open Document scripts included: what they did is not the user's edit.
+pub(crate) fn open_completed(app: &mut PhotocraftApp, document: photocraft_doc::DocId) {
+    let opened = opened_as(app, document);
+    if let Some(held) = app.raw_shelf.iter_mut().find(|held| held.raw.document == document) {
+        held.opened = opened;
+    }
+}
+
+/// Before the dialog shows the shelf: takes the raws off it that the user edited or saved while the others were still
+/// loading. The dialog closes or replaces the documents it shows, and that work with them. Whether the dialog can open
+/// now; it waits for a job on one of the raws.
+// NTMapp: the wait is long for a large set (`raw_still_opening`).
+pub(super) fn leave_edited(app: &mut PhotocraftApp) -> bool {
+    if app.raw_shelf.iter().any(|held| app.session.job_on(held.raw.document).is_some()) {
+        return false;
+    }
+    let documents = app.session.documents();
+    let edited = |held: &HeldRaw| {
+        let state = documents.iter().find(|st| st.doc.id == held.raw.document);
+        state.is_some_and(|st| st.path != held.opened.1 || (st.is_dirty() && st.revision != held.opened.0))
+    };
+    let (left, held): (Vec<HeldRaw>, Vec<HeldRaw>) = std::mem::take(&mut app.raw_shelf).into_iter().partition(edited);
+    app.raw_shelf = held;
+    if !left.is_empty() {
+        let names = left.iter().map(|held| held.raw.name.as_str()).collect::<Vec<_>>().join(", ");
+        let title = crate::i18n::fmt(tl!("Not shown in RAW Develop: {names}"), &[("names", &names)]);
+        let why = tl!("You already edited them while the other raws were loading, so they stay open as they are.").to_string();
+        crate::notices::post(app, title, vec![why], craft::theme::variant::Tone::Neutral, None);
+    }
+    !app.raw_shelf.is_empty()
 }
 
 /// `px` (`w`×`h`) as document `document` shows it.

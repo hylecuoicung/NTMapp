@@ -199,3 +199,22 @@ fn a_raw_painted_on_while_its_step_waited_is_still_to_be_saved_and_a_closed_one_
     let dirty: Vec<bool> = app.session.documents().iter().map(|st| st.is_dirty()).collect();
     assert_eq!(dirty, [false, true]);
 }
+
+#[test]
+fn a_raw_edited_while_others_load_is_left_out_of_the_dialog() {
+    let (mut app, dng) = raw_app();
+    let ctx = app.ctx().clone();
+    app.open_bytes("one.dng", &dng).unwrap();
+    app.open_bytes("two.dng", &dng).unwrap();
+    app.session.set_active(0);
+    app.run("edit.fill", json!({"color": "#ff0000"})).unwrap();
+    let edited = app.session.active().unwrap().doc.clone();
+    take(&mut app, &ctx);
+    assert_eq!(app.raw_shelf.iter().map(|h| h.raw.name.as_str()).collect::<Vec<_>>(), ["two.dng"]);
+    assert!(app.raw.is_some(), "the other one is shown");
+    assert!(told(&app, "one.dng") && told(&app, "already edited"), "the user is told");
+    cancel_ui(&mut app, &ctx);
+    let docs = app.session.documents();
+    assert_eq!(docs.len(), 1, "Cancel closes only the raw it showed");
+    assert!(Arc::ptr_eq(&docs[0].doc, &edited) && docs[0].is_dirty(), "the edit is still there to save");
+}
