@@ -106,3 +106,32 @@ fn close_others_on_the_contents_asks_only_about_the_design() {
     assert!(h.state().discard.is_none());
     assert_eq!(h.state().session.documents().iter().map(|d| d.doc.id).collect::<Vec<_>>(), [contents]);
 }
+
+/// NTMapp: the contents would be asked about first, and their tab at the front would drop a warp open on the design. So
+/// quitting asks nothing until the warp is committed or cancelled.
+#[test]
+fn quitting_keeps_a_warp_open_on_the_design_whose_contents_are_unsaved() {
+    const WARP: &str = "edit.perspectiveWarp";
+    let quad = |x: f64| [[x, 0.0], [x + 4.0, 0.0], [x + 4.0, 4.0], [x, 4.0]];
+    let (mut app, _) = editing_contents(1, true);
+    let ctx = app.ctx().clone();
+    let (design, contents) = (doc_id(&app, 0), doc_id(&app, 1));
+    app.session.set_active(0);
+    app.run("layer.new.layer", json!({})).unwrap();
+    app.run("edit.fill", json!({"color": "#ff0000"})).unwrap();
+    app.sync_views();
+    crate::menus::invoke(&mut app, &ctx, WARP, json!({})).unwrap();
+    crate::menus::invoke(&mut app, &ctx, WARP, json!({"ui": {"planes": [{"src": quad(0.0), "dst": quad(2.0)}]}})).unwrap();
+    crate::distort_ui::drop_foreign(&mut app, &ctx);
+
+    assert!(matches!(close_decision(&mut app), CloseDecision::Hold));
+    crate::distort_ui::drop_foreign(&mut app, &ctx);
+    assert_eq!(app.session.active().unwrap().doc.id, design, "the design stays at the front");
+    assert!(app.distort.perspective.is_some(), "with its warp");
+    assert!(app.discard.is_none() && app.ui.status_error, "nothing is asked");
+    assert!(app.ui.status.contains("Commit or cancel the warp first"), "{:?}", app.ui.status);
+
+    crate::menus::invoke(&mut app, &ctx, WARP, json!({"ui": {"cancel": true}})).unwrap();
+    assert!(matches!(close_decision(&mut app), CloseDecision::Hold));
+    assert_eq!(app.discard.as_ref().map(|p| p.docs.clone()), Some(vec![contents, design]), "then the contents come first");
+}

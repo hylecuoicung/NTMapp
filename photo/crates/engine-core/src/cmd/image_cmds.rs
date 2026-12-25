@@ -1606,7 +1606,10 @@ fn duplicate(s: &mut Session, p: &Value) -> Result<Value> {
         check_flatten_whole(&doc, "image.duplicate")?;
         // NTMapp: composited as Flatten Image does it, so a CMYK or Lab document keeps its stored colours: read back from the
         // screen colours, black ink alone came out as four inks.
+        // NTMapp: neither an edit nor a job, which refuse unreadable pixels: the copy would keep zeros in their place.
+        let reads = crate::artboard_cmds::ScratchGuard::new(&d.doc)?;
         let surf = photocraft_compose::flatten_to_surface(&doc, doc.pixel_format(), None);
+        reads.check()?;
         // As Photoshop: a source with a Background gives one (opaque, locked); otherwise a plain
         // "Layer 1" that keeps the composite's transparency.
         let has_background = doc.background().is_some();

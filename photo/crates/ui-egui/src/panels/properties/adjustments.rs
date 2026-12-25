@@ -10,5 +10,9 @@ use crate::PhotocraftApp;
 /// click, so a rerun pass of the frame adds no second layer.
 pub(crate) fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let Some(kind) = AdjustmentsPanel::new(tl!("Adjustments")).show(ui).picked else { return };
-    let _ = app.run(&format!("layer.newAdjustmentLayer.{}", kind.key()), json!({}));
+    let command = format!("layer.newAdjustmentLayer.{}", kind.key());
+    // NTMapp: an open Puppet or Perspective Warp holds it back.
+    if !crate::distort_ui::open_warp::holds_panel(app, &command) {
+        let _ = app.run(&command, json!({}));
+    }
 }

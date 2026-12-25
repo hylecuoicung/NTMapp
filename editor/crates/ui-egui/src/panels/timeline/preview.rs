@@ -6,6 +6,8 @@ use std::sync::Arc;
 use craft::behavior::EditEvent;
 use craft::timeline::ui::{LineOwner, TimelineEdit, ValueLineEdit};
 use craft::timeline::{ClipEdge, ClipEdit, ClipId as FwClip, TrimKind};
+use filmcraft_edit::TrimMode;
+use filmcraft_engine::commands::trim_delta_linked;
 use filmcraft_project::mixer::{FADER_MIN_DB, LANE_VOLUME};
 use filmcraft_project::{ClipId, ItemId, Sequence, TrackId, TrackItem, TrackKind, TransitionId};
 use filmcraft_time::Tick;
@@ -250,9 +252,15 @@ impl ClipGesture {
                 }
                 g.deltas.push((*clip, *delta));
             }
-            ClipEdit::Trim { clip, edge, delta, linked, .. } => {
+            ClipEdit::Trim { clip, edge, kind, delta, linked } => {
                 let clip = &app_clip(*clip);
-                for c in Self::partners(app, *clip, *linked) {
+                let partners = Self::partners(app, *clip, *linked);
+                // NTMapp: a picture whose media ends between frames stops at its last frame, as the commit does
+                let mode = if *kind == TrimKind::Ripple { TrimMode::Ripple } else { TrimMode::Regular };
+                let settles = mode == TrimMode::Ripple || filmcraft_edit::grid::picture_of(seq, &partners).is_some();
+                let trimmed = settles.then(|| trim_delta_linked(&app.session, *clip, engine_edge(*edge), mode, *delta, *linked).ok()).flatten();
+                let delta = &trimmed.unwrap_or(*delta);
+                for c in partners {
                     if let Some((_, it)) = seq.find_item(c) {
                         g.edge_moved(it, engine_edge(*edge), *delta);
                     }
@@ -409,7 +417,8 @@ mod tests {
     fn rolling_an_edit_keeps_both_sides_in_place_but_a_stretch_still_squeezes() {
         let (app, seq) = demo();
         let (left, right) = seq.audio_tracks[0].items.windows(2).find(|w| w[0].end() == w[1].start).map(|w| (w[0].clone(), w[1].clone())).unwrap();
-        let delta = Tick(TICKS_PER_SECOND / 2);
+        // whole frames: the pictures linked with this sound roll along
+        let delta = seq.settings.frame_rate.tick_of(12);
         let p = update(&app, ClipEdit::Roll { left: fw_clip(left.id), right: fw_clip(right.id), delta });
         assert_same_media(&left, p.item(left.id).unwrap());
         assert_same_media(&right, p.item(right.id).unwrap());

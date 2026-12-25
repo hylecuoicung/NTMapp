@@ -459,15 +459,23 @@ fn plan_copy(s: &Session, merged: bool) -> Result<(impl CopyWork, u64)> {
     let work = move |check: &dyn Fn() -> Result<()>| {
         let clip = match source {
             CopySource::Merged(doc) => {
+                // NTMapp: a small copy runs outside the job that refuses unreadable pixels, and the flattened picture
+                // holds zeros where a tile could not be read.
+                let reads = crate::artboard_cmds::ScratchGuard::new(&doc)?;
                 let flat = merged_surface(&doc);
                 check()?;
-                lift_checked(&flat, selection.as_ref(), canvas, check)?
+                let clip = lift_checked(&flat, selection.as_ref(), canvas, check)?;
+                reads.check()?;
+                clip
             }
             CopySource::Layer(surf) => Clip { components: None, layers, ..lift_checked(&surf, selection.as_ref(), canvas, check)? },
             CopySource::Shown(shown) => {
+                // NTMapp: as above.
+                let reads = crate::artboard_cmds::ScratchGuard::new(&shown)?;
                 let flat = merged_surface(&shown);
                 check()?;
                 let clip = lift_checked(&flat, None, canvas, check)?;
+                reads.check()?;
                 let bounds = if clip.bounds.is_empty() { canvas } else { clip.bounds };
                 Clip { components: None, layers, bounds, ..clip }
             }

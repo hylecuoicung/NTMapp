@@ -226,5 +226,7 @@ fn a_frame_rate_change_closes_edit_marker() {
     assert!(d.harness.state().ui.marker_properties.is_none(), "the dialog closed");
     let status = d.harness.state().ui.status.to_string();
     assert!(status.contains("frame rate"), "and said why: {status}");
-    assert_eq!(d.marker(id), before, "the marker did not move");
+    // its time is a frame of the new rate, the nearest one, and nothing else about it changed
+    let start = d.harness.state().session.sequence_rate().snap_nearest(before.start);
+    assert_eq!(d.marker(id), filmcraft_project::Marker { start, ..before }, "the marker did not move");
 }

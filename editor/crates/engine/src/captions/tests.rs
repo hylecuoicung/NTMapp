@@ -303,13 +303,15 @@ fn timeline_move_takes_the_listed_captions_along_in_one_undo_step() {
     let (clip, start) = (q.video_tracks[0].items[2].id, q.video_tracks[0].items[2].start);
     let (clips_before, caps_before) = v1_and_caption_starts(&s);
     let undo_before = s.history.undo.len();
-    let shift = 2 * TICKS_PER_SECOND;
+    // 2 s end between two frames: the picture, and the captions with it, move by the nearest whole ones
+    let asked = Tick(2 * TICKS_PER_SECOND);
+    let shift = q.settings.frame_rate.tick_of(48).0;
 
     // the captions named move by the clip's own offset; `early` is not named and stays
     let r = s
         .execute(
             "timeline.move",
-            json!({"moves": [{"clip": clip.0, "track": "V1", "time": (start + Tick(shift)).0}], "linked": false, "captions": [ids[1], ids[2], ids[1]]}),
+            json!({"moves": [{"clip": clip.0, "track": "V1", "time": (start + asked).0}], "linked": false, "captions": [ids[1], ids[2], ids[1]]}),
         )
         .unwrap();
     assert_eq!(r["captions"], json!([ids[1], ids[2]]), "each caption once");

@@ -97,7 +97,11 @@ fn box_size(row: &TransformRow) -> (f64, f64) {
 }
 
 /// Runs a command; a refusal goes to the status line.
-fn run(app: &mut PhotocraftApp, id: &str, params: Value) {
+pub(crate) fn run(app: &mut PhotocraftApp, id: &str, params: Value) {
+    // NTMapp: an open Puppet or Perspective Warp holds it back.
+    if crate::distort_ui::open_warp::holds_panel(app, id) {
+        return;
+    }
     if let Err(e) = app.run(id, params) {
         app.ui.status = e;
         app.ui.status_error = true;

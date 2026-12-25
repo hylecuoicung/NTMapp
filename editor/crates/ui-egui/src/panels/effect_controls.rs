@@ -85,8 +85,8 @@ pub(crate) fn select_all_keyframes(app: &mut FilmcraftApp) -> bool {
         let mt = effect_time_now(&it, ph);
         for (effect, e) in it.effects.iter().enumerate() {
             let key = |param: &str, mask, time| KeyframeRef { clip: clip.0, effect, param: param.to_string(), mask, time };
-            // not a disabled row's (Scale Width while Uniform Scale is on)
-            for (param, p) in e.params.iter().filter(|(param, _)| !keys::uniform_scale_ignores(&it, e, param, mt)) {
+            // not a disabled row's (Scale Width while Uniform Scale is on, Time Remapping)
+            for (param, p) in e.params.iter().filter(|(param, _)| !keys::param_ignored(&it, e, param, mt)) {
                 keys.extend(p.keyframes.iter().map(|kf| key(param, None, kf.time)));
             }
             for (m, mask) in e.masks.iter().enumerate() {
@@ -402,6 +402,8 @@ fn show_body(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, clips: &[(Cl
                                 if let (rows::RowContent::Param { .. }, Cell::Value, Some(p)) = (content, cell, p) {
                                     if mask.is_none() && e.effect == "warp_stabilizer" && pd.id == "stabilize" {
                                         stabilize_button(app, ui, *clip, *effect, e);
+                                    } else if mask.is_none() && e.is_time_remap() {
+                                        time_remap_note(ui);
                                     } else {
                                         let value = p.value_at(effect_time_now(item, playhead));
                                         values::show(app, ui, &values::ParamTarget::Effect { clip: *clip, idx: *effect, mask: *mask }, pd, &value);
@@ -449,6 +451,20 @@ fn show_body(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, clips: &[(Cl
     if let Some(Keyframes { area, shown, view, .. }) = keyframes.get() {
         area.keep(app, shown, view);
     }
+}
+
+/// NTMapp: what the disabled Speed row of Time Remapping shows in place of a value: speed keyframes are not
+/// played yet, and this is where the speed of a clip is set.
+fn time_remap_note(ui: &mut egui::Ui) {
+    use craft::ui::contract::{Show as _, TooltipSpec};
+    use craft::ui::display::{Elide, Text};
+
+    let reason = tl!("Time Remapping is not available yet. Use Clip > Speed/Duration to change the speed of the whole clip.");
+    Text::new(tl!("Use Speed/Duration"))
+        .elide(Elide::End)
+        .tooltip(TooltipSpec::new(reason).disabled_text(reason))
+        .automation_key("effectControls.time_remap.note")
+        .show(ui);
 }
 
 fn seq_name(app: &FilmcraftApp) -> String {
@@ -523,6 +539,42 @@ mod lane_tests {
             harness.step();
             assert!(harness.query_by(|node| node.author_id() == Some("effectControls.ruler")).is_some());
         }
+    }
+}
+
+#[cfg(test)]
+mod time_remap_tests {
+    use super::*;
+
+    /// NTMapp: speed keyframes are not played: the Speed row of Time Remapping is disabled and says where the speed
+    /// of a clip is set, also when an older project holds a value there.
+    #[test]
+    fn the_speed_row_of_time_remapping_points_to_speed_duration() {
+        use egui_kittest::kittest::Queryable as _;
+
+        let _english = crate::i18n::English::hold();
+        let mut session = filmcraft_engine::Session::default();
+        session.execute("file.openDemoProject", json!({})).unwrap();
+        let clip = session.active_sequence().unwrap().video_tracks[0].items[0].id;
+        let seq = session.state.active_sequence.unwrap();
+        let project = std::sync::Arc::make_mut(&mut session.project);
+        let item = project.sequence_mut(seq).unwrap().find_item_mut(clip).unwrap().1;
+        let remap = item.effects.iter_mut().find(|e| e.is_time_remap()).unwrap().param_mut("speed").unwrap();
+        remap.value = ParamValue::Float(50.0);
+        remap.toggle_animation(item.source_in);
+        session.execute("timeline.select", json!({"clips": [clip.0]})).unwrap();
+        let app = FilmcraftApp::new(session, &egui::Context::default());
+        // tall enough for the rows of the effects before it
+        let mut harness = ui_harness(vec2(900.0, 1200.0), app, |ui, app| {
+            let rect = ui.available_rect_before_wrap();
+            show(app, ui, rect);
+        });
+        harness.state_mut().ui.focused = crate::dock::PanelKind::EffectControls;
+        harness.run_steps(3);
+        assert!(harness.query_by(|node| node.author_id() == Some("effectControls.time_remap.note")).is_some());
+        assert!(harness.query_by(|node| node.author_id() == Some("effectControls.time_remap.speed.stopwatch") && !node.is_disabled()).is_none());
+        // Select All leaves its keyframes alone, as those of any disabled row
+        assert!(!select_all_keyframes(harness.state_mut()));
     }
 }
 

@@ -24,6 +24,7 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use filmcraft_edit::grid;
 use filmcraft_project::{ClipId, Project, Sequence, TrackId, TrackKind};
 use filmcraft_time::{Tick, TimeRange};
 
@@ -345,12 +346,19 @@ pub fn to_playhead(s: &mut Session, p: &Value) -> Result<Value> {
     let edge = if before_first { Some(Tick::ZERO) } else { edge };
     let edge = edge.ok_or_else(|| EngineError::Other("no edit point".into()))?;
     let range = if next { TimeRange::from_bounds(ph, edge) } else { TimeRange::from_bounds(edge, ph) };
+    let moving = |t: &&filmcraft_project::Track| !t.locked && (tracks.contains(&t.id) || (ripple && t.sync_lock));
+    // NTMapp: sound may be cut between frames; pictures that are cut or moved there are not
+    let pictures = seq.video_tracks.iter().filter(moving).any(|t| t.items.iter().any(|i| i.end() > range.start));
+    let range = match (pictures, in_gap) {
+        (false, _) => range,
+        (true, false) => grid::frames_over(seq.settings.frame_rate, range),
+        (true, true) => grid::frames_in(seq.settings.frame_rate, range),
+    };
     if in_gap {
         let overlaps = |start: Tick, end: Tick| start < range.end() && range.start < end;
-        let moving = |t: &&filmcraft_project::Track| !t.locked && (tracks.contains(&t.id) || t.sync_lock);
         let clip_inside = seq.all_tracks().filter(moving).any(|t| t.items.iter().any(|i| overlaps(i.start, i.end())));
         let caption_inside = seq.caption_tracks.iter().filter(|c| !c.locked && c.sync_lock).any(|c| c.captions.iter().any(|i| overlaps(i.start, i.end())));
-        if clip_inside || caption_inside {
+        if clip_inside || caption_inside || range.is_empty() {
             return Err(EngineError::Other("no empty space on that side of the playhead to close".into()));
         }
     }
@@ -374,7 +382,7 @@ pub fn to_playhead(s: &mut Session, p: &Value) -> Result<Value> {
     })?;
     if !next && ripple {
         // the head before the playhead was removed; park on the new edit (as Premiere does)
-        s.set_playhead(edge);
+        s.set_playhead(range.start);
     }
     Ok(json!({"range": [range.start.0, range.end().0]}))
 }
@@ -658,7 +666,7 @@ pub fn commit(s: &mut Session) -> Value {
         TrimKind::Trim => "Dynamic Trim",
     };
     // the step records the trim kind's id, whichever command commits it
-    s.history.undo.push((label.to_string(), d.before, Some(kind.history_origin().to_string()), None));
+    s.history.undo.push((label.to_string(), d.before, Some(kind.history_origin().to_string()), None, s.state.active_sequence));
     if s.history.undo.len() > s.history.limit {
         s.history.undo.remove(0);
     }
