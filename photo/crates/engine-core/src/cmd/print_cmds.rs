@@ -3,7 +3,8 @@
 //! Printing renders the flattened document into a PDF page (paper size, orientation, position,
 //! scale, colour handling with printer profile / intent / black-point compensation, corner and
 //! centre crop marks, registration marks, description and label) with a small PDF writer
-//! (ISO 32000: one page, a Flate-compressed image XObject, vector marks, Helvetica text), then
+//! (ISO 32000: one page, a Flate-compressed image XObject, vector marks, Helvetica text, or
+//! outlines from the text engine for letters Helvetica lacks), then
 //! hands its bytes to `craft-print` (CUPS on macOS/Linux, Windows PDF printing on Windows).
 //! `"dryRun": true` reports the backend command without spooling; a PDF is kept only at an
 //! explicit output path. Shared spooler transport files are private and automatically removed.
@@ -736,6 +737,78 @@ fn pdf_string(s: &str) -> String {
     o
 }
 
+/// The size of the label and the description, in points.
+const TEXT_PT: f32 = 8.0;
+
+/// The most characters of a text drawn as outlines: more than fits beside a picture, and a bound
+/// for a description of any length.
+const MAX_OUTLINED: usize = 4000;
+
+/// The page's label or description, its first baseline starting at `(x, y)`: in the page's own font
+/// when that has every character ([`pdf_string`] writes `?` for the others), else as outlines.
+// NTMapp: upstream prints `?` for the letters WinAnsi lacks, most of the Vietnamese ones.
+fn text_ops(text: &str, x: f64, y: f64) -> String {
+    if text.chars().any(|c| c != '?' && pdf_string(c.encode_utf8(&mut [0; 4])) == "(?)") {
+        let outlines = text_outlines(text, x, y);
+        if !outlines.is_empty() {
+            return outlines;
+        }
+    }
+    format!("BT /F1 {TEXT_PT} Tf 0 g {x:.2} {y:.2} Td {} Tj ET\n", pdf_string(text))
+}
+
+/// `text` as filled glyph outlines from the text engine, which finds a font for every script and
+/// breaks lines where the text does. Empty when no font draws any of it.
+fn text_outlines(text: &str, x: f64, y: f64) -> String {
+    use photocraft_text::render::PathEl;
+    let text: String = text.chars().take(MAX_OUTLINED).collect();
+    let style = photocraft_doc::text::CharStyle { size_pt: TEXT_PT, ..Default::default() };
+    let mut layer = photocraft_doc::TextLayer { runs: vec![photocraft_doc::text::TextRun { len: text.len(), style }], text, ..Default::default() };
+    layer.sync_summary();
+    // At 72 dpi the layout is in points, its y running down from the first baseline.
+    let layout = photocraft_text::shared().lock().unwrap_or_else(std::sync::PoisonError::into_inner).layout(&layer, 72.0);
+    let on_page = photocraft_geom::Affine { m: [1.0, 0.0, 0.0, -1.0, x, y] };
+    let mut ops = String::new();
+    let mut put = |points: &[[f64; 2]], op: char| {
+        for [x, y] in points {
+            ops.push_str(&format!("{x:.3} {y:.3} "));
+        }
+        ops.push(op);
+        ops.push('\n');
+    };
+    for glyph in photocraft_text::render::outlines(&layout, &on_page, None) {
+        let mut pen = [0.0; 2];
+        for el in glyph {
+            pen = match el {
+                PathEl::MoveTo(p) => {
+                    put(&[p], 'm');
+                    p
+                }
+                PathEl::LineTo(p) => {
+                    put(&[p], 'l');
+                    p
+                }
+                PathEl::QuadTo(c, p) => {
+                    // PDF has cubic curves only: the same curve has its controls two thirds of the way to `c`.
+                    let [a, b] = [pen, p].map(|end| [0, 1].map(|i| end[i] + (c[i] - end[i]) * 2.0 / 3.0));
+                    put(&[a, b, p], 'c');
+                    p
+                }
+                PathEl::CurveTo(a, b, p) => {
+                    put(&[a, b, p], 'c');
+                    p
+                }
+                PathEl::Close => {
+                    put(&[], 'h');
+                    pen
+                }
+            };
+        }
+        put(&[], 'f');
+    }
+    if ops.is_empty() { ops } else { format!("q 0 g\n{ops}Q\n") }
+}
+
 fn deflate(data: &[u8]) -> Vec<u8> {
     // Fast: print PDFs are transient and large. Level 3, not 1: zlib-rs level 1 writes static
     // Huffman blocks only (13-30% bigger on photos); level 3 is the lowest that is never bigger
@@ -813,10 +886,10 @@ pub fn print_pdf(page: &PrintPage) -> Vec<u8> {
     let any_marks = page.marks.corner_crop || page.marks.center_crop || page.marks.registration;
     let pad = if any_marks { 30.0 } else { 6.0 };
     if let Some(l) = page.label.as_deref().filter(|l| !l.is_empty()) {
-        content.push_str(&format!("BT /F1 8 Tf 0 g {:.2} {:.2} Td {} Tj ET\n", x, y + h + pad, pdf_string(l)));
+        content.push_str(&text_ops(l, x, y + h + pad));
     }
     if let Some(d) = page.description.as_deref().filter(|d| !d.is_empty()) {
-        content.push_str(&format!("BT /F1 8 Tf 0 g {:.2} {:.2} Td {} Tj ET\n", x, y - pad - 8.0, pdf_string(d)));
+        content.push_str(&text_ops(d, x, y - pad - 8.0));
     }
     if page.emulsion_down {
         content.push_str("Q\n");

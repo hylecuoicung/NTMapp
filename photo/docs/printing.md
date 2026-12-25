@@ -5,6 +5,15 @@ position and scale, crop and registration marks, labels, colour handling) and ha
 to a printer. The rendering is `print_cmds.rs` in `photocraft-engine`, shared by the dialog, the
 batch commands and automation (`file.print`, `file.printOneCopy`); this page is about the hand-off.
 
+Print and Print One Copy from the menu or the keyboard apply an open Free Transform first, as Save and
+Export do, so the paper shows what the canvas does. A script is told to commit or cancel it (NTMapp;
+upstream prints the picture from before the box).
+
+The label and the description are 8 pt text in the PDF's own Helvetica when its encoding (WinAnsi)
+has every letter. Otherwise, for Vietnamese or a text of several lines, the text engine draws the whole
+text as outlines with the app's fonts, at most 4000 characters of it (NTMapp; upstream prints `?` for
+each letter WinAnsi lacks).
+
 ## Paper sizes
 
 The Print dialog's named Paper entries and `file.print`'s named `paper` values use the paper table

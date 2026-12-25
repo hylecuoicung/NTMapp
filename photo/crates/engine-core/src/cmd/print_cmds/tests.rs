@@ -1739,6 +1739,79 @@ fn printed_pdf_uses_winansi_for_labels_and_descriptions() {
     assert!(content.is_ascii(), "encoded bytes are escaped, never UTF-8 text operands");
 }
 
+/// The box (left, bottom, right, top) of every outline filled on a line of its own in a page's content.
+fn filled_outlines(content: &str) -> Vec<[f64; 4]> {
+    let mut boxes = Vec::new();
+    let mut points: Vec<f64> = Vec::new();
+    for line in content.lines() {
+        match line.rsplit_once(' ') {
+            Some((numbers, "m" | "l" | "c")) => points.extend(numbers.split(' ').map(|n| n.parse::<f64>().unwrap())),
+            _ if line == "f" => {
+                let (x, y) = (points.iter().step_by(2), points.iter().skip(1).step_by(2));
+                let (min, max) = (|a: f64, b: &f64| a.min(*b), |a: f64, b: &f64| a.max(*b));
+                boxes.push([x.clone().fold(f64::MAX, min), y.clone().fold(f64::MAX, min), x.fold(f64::MIN, max), y.fold(f64::MIN, max)]);
+                points.clear();
+            }
+            _ => {}
+        }
+    }
+    boxes
+}
+
+/// NTMapp: page text with letters WinAnsi lacks is drawn as outlines with the app's own fonts, so Vietnamese prints as it
+/// is typed: a filled outline for every letter, standing where the text in the PDF's own font would, line under line.
+#[test]
+fn page_text_the_pdf_font_lacks_prints_as_outlines() {
+    for mirrored in [false, true] {
+        let mut page = page_of(3, vec![255; 6], mirrored);
+        (page.label, page.description) = (Some("Anh cuoi".into()), Some("Tiec cuoi".into()));
+        // Where the PDF's own font starts the label and the description: the numbers before `Td`.
+        let plain = pdf_content(&print_pdf(&page));
+        let starts: Vec<(f64, f64)> = plain
+            .lines()
+            .filter_map(|l| l.split_once(" Td ")?.0.rsplit_once(' ').map(|(x, y)| (x.rsplit(' ').next().unwrap().parse().unwrap(), y.parse().unwrap())))
+            .collect();
+        assert!(filled_outlines(&plain).is_empty() && starts.len() == 2, "{plain}");
+
+        (page.label, page.description) = (Some("Ảnh cưới".into()), Some("Tiệc cưới\nHà Nội".into()));
+        let content = pdf_content(&print_pdf(&page));
+        assert!(!content.contains("Tj"), "{content}");
+        assert_eq!(content.matches("q ").count() + content.matches("q\n").count(), content.matches("Q\n").count(), "balanced q/Q: {content}");
+        let letters = filled_outlines(&content);
+        assert_eq!(letters.len(), "Ảnhcưới".chars().count() + "TiệccướiHàNội".chars().count(), "{content}");
+        let (label, rest) = letters.split_at("Ảnhcưới".chars().count());
+        let (first, second) = rest.split_at("Tiệccưới".chars().count());
+        for (line, (x, y)) in [(label, starts[0]), (first, starts[1])] {
+            assert!(line[0][0] >= x - 0.5 && line[0][0] < x + 2.0, "starts at {x}: {line:?}");
+            assert!(line.windows(2).all(|w| w[0][0] < w[1][0]), "left to right: {line:?}");
+            // On the baseline (a dot below reaches under it), not hanging from it.
+            assert!(line.iter().all(|l| l[1] > y - 2.5 && l[3] > y + 3.0), "on {y}: {line:?}");
+        }
+        assert!(second.iter().all(|l| first.iter().all(|f| l[1] < f[1])), "the second line under the first: {rest:?}");
+        // The page's mirror, not the text, turns it for Emulsion Down.
+        assert_eq!(content.contains("q -1 0 0 1 600.00 0 cm"), mirrored);
+    }
+}
+
+/// A picture's description is as long as its writer made it, and can hold anything: only so much of it is outlined, and
+/// text without a visible letter leaves a whole page.
+#[test]
+fn long_and_odd_page_text_leaves_a_small_whole_page() {
+    let content = |text: &str| {
+        let mut page = page_of(3, vec![255; 6], false);
+        page.description = Some(text.into());
+        pdf_content(&print_pdf(&page))
+    };
+    let long = content(&"ế".repeat(50_000));
+    assert!(long.contains("\nf\n"));
+    assert_eq!(long, content(&"ế".repeat(100_000)), "the text past the limit is left out");
+    for odd in ["\n", "\0\u{7f}", "\u{200b}", "\u{10ffff}", "ế\u{202e}\t\r\n😀"] {
+        let content = content(odd);
+        assert!(content.contains("/Im0 Do"));
+        assert_eq!(content.matches("q ").count() + content.matches("q\n").count(), content.matches("Q\n").count(), "{odd:?}: {content}");
+    }
+}
+
 #[test]
 fn postscript_comment_text_cannot_end_its_line() {
     assert_eq!(ps_comment_text("a\nshowpage\r%x"), "a showpage %x");
