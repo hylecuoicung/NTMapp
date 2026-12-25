@@ -351,7 +351,8 @@ print(call("engine.execute", command="sequence.inspect"))
 Notes:
 
 - Time is in ticks (254 016 000 000 per second). Commands also accept `seconds`, `frame` or
-  `timecode`.
+  `timecode`. A cut, mark, marker or picture asked for between two frames of the sequence goes
+  to the nearest one; only sound edited on its own (`timeline.trim`, `roll`, `move`) keeps a finer time.
 - A track parameter (`track`, `audioTrack`) is a track id or a name such as `"V1"` / `"A2"`.
   Leaving it out picks the command's default track; naming a track the sequence does not have is
   an "invalid parameters" error, never a different track.
