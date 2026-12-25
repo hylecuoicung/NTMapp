@@ -13,7 +13,7 @@ use photocraft_geom::Rect;
 use photocraft_raster::{Surface, from_rgba_into};
 use serde_json::Value;
 
-use super::{bad, raw_pixels, rgba_region};
+use super::{bad, keep_alpha, raw_pixels, rgba_region};
 use crate::Result;
 
 /// The parameter the masks are stored under, beside Camera Raw's settings.
@@ -75,8 +75,7 @@ pub fn surface(surf: &Surface, area: Rect, p: &CameraRaw, list: &[LocalMask], in
     for (i, (q, o)) in px.iter().zip(data.chunks_exact_mut(n)).enumerate() {
         from_rgba_into(&fmt, *q, o);
         if fmt.alpha {
-            // Alpha is untouched.
-            o[n - 1] = orig[i * n + n - 1];
+            keep_alpha(&orig[i * n..(i + 1) * n], o);
         }
     }
     let mut out = developed;

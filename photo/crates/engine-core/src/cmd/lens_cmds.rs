@@ -326,14 +326,25 @@ pub fn camera_raw_surface_until(surf: &Surface, area: Rect, p: &CameraRaw, input
     for (i, (q, o)) in px.iter().zip(data.chunks_exact_mut(n)).enumerate() {
         from_rgba_into(&fmt, *q, o);
         if fmt.alpha {
-            // Alpha is untouched.
-            o[n - 1] = orig[i * n + n - 1];
+            keep_alpha(&orig[i * n..(i + 1) * n], o);
         }
     }
     let mut out = surf.clone();
     out.write_region(area, &data);
     out.prune();
     Some(out)
+}
+
+/// Alpha is untouched: gives the developed pixel `o` the alpha of `orig`, the pixel it was made from.
+// NTMapp: a fully transparent pixel keeps all of `orig`. A develop can lift black (a negative Dehaze does), and a colour
+// under alpha 0 shows nowhere but counts as content: the layer's bounds and its transform box grew to it.
+fn keep_alpha(orig: &[f32], o: &mut [f32]) {
+    let a = o.len() - 1;
+    if orig[a] == 0.0 {
+        o.copy_from_slice(orig);
+    } else {
+        o[a] = orig[a];
+    }
 }
 
 /// What [`camera_raw_region_until`] made.
@@ -452,8 +463,7 @@ pub fn camera_raw_region_until(
         let Some(q) = px.get((dy + y) * read_w + dx + x) else { return RegionDevelop::Unsupported };
         from_rgba_into(&fmt, *q, o);
         if fmt.alpha {
-            // Alpha is untouched.
-            o[n - 1] = orig[i * n + n - 1];
+            keep_alpha(&orig[i * n..(i + 1) * n], o);
         }
     }
     let mut out = surf.clone();
@@ -1396,6 +1406,27 @@ mod tests {
             let d = s.active().unwrap();
             let after = d.doc.layer(d.active_layer.unwrap()).unwrap().surface().unwrap().read_region(canvas);
             assert_eq!(after, own, "developed with the document's curve (smart object: {smart})");
+        }
+    }
+
+    /// NTMapp: a develop can lift black (a negative Dehaze does). A fully transparent pixel stays as it was all the
+    /// same: a colour under alpha 0 shows nowhere, but the layer's bounds and its transform box would grow to it.
+    #[test]
+    fn camera_raw_leaves_transparent_pixels_empty() {
+        for p in [json!({"dehaze": -80}), json!({"masks": [{"shape": "linear", "start": [0.5, 1.5], "end": [0.5, 2.0], "dehaze": -80}]})] {
+            let mut s = session(16);
+            s.execute("select.rect", json!({"x": 60, "y": 0, "width": 60, "height": 80})).unwrap();
+            s.execute("edit.clear", json!({})).unwrap();
+            s.execute("select.deselect", json!({})).unwrap();
+            let bounds = |s: &Session| {
+                let d = s.active().unwrap();
+                d.doc.layer(d.active_layer.unwrap()).unwrap().surface().unwrap().content_bounds()
+            };
+            let (before, half) = (active_px(&s, 10, 40), bounds(&s));
+            assert_eq!(half, Rect::new(0, 0, 60, 80), "the right half is empty");
+            s.execute(RAW, p.clone()).unwrap();
+            assert_ne!(active_px(&s, 10, 40), before, "{p}: the picture is developed");
+            assert_eq!(bounds(&s), half, "{p}: the empty half stays empty");
         }
     }
 
