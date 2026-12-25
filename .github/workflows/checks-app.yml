@@ -193,3 +193,9 @@ jobs:
           printf '[profile.default]\nslow-timeout = { period = "60s", terminate-after = 10 }\n' > "$RUNNER_TEMP/limits.toml"
           cargo nextest run --locked --workspace "${skip[@]}" --lib --bins --tests \
             --tool-config-file "ntm:$(cygpath -m "$RUNNER_TEMP")/limits.toml" --no-fail-fast --status-level fail --final-status-level fail
+      # NTMapp: the copies of the libraries in vendor/ are in no workspace; these are the tests of their fixes.
+      - name: Test the copies of the libraries
+        if: ${{ !cancelled() }}
+        run: |
+          cargo test --locked -p winit --lib drop_handler
+          cargo test --locked -p epaint --test patches
