@@ -5,11 +5,11 @@
 //! back.
 
 use craft::host::{PickRequest, Picked};
-use craft::keymap::{Platform, Trigger};
+use craft::keymap::{Overrides, Platform, Profiles, Trigger};
 use craft::menu::shortcuts::{CapNames, ConflictMode, DialogFit, Format, HostedShortcuts, KeyboardPlace, Layout, Options, Outcome};
 use craft::ui::dialog::DialogResult;
 use craft::ui::notices::{NoticeCenter, NoticeEnd, PostedNotice};
-use filmcraft_engine::shortcuts::DroppedKey;
+use filmcraft_engine::shortcuts::{DEFAULT_PRESET, DroppedKey};
 use serde_json::Value;
 
 use crate::FilmcraftApp;
@@ -35,7 +35,7 @@ fn options() -> Options {
         o.enter_is_ok = true;
         // Production's preset row offered no summary.
         o.summary = false;
-        o.import_formats = vec![Format::new("filmcraft", "FilmCraft shortcuts", &["json"]), Format::new("premiere", "Premiere Pro shortcuts", &["kys"])];
+        o.import_formats = vec![Format::new("filmcraft", tl!("FilmCraft shortcuts"), &["json"]), Format::new("premiere", "Premiere Pro shortcuts", &["kys"])];
         // An edit in the dialog follows the twin and copy rules of `shortcuts.set` and `shortcuts.clear`.
         o.after_edit = Some(Box::new(filmcraft_engine::shortcuts::follow_twins_after_edit));
     })
@@ -61,9 +61,27 @@ fn fitted(window: egui::Vec2) -> (Option<egui::Vec2>, bool) {
     ((keyboard && width < window.x).then(|| egui::vec2(width, window.y)), keyboard)
 }
 
+/// NTMapp: what the dialog calls the app's own set of shortcuts: it names this build's product. The session, the files
+/// and the commands keep [`DEFAULT_PRESET`].
+fn own_set() -> &'static str {
+    crate::i18n::t(DEFAULT_PRESET)
+}
+
+/// Goes on with the built-in set `from` as `to` while it is the one in use.
+fn rename_active(profiles: &mut Profiles, from: &str, to: &'static str) {
+    if profiles.active() == from {
+        // only the name is kept of a built-in set, so an empty one stands in for it here
+        let _ = profiles.select(to, &[(to, Overrides::new())]);
+    }
+}
+
 /// Opens the dialog (Edit ▸ Keyboard Shortcuts…) over copies of the session's keymap and sets.
 pub(crate) fn open(app: &mut FilmcraftApp, ctx: &egui::Context) -> Result<Value, String> {
-    let (keymap, profiles, builtins) = app.session.shortcuts.editing_copy();
+    let (keymap, mut profiles, mut builtins) = app.session.shortcuts.editing_copy();
+    if let Some((name, _)) = builtins.iter_mut().find(|(name, _)| *name == DEFAULT_PRESET) {
+        *name = own_set();
+    }
+    rename_active(&mut profiles, DEFAULT_PRESET, own_set());
     let options = options().with(|o| (o.size, o.keyboard) = fitted(ctx.content_rect().size()));
     let dialog = HostedShortcuts::new(keymap).sets(profiles, builtins).options(options).automation_key("shortcuts");
     super::dialogs::host(ctx).with(|host| {
@@ -77,7 +95,12 @@ pub(crate) fn poll(app: &mut FilmcraftApp, ctx: &egui::Context) {
     tell_dropped(app, ctx);
     let host = super::dialogs::host(ctx);
     match host.with(|host| host.take::<HostedShortcuts>()) {
-        Some(DialogResult::Ok(answer)) => return app.session.shortcuts.accept(answer.keymap, answer.profiles),
+        Some(DialogResult::Ok(mut answer)) => {
+            if let Some(profiles) = &mut answer.profiles {
+                rename_active(profiles, own_set(), DEFAULT_PRESET);
+            }
+            return app.session.shortcuts.accept(answer.keymap, answer.profiles);
+        }
         Some(_) => return app.session.shortcuts.end_preview(),
         None => {}
     }
@@ -132,7 +155,7 @@ fn dropped_lines(app: &FilmcraftApp, dropped: &[DroppedKey]) -> Vec<String> {
     let label = |id: &str| app.session.shortcuts.command(id).map_or_else(|| id.to_owned(), |c| I18N.t(lang(), &c.label).to_owned());
     let line = |key: &DroppedKey| {
         let keys = Trigger::parse(&key.keys).map_or_else(|_| key.keys.clone(), |t| t.display(Platform::current()));
-        tlf!("{set}: {keys} now runs {runs}, not {command}.", set = key.set, keys, runs = label(&key.runs), command = label(&key.command))
+        tlf!("{set}: {keys} now runs {runs}, not {command}.", set = crate::i18n::named(&key.set), keys, runs = label(&key.runs), command = label(&key.command))
     };
     let mut lines: Vec<String> = dropped.iter().take(NAMED_KEYS).map(line).collect();
     let more = dropped.len().saturating_sub(NAMED_KEYS);

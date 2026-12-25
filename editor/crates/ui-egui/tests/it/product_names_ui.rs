@@ -5,6 +5,7 @@
 use crate::support::{Drive, Launch, driver};
 use egui_kittest::kittest::Queryable;
 use filmcraft_ui_egui::i18n::show_product_names;
+use serde_json::json;
 
 driver! {
     Driver
@@ -41,4 +42,27 @@ fn messages_and_dialogs_name_this_builds_product() {
     for text in [format!("{product} hit an error"), format!("no {product} panel")] {
         assert!(d.harness.query_all_by_label(&text).next().is_some(), "{text:?} is not on the window");
     }
+}
+
+/// The app's own set of shortcuts goes by the product's name in the dialog, and is kept under its own. So do the commands.
+#[test]
+fn the_apps_own_shortcuts_are_named_after_the_product() {
+    if std::env::var_os("NEXTEST").is_none() {
+        eprintln!("skipped: run with cargo nextest");
+        return;
+    }
+    show_product_names();
+    let mut d = Driver::demo();
+    let kept = d.exec("shortcuts.presets", json!({}))["active"].clone();
+    let own = format!("{} Default", ntm_brand::editor::PRODUCT);
+    assert_ne!(kept, json!(own), "the premise");
+    d.menu("app.keyboardShortcuts");
+    assert!(d.harness.query_all_by_value(&own).next().is_some(), "the dialog does not say {own}");
+    let help = format!("{} Help…", ntm_brand::editor::PRODUCT);
+    assert!(d.harness.query_all_by_label_contains(&help).next().is_some(), "no command is called {help}");
+    assert!(d.harness.query_all_by_label_contains("FilmCraft Help…").next().is_none(), "one goes by another name");
+    d.ok("ui.key", json!({"key": "Enter"}));
+    d.frames(3);
+    assert!(d.harness.query_all_by_value(&own).next().is_none(), "the dialog is closed");
+    assert_eq!(d.exec("shortcuts.presets", json!({}))["active"], kept);
 }

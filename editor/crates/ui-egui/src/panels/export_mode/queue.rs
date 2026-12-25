@@ -44,7 +44,7 @@ pub(super) fn queue_column(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
                 }
                 "done" => RenderStatus::Done,
                 // An item that ran keeps the share it reached; one cancelled before it ran has none.
-                "failed" => RenderStatus::failed(it["error"].as_str().unwrap_or(""), reached),
+                "failed" => RenderStatus::failed(crate::i18n::named(it["error"].as_str().unwrap_or("")).into_owned(), reached),
                 _ => RenderStatus::cancelled(reached),
             };
             let file = std::path::Path::new(it["path"].as_str().unwrap_or("")).file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
