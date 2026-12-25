@@ -83,7 +83,10 @@ impl PhotocraftApp {
     /// The one setup both entry points run.
     fn setup(ctx: &egui::Context, theme: theme::AppTheme, frame: Option<craft::window::policy::Decision>, settings: Option<&std::path::Path>) {
         crate::icons::register();
+        // NTMapp: the keypad's Enter commits the type being edited in a floated window too.
+        crate::type_tool::keypad_enter::before_runtime(ctx);
         theme::install_runtime(ctx, frame, settings);
+        crate::type_tool::keypad_enter::after_runtime(ctx);
         egui_extras::install_image_loaders(ctx);
         theme::apply(ctx, &theme);
         // egui's own ⌘+ / ⌘- / ⌘0 scale the whole interface; PhotoCraft zooms the canvas instead

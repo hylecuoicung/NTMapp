@@ -5,6 +5,9 @@
 //! keypad's key in the event's physical key, so a keypad Enter pressed without ⌘/Ctrl while the keyboard is in the
 //! type editor is given the commit chord before the frame's input is read (`PhotocraftApp::raw_input_hook`). Anywhere
 //! else the key stays the Enter it was: a field's own Enter, a dialog's default button, a transform's commit.
+//!
+//! eframe calls that hook for the main window only. The keys of a document floated in a window of its own are that
+//! window's input, which a plugin of the context reads ([`before_runtime`], [`after_runtime`]).
 
 /// Where the type editor leaves its id for the input hook, which runs outside the editor's pass.
 const EDITOR: &str = "photocraft.type-editor-id";
@@ -39,4 +42,54 @@ pub(crate) fn commit_chord(events: &mut [egui::Event]) {
             }
         }
     }
+}
+
+/// Where [`KeysNoted`] leaves whether the type editor has the keyboard of `window`.
+fn window_keys(window: egui::ViewportId) -> egui::Id {
+    egui::Id::unique(("photocraft.type-editor-has-keys", window))
+}
+
+/// Gives the keypad's Enter the commit chord in the input of a window beside the main one.
+struct ChordInWindows;
+
+impl egui::Plugin for ChordInWindows {
+    fn debug_name(&self) -> &'static str {
+        "photocraft.keypad-enter"
+    }
+
+    fn input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
+        let window = input.viewport_id;
+        if window != egui::ViewportId::ROOT && ctx.data(|d| d.get_temp::<bool>(window_keys(window))).unwrap_or_default() {
+            commit_chord(&mut input.events);
+        }
+    }
+}
+
+/// Notes, as a pass of a window beside the main one ends, whether the type editor has its keyboard: a window's
+/// keyboard can be asked for in its own pass only, and its input comes before the pass.
+struct KeysNoted;
+
+impl egui::Plugin for KeysNoted {
+    fn debug_name(&self) -> &'static str {
+        "photocraft.type-editor-keys"
+    }
+
+    fn on_end_pass(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx();
+        let window = ctx.viewport_id();
+        if window != egui::ViewportId::ROOT {
+            let has_keys = editor_has_keys(ctx);
+            ctx.data_mut(|d| d.insert_temp(window_keys(window), has_keys));
+        }
+    }
+}
+
+/// Before the framework's runtime is installed on `ctx`: its input hook must read the chord, not the bare Enter.
+pub(crate) fn before_runtime(ctx: &egui::Context) {
+    ctx.add_plugin(ChordInWindows);
+}
+
+/// After the framework's runtime is installed on `ctx`: its end hook settles which control has the keyboard.
+pub(crate) fn after_runtime(ctx: &egui::Context) {
+    ctx.add_plugin(KeysNoted);
 }

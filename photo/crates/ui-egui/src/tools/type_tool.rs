@@ -20,7 +20,7 @@ mod editing;
 mod fonts;
 mod host;
 mod insertion_style;
-mod keypad_enter;
+pub(crate) mod keypad_enter;
 mod layout;
 mod options_bar;
 mod panel;
@@ -144,6 +144,8 @@ mod mask_replace_selection_tests;
 
 #[cfg(test)]
 mod commit_tests;
+#[cfg(test)]
+mod keypad_enter_floating_window_tests;
 #[cfg(test)]
 mod locked_layer_alert_tests;
 
