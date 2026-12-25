@@ -342,6 +342,61 @@ fn aaf_keeps_a_nested_sequence_as_a_sequence() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// A recording of two seconds whose half second in the middle is damaged: it does not decode, or, as
+/// some decoders have it, there is silence in its place.
+struct Torn(filmcraft_media::MediaInfo, bool);
+
+impl filmcraft_media::MediaSource for Torn {
+    fn info(&self) -> &filmcraft_media::MediaInfo {
+        &self.0
+    }
+    fn video_frame(&self, _: filmcraft_media::FrameRequest) -> filmcraft_media::Result<Arc<filmcraft_frame::VideoFrame>> {
+        Err(filmcraft_media::MediaError::NoStream("video"))
+    }
+    fn audio(&self, start: i64, frames: usize, rate: u32) -> filmcraft_media::Result<filmcraft_frame::AudioBuffer> {
+        let half = i64::from(rate) / 2;
+        if start < half * 3 && start + frames as i64 > half * 2 {
+            if !self.1 {
+                return Err(filmcraft_media::MediaError::Decode("damaged".into()));
+            }
+            filmcraft_media::damage::mark();
+        }
+        Ok(filmcraft_frame::AudioBuffer { sample_rate: rate, channels: vec![vec![0.25; frames]; 2] })
+    }
+}
+
+fn open_torn(name: &str, bytes: Arc<[u8]>) -> Option<filmcraft_media::Result<filmcraft_media::SharedSource>> {
+    let concealed = bytes.starts_with(b"torn, concealed");
+    let tone = filmcraft_media::Generator::Tone { hz: 440.0, db: -6.0 };
+    let tone = filmcraft_media::generators::GeneratorSource::new(tone, 32, 18, FrameRate::FPS_24, filmcraft_time::Tick::from_seconds_f64(2.0));
+    let mut info = filmcraft_media::MediaSource::info(&tone).clone();
+    (info.name, info.kind, info.video) = (name.into(), filmcraft_media::MediaKind::AudioOnly, None);
+    bytes.starts_with(b"torn").then(|| Ok(Arc::new(Torn(info, concealed)) as _))
+}
+
+/// The sound studio got the silence of a damaged recording and was not told of it.
+#[test]
+fn damaged_sound_is_named_in_the_report() {
+    let dir = tmp_dir("aaf-torn");
+    for (text, effects) in [("torn", true), ("torn, concealed", true), ("torn, concealed", false)] {
+        let file = dir.join("interview.wav");
+        std::fs::write(&file, text).unwrap();
+        let mut s = Session::default();
+        s.media.register_opener(open_torn);
+        let r = s.execute("file.import", json!({"paths": [file.to_string_lossy()]})).unwrap();
+        s.execute("file.newSequence", json!({"name": "cut", "fps": 24, "video": 1, "audio": 1})).unwrap();
+        s.execute("timeline.place", json!({"item": r["items"][0], "track": "A1", "seconds": 0})).unwrap();
+        for (command, ext) in [("file.exportAaf", "aaf"), ("file.exportOmf", "omf")] {
+            let path = dir.join(format!("cut.{ext}")).to_string_lossy().into_owned();
+            let r = s.execute(command, json!({"path": path, "renderAudioEffects": effects})).unwrap();
+            let notes: Vec<&str> = r["report"].as_array().unwrap().iter().filter_map(|n| n.as_str()).filter(|n| n.contains("damaged")).collect();
+            let [note] = notes[..] else { panic!("{text}, effects {effects}: {r}") };
+            assert!(note.starts_with("interview.wav: damaged sound") && note.contains(" at 00:00:00:00") == effects, "{note}");
+        }
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 #[test]
 fn commands_are_registered_with_menus_and_validate_params() {
     for (id, menu) in [("file.exportAaf", &["File", "Export"][..]), ("file.exportOmf", &["File", "Export"][..]), ("file.importAaf", &[][..])] {
@@ -533,7 +588,7 @@ mod selected_streams {
             breakout: false,
             nests: NestNeeds::Inside,
         };
-        let (essences, paths) = crate::aaf_omf::prepare_audio(&s, sequence, &plan, "ignored").unwrap();
+        let (essences, paths, _) = crate::aaf_omf::prepare_audio(&s, sequence, &plan, "ignored").unwrap();
         assert!(paths.is_empty());
         assert_eq!(essences.len(), 3);
         for (stream, essence) in essences.iter().enumerate() {

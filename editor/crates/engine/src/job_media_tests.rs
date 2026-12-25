@@ -201,6 +201,45 @@ fn a_photo_that_is_no_picture_when_it_is_read_again_is_named_in_the_result() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// The sound studio got a hole in the sound where the drive was away for a moment, and was not told.
+#[test]
+fn an_aaf_waits_for_its_drive() {
+    let root = tmp_dir("aaf-drop-out");
+    let movie = root.join("a.mov");
+    make_movie(&movie, DemoScene::Aurora, 160, 90, 24);
+    let (mut s, ..) = session_with(&[&movie]);
+    // the documents have a date in them: their media are compared
+    let media = |s: &mut Session, name: &str, effects: bool| {
+        let path = root.join(name).to_string_lossy().into_owned();
+        let p = json!({"path": path, "audio": "separate", "renderAudioEffects": effects, "mixdownVideo": effects});
+        let r = s.execute("file.exportAaf", p)?;
+        let files: Vec<Vec<u8>> = r["mediaFiles"].as_array().unwrap().iter().map(|f| std::fs::read(f.as_str().unwrap()).unwrap()).collect();
+        crate::Result::Ok((files, r["report"].to_string()))
+    };
+    for effects in [true, false] {
+        let drive = on_a_drive(&mut s, Duration::from_secs(60));
+        let (whole, _) = media(&mut s, &format!("whole-{effects}.aaf"), effects).unwrap();
+        assert_eq!(whole.len(), if effects { 2 } else { 1 });
+        let reads = drive.reads.load(Relaxed);
+        assert!(reads > 1, "the export reads its file itself");
+        for from in [0, reads / 2, reads - 1] {
+            drive.reads.store(0, Relaxed);
+            drive.from.store(from, Relaxed);
+            drive.until.store(from + 4, Relaxed);
+            let (dropped, report) = media(&mut s, &format!("dropped-{effects}-{from}.aaf"), effects).unwrap();
+            drive.from.store(i64::MAX, Relaxed);
+            assert!(dropped == whole, "effects {effects}, away at read {from} of {reads}: other media");
+            assert!(!report.contains("damaged"), "{report}");
+        }
+        let drive = on_a_drive(&mut s, Duration::from_millis(300));
+        drive.from.store(reads / 2, Relaxed);
+        let failed = media(&mut s, "lost.aaf", effects).unwrap_err().to_string();
+        assert!(failed.contains("a.mov could not be read") && failed.contains("not ready"), "effects {effects}: {failed}");
+        assert!(!root.join("lost.aaf").exists());
+    }
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 #[test]
 fn a_drive_that_stays_away_ends_the_job_with_the_name_of_the_file() {
     let root = tmp_dir("stay-away");
