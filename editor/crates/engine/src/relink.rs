@@ -11,8 +11,10 @@
 //! - **Relink others automatically.** Linking one file derives a folder remap (the old path's
 //!   prefix → the new one) and applies it to every other missing file, checking each one.
 //! - **Search.** [`search`] walks a folder for files named like the missing ones.
+//! - **Names.** NTMapp: file names that read the same are the same, however the disk stores their
+//!   letters ([`name_key`]); the file is opened by the name the disk has.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
 use filmcraft_geom::Vec2;
@@ -106,6 +108,55 @@ pub struct Missing {
 
 fn file_name(path: &str) -> &str {
     path.rsplit(['/', '\\']).next().unwrap_or(path)
+}
+
+/// NTMapp: a file name as two of them are compared: one that reads the same is the same, whatever
+/// the case of its letters and however their accents are stored (`ế` as one character, or as the
+/// letter and its marks apart, as names that went through a Mac have them).
+fn name_key(name: &str) -> String {
+    craft::i18n::Folder::new("en").keep_accents().key(name)
+}
+
+/// NTMapp: finds files whose folders or names are spelled in other characters on the disk than in
+/// the project ([`name_key`]). It keeps the names of the folders it has looked into, by path.
+#[derive(Default)]
+struct Spellings(HashMap<String, Option<SpelledFolder>>);
+
+/// A folder's path as it is on the disk, with a separator at the end, and its names by their key.
+struct SpelledFolder {
+    path: String,
+    names: HashMap<String, String>,
+}
+
+impl Spellings {
+    /// The path of the file at `path`: `path` itself, or as the disk spells it.
+    fn file(&mut self, services: &dyn Services, path: &str) -> Option<String> {
+        let is_file = |path: &str| services.file_size(path).is_ok();
+        if is_file(path) { Some(path.to_string()) } else { self.spelled(services, path).filter(|path| is_file(path)) }
+    }
+
+    fn spelled(&mut self, services: &dyn Services, path: &str) -> Option<String> {
+        const SEPARATORS: [char; 2] = ['/', '\\'];
+        let path = path.trim_end_matches(SEPARATORS);
+        let (dir, name) = path.split_at(path.rfind(SEPARATORS)? + 1);
+        let folder = self.folder(services, dir)?;
+        folder.names.get(&name_key(name)).map(|name| format!("{}{name}", folder.path))
+    }
+
+    fn folder(&mut self, services: &dyn Services, dir: &str) -> Option<&SpelledFolder> {
+        if !self.0.contains_key(dir) {
+            let list = |path: String| Some((services.list_dir(&path)?.ok()?, path));
+            let found = list(dir.to_string()).or_else(|| list(self.spelled(services, dir)? + "/"));
+            let folder = found.map(|(mut names, path)| {
+                names.sort_unstable();
+                // of two names that read the same, always the same one
+                names.reverse();
+                SpelledFolder { path, names: names.into_iter().map(|name| (name_key(&name), name)).collect() }
+            });
+            self.0.insert(dir.to_string(), folder);
+        }
+        self.0.get(dir)?.as_ref()
+    }
 }
 
 fn split_ext(name: &str) -> (&str, &str) {
@@ -249,7 +300,7 @@ pub fn check_candidate(s: &Session, item: ItemId, path: &str, o: &MatchOptions) 
     let mut c = Candidate { path: path.to_string(), ..Default::default() };
     let (on, oe) = split_ext(file_name(&old));
     let (nn, ne) = split_ext(file_name(path));
-    let name_ok = on.eq_ignore_ascii_case(nn);
+    let name_ok = name_key(on) == name_key(nn);
     let ext_ok = oe.eq_ignore_ascii_case(ne);
     if o.file_name && !name_ok {
         c.problems.push(format!("file name differs ({nn} vs {on})"));
@@ -334,15 +385,19 @@ pub fn derive_remap(old: &str, new: &str) -> Option<(String, String)> {
     let (o, n) = (norm(old), norm(new));
     let oc: Vec<&str> = o.split('/').collect();
     let nc: Vec<&str> = n.split('/').collect();
-    let mut k = 0;
-    while k < oc.len().min(nc.len()) && oc[oc.len() - 1 - k] == nc[nc.len() - 1 - k] {
-        k += 1;
-    }
+    let common = |same: fn(&str, &str) -> bool| oc.iter().rev().zip(nc.iter().rev()).take_while(|(a, b)| same(a, b)).count();
+    let prefixes = |k: usize| (oc[..oc.len() - k].join("/"), nc[..nc.len() - k].join("/"));
+    // NTMapp: names that read the same are the same ([`name_key`])
+    let k = common(|a, b| name_key(a) == name_key(b));
     if k == 0 {
         return None;
     }
-    let op = oc[..oc.len() - k].join("/");
-    let np = nc[..nc.len() - k].join("/");
+    let (op, np) = prefixes(k);
+    if op != np {
+        return Some((op, np));
+    }
+    // only the spelling of folders changed: the remap reaches down to the last of them
+    let (op, np) = prefixes(common(|a, b| a == b).max(1));
     (op != np).then_some((op, np))
 }
 
@@ -543,6 +598,7 @@ fn apply(s: &mut Session, plans: Vec<Plan>, align_timecode: bool, confirmed_item
 fn others(s: &Session, skip: ItemId, old: &str, new: &str, o: &MatchOptions) -> Vec<Plan> {
     let remap = derive_remap(old, new);
     let new_dir = Path::new(new).parent().map(Path::to_path_buf);
+    let mut spellings = Spellings::default();
     let mut out = Vec::new();
     for m in scan(&s.project, &s.media, &*s.services) {
         let id = ItemId(m.item);
@@ -558,10 +614,12 @@ fn others(s: &Session, skip: ItemId, old: &str, new: &str, o: &MatchOptions) -> 
         if let Some(d) = &new_dir {
             tries.push(d.join(&m.file_name).to_string_lossy().into_owned());
         }
+        if remap.is_none() {
+            // NTMapp: the folder is the one it was: only names in it are stored in other characters
+            tries.push(m.path.clone());
+        }
         for p in tries {
-            if s.services.file_size(&p).is_err() {
-                continue;
-            }
+            let Some(p) = spellings.file(&*s.services, &p) else { continue };
             if let Ok(c) = check_candidate(s, id, &p, o)
                 && c.ok
             {
@@ -626,8 +684,10 @@ pub fn auto_relink(s: &mut Session, p: &Value) -> Result<Value> {
     let mut plans = Vec::new();
     let mut failed = Vec::new();
     if let (Some(from), Some(to)) = (str_p(p, "from"), str_p(p, "to")) {
+        let mut spellings = Spellings::default();
         for m in &missing {
             let Some(np) = apply_remap(&m.path, from, to) else { continue };
+            let np = spellings.file(&*s.services, &np).unwrap_or(np);
             match check_candidate(s, ItemId(m.item), &np, &o) {
                 Ok(c) if c.ok => plans.push(Plan { item: ItemId(m.item), cand: c }),
                 Ok(c) => failed.push(json!({"item": m.item, "path": np, "problems": c.problems})),
@@ -637,7 +697,7 @@ pub fn auto_relink(s: &mut Session, p: &Value) -> Result<Value> {
     } else if let Some(folder) = str_p(p, "folder") {
         let index = index_folder(Path::new(folder), 20_000);
         for m in &missing {
-            let key = m.file_name.to_ascii_lowercase();
+            let key = name_key(&m.file_name);
             let mut best: Option<Candidate> = None;
             for cand in index.get(&key).into_iter().flatten() {
                 if let Ok(c) = check_candidate(s, ItemId(m.item), &cand.to_string_lossy(), &o)
@@ -669,7 +729,8 @@ pub fn auto_relink(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"relinked": rows, "failed": failed, "needsReview": needs_review, "remaining": s.offline.missing.iter().map(|i| i.0).collect::<Vec<_>>()}))
 }
 
-/// Files under `root` by lower-case file name (breadth-first, at most `limit` files).
+/// Files under `root` by file name as names are compared ([`name_key`]; breadth-first, at most
+/// `limit` files).
 pub fn index_folder(root: &Path, limit: usize) -> BTreeMap<String, Vec<PathBuf>> {
     let mut out: BTreeMap<String, Vec<PathBuf>> = BTreeMap::new();
     let mut queue = std::collections::VecDeque::from([root.to_path_buf()]);
@@ -692,7 +753,7 @@ pub fn index_folder(root: &Path, limit: usize) -> BTreeMap<String, Vec<PathBuf>>
             if file_type.is_dir() {
                 queue.push_back(p);
             } else if is_file {
-                out.entry(name.to_ascii_lowercase()).or_default().push(p);
+                out.entry(name_key(&name)).or_default().push(p);
                 n += 1;
                 if n >= limit {
                     return out;
@@ -716,7 +777,7 @@ pub fn search(s: &Session, p: &Value) -> Result<Value> {
     let mut out = Vec::new();
     for id in items {
         let Some(MediaRef::File { path }) = s.project.item(id).and_then(|i| i.as_media()).map(|m| m.media.clone()) else { continue };
-        let fname = file_name(&path).to_ascii_lowercase();
+        let fname = name_key(file_name(&path));
         let stem = split_ext(&fname).0.to_string();
         let mut cands: Vec<Candidate> = Vec::new();
         for (name, paths) in &index {

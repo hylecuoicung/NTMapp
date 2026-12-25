@@ -109,6 +109,86 @@ fn auto_relink_by_prefix_and_by_folder_search() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// NTMapp: `cô dâu tiến vào` and `Đám cưới` as Windows stores them, one character for each letter
+/// with its accents, and as they come back from a Mac, the accents apart.
+const BRIDE: (&str, &str) = ("c\u{f4} d\u{e2}u ti\u{1ebf}n v\u{e0}o.mov", "co\u{302} da\u{302}u tie\u{302}\u{301}n va\u{300}o.mov");
+const WEDDING: (&str, &str) = ("\u{110}\u{e1}m c\u{1b0}\u{1edb}i", "\u{110}a\u{301}m cu\u{31b}o\u{31b}\u{301}i");
+
+/// NTMapp: a saved project whose media have Vietnamese names, in the first form of each pair, and
+/// the folder the media are in; then moved to `to`, with every name in the second form and one in
+/// capitals.
+fn moved_through_a_mac(root: &std::path::Path, to: &std::path::Path) -> (String, Vec<ItemId>) {
+    let media = root.join("Media").join(WEDDING.0);
+    std::fs::create_dir_all(&media).unwrap();
+    let (bride, groom) = (media.join(BRIDE.0), media.join("ch\u{fa} r\u{1ec3}.mov"));
+    make_movie(&bride, DemoScene::Aurora, W, H, 12);
+    make_movie(&groom, DemoScene::CityNight, W, H, 12);
+    let (mut s, items, _) = session_with(&[&bride, &groom]);
+    let path = root.join("p.fcproj").to_string_lossy().into_owned();
+    s.execute("file.save", json!({"path": path})).unwrap();
+    let there = to.join(WEDDING.1);
+    std::fs::create_dir_all(&there).unwrap();
+    std::fs::rename(&bride, there.join(BRIDE.1)).unwrap();
+    std::fs::rename(&groom, there.join("CHU\u{301} RE\u{302}\u{309}.MOV")).unwrap();
+    std::fs::remove_dir_all(root.join("Media")).unwrap();
+    (path, items)
+}
+
+/// NTMapp: copied through a Mac, the footage has names that read the same and are stored in other
+/// characters, and Link Media found none of it.
+#[test]
+fn media_are_found_by_names_that_read_the_same() {
+    let root = tmp_dir("relink-spelling");
+    let moved = root.join("Moved");
+    let (path, items) = moved_through_a_mac(&root, &moved);
+    let folder = moved.to_string_lossy();
+
+    let mut s = open(&path);
+    let found = s.execute("media.search", json!({"folder": folder})).unwrap();
+    for (item, result) in items.iter().zip(found["results"].as_array().unwrap()) {
+        assert_eq!(result["item"], json!(item.0));
+        assert_eq!(result["candidates"][0]["ok"], json!(true), "{found}");
+    }
+    let r = s.execute("media.autoRelink", json!({"folder": folder})).unwrap();
+    assert_eq!(r["relinked"].as_array().unwrap().len(), 2, "{r}");
+    let linked = |s: &Session, item: ItemId| match &s.project.item(item).unwrap().as_media().unwrap().media {
+        filmcraft_project::MediaRef::File { path } => path.clone(),
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(std::path::Path::new(&linked(&s, items[0])), moved.join(WEDDING.1).join(BRIDE.1), "the name the disk has");
+
+    // the folder prefix given by hand, and the others that follow one file
+    let mut s = open(&path);
+    let r = s.execute("media.autoRelink", json!({"from": root.join("Media").to_string_lossy(), "to": folder})).unwrap();
+    assert_eq!(r["relinked"].as_array().unwrap().len(), 2, "{r}");
+    let mut s = open(&path);
+    let r = s.execute("media.relink", json!({"item": items[0].0, "path": moved.join(WEDDING.1).join(BRIDE.1).to_string_lossy()})).unwrap();
+    assert_eq!(r["relinked"].as_array().unwrap().len(), 2, "{r}");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// NTMapp: names that read differently are still other names: another accent is another word.
+#[test]
+fn another_accent_is_another_name() {
+    let root = tmp_dir("relink-accents");
+    let (path, _) = moved_through_a_mac(&root, &root.join("Moved"));
+    let there = root.join("Moved").join(WEDDING.1);
+    std::fs::rename(there.join(BRIDE.1), there.join("co da\u{302}u tie\u{302}\u{301}n va\u{300}o.mov")).unwrap();
+    let r = open(&path).execute("media.autoRelink", json!({"folder": root.to_string_lossy()})).unwrap();
+    assert_eq!((r["relinked"].as_array().unwrap().len(), r["failed"].as_array().unwrap().len()), (1, 1), "{r}");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// NTMapp: a remap reaches down to the last folder whose spelling changed, and no further.
+#[test]
+fn a_folder_spelled_in_other_characters_is_remapped() {
+    let (old, new) = (format!("/a/{}/x/{}", WEDDING.0, BRIDE.0), format!("/a/{}/x/{}", WEDDING.1, BRIDE.1));
+    assert_eq!(derive_remap(&old, &new), Some((format!("/a/{}", WEDDING.0), format!("/a/{}", WEDDING.1))));
+    assert_eq!(derive_remap(&format!("/a/x/{}", BRIDE.0), &format!("/a/x/{}", BRIDE.1)), None, "the same folder");
+    assert_eq!(derive_remap("/a/Media/x.mov", "/a/media/x.mov"), Some(("/a/Media".into(), "/a/media".into())));
+    assert_eq!(derive_remap(&format!("/a/s/{}", BRIDE.0), &format!("/b/s/{}", BRIDE.1)), Some(("/a".into(), "/b".into())));
+}
+
 // An EDL line with no `* SOURCE FILE:` names its file by clip name only. Imported away from the
 // file, the clip is missing like any file that isn't found: the folder search and Relink Others
 // find it, and opening the project asks for it. It was made offline, which all three skip.
