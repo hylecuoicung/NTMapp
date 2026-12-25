@@ -536,6 +536,10 @@ fn parse_custom_par(p: &Value) -> Result<CustomPar, String> {
 /// Judges a shell parameter dialog's OK before it closes: the Custom Pixel Aspect Ratio needs a name and a ratio in range.
 pub(crate) fn check_param(_app: &mut PhotocraftApp, result: &ParamResult) -> Result<(), craft::ui::runtime::env::Label> {
     if result.key == CUSTOM_PAR {
+        // NTMapp: `parse_custom_par` answers a script; the dialog says it to a person.
+        if result.fields.text("name").is_none_or(|name| name.trim().is_empty()) {
+            return Err(tl!("Enter a name for the pixel aspect ratio.").into());
+        }
         parse_custom_par(&serde_json::to_value(&result.fields).unwrap_or_default()).map_err(craft::ui::runtime::env::Label::from)?;
     }
     Ok(())
@@ -606,6 +610,19 @@ mod tests {
 
     fn shown(app: &PhotocraftApp, panel: &str) -> bool {
         panel_docking::is_shown(app, panel)
+    }
+
+    /// NTMapp: OK with no name says in the dialog what is missing, in words for a person, and keeps it open.
+    #[test]
+    fn a_pixel_aspect_ratio_without_a_name_is_refused_in_words() {
+        let (mut app, ctx) = app();
+        crate::menus::invoke(&mut app, &ctx, CUSTOM_PAR, Value::Null).unwrap();
+        crate::dialogs::testing::show(&mut app);
+        let id = app.framework.dialogs.stack().top().expect("the dialog is open");
+        let said = crate::dialogs::testing::confirm(&mut app, id).expect_err("a ratio needs a name");
+        assert!(said.contains("name") && !said.contains('`'), "{said}");
+        assert_eq!(app.framework.dialogs.stack().top(), Some(id), "the dialog stays open");
+        assert!(app.ui.shell.custom_pars.is_empty());
     }
 
     #[test]
