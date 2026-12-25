@@ -1,4 +1,4 @@
-//! NTMapp: the FCP7 XML this fork writes for Premiere Pro, with stereo clips as channel pairs.
+//! NTMapp: the FCP7 XML this fork writes for Premiere Pro, with clips of two sides as channel pairs.
 //!
 //! `craft-timeline` writes a clip that plays both channels of a stereo file as ONE audio clip item
 //! with `sourcetrack/trackindex` 1. Premiere Pro reads that as the left channel alone
@@ -17,11 +17,16 @@
 //! </track>
 //! ```
 //!
-//! The writer is a pinned dependency, so both directions are passes over the document's text:
-//! [`export`] writes the pairs into what the shared writer wrote (every byte it does not have to
-//! change stays the writer's), and [`merge_stereo_pairs`] takes them out again before the shared
-//! reader sees the document, so a pair comes back as the one stereo clip it was. The plain Final
-//! Cut Pro XML export is not touched.
+//! A clip that plays two channels of a file with more of them is a pair of those two. So is the
+//! sound of a nested sequence, of which neither half names a channel: Premiere Pro's own files have
+//! it like that (the layout is in `tests/it/premiere_exchange.rs`).
+//!
+//! Both directions are passes over the document's text: [`export`] writes the pairs into what the
+//! shared writer wrote (every byte it does not have to change stays the writer's), and
+//! [`merge_stereo_pairs`] takes them out again before the shared reader sees the document, so a pair
+//! comes back as the one clip it was. Where the channels of a pair are not simply those of a stereo
+//! file, that one clip item has both `<sourcetrack>`s, which our copy of the reader takes as left and
+//! right (`vendor/craft-timeline/README.md`). The plain Final Cut Pro XML export has no pairs.
 //!
 //! The track attributes, `premiereChannelType` and the two `trackindex` values are the ones the
 //! issue reports Premiere Pro 25.6 showing stereo with; `outputchannelindex` (the format's own
@@ -29,8 +34,8 @@
 //! fixture in craft-libs; the `<link>` entries between the halves have the form the writer already
 //! uses for a clip's picture and sound. The format's reference also has a `groupindex` that the
 //! links of a stereo pair share: the writer writes none, the issue names none, and none is added.
-//! A mono clip on a stereo track stays one clip item, on the first half. Nothing here was checked
-//! in Premiere Pro itself.
+//! A mono clip on a stereo track stays one clip item, on the first half, as in Premiere Pro's own
+//! files. Nothing here was checked in Premiere Pro itself.
 
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
@@ -50,13 +55,15 @@ const TRACK_HALF: [&str; 2] = [
 const STEREO_CLIP: &str = r#" premiereChannelType="stereo""#;
 
 /// Write `sequence` as the FCP7 XML Premiere Pro imports: the document [`crate::export`] writes
-/// for [`crate::Format::Fcp7Xml`], with each clip that plays both channels of a stereo file as a
-/// pair of linked clip items, one per channel, on a pair of tracks.
+/// for [`crate::Format::Fcp7Xml`], with each clip that plays two channels of a file, or a nested
+/// sequence, as a pair of linked clip items, one per channel, on a pair of tracks.
 pub fn export(project: &Project, sequence: ItemId, opts: &ExportOptions) -> Result<(Vec<u8>, Report)> {
     if project.sequence(sequence).is_none() {
         return Err(Error::NoSequence(sequence));
     }
     let mut report = Report::default();
+    crate::warn_captions_left_out(project, sequence, &mut report);
+    let project = &crate::fcp7_sound::prepare(project, sequence, &mut report);
     let text = crate::timeline_model::export_fcp7(project, sequence, opts, &mut report)?;
     let text = write_stereo_pairs(project, sequence, text, &mut report);
     Ok((text.into_bytes(), report))
@@ -108,6 +115,11 @@ fn link_refs<'a, 'i>(clip: Node<'a, 'i>) -> impl Iterator<Item = &'a str> {
 /// The id of the `<file>` a clip item plays.
 fn file_id<'a>(clip: Node<'a, '_>) -> Option<&'a str> {
     child(clip, "file")?.attribute("id")
+}
+
+/// The id of the nested `<sequence>` a clip item plays.
+fn sequence_id<'a>(clip: Node<'a, '_>) -> Option<&'a str> {
+    child(clip, "sequence")?.attribute("id")
 }
 
 /// The source channel (1-based) an audio clip item plays: its `sourcetrack/trackindex`.
@@ -189,16 +201,55 @@ fn end_tag(text: &str, n: Node) -> Option<usize> {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Export: one stereo clip item becomes a pair
+// Export: one clip item of two sides becomes a pair
 // ---------------------------------------------------------------------------------------------
 
-/// Whether an audio clip plays the two channels of a stereo file, left and right: the clip that
-/// Premiere Pro needs as a pair. A clip of one channel, of a mono or a multichannel file, of a
-/// generator or of a nested sequence is written as the shared writer writes it.
-fn plays_stereo_file(project: &Project, clip: &TrackItem) -> bool {
-    (clip.source_channels.is_empty() || clip.source_channels == [0, 1])
-        && clip.audio_stream == 0
-        && project.resolve_media(clip.item).is_some_and(|(_, m, _)| matches!(m.media, MediaRef::File { .. }) && m.info.audio().is_some_and(|a| a.channels == 2))
+/// The left and the right of an audio clip that Premiere Pro needs as a pair.
+#[derive(Clone, Copy)]
+enum Sides {
+    /// These channels of its file, counted from 0.
+    Channels(u16, u16),
+    /// Those of a nested sequence's mix, which have no numbers.
+    Nest,
+}
+
+/// What an audio clip plays on the left and on the right, as the mixer takes it, when the two are
+/// not the same. A clip of one channel, of a mono file or of a generator is written as the shared
+/// writer writes it.
+fn sides(project: &Project, clip: &TrackItem) -> Option<Sides> {
+    let picked = &clip.source_channels[..];
+    if project.sequence(crate::common::base_item(project, clip.item)).is_some() {
+        return matches!(picked, [] | [0, 1]).then_some(Sides::Nest);
+    }
+    let (_, m, _) = project.resolve_media(clip.item).filter(|(_, m, _)| matches!(m.media, MediaRef::File { .. }))?;
+    let channels = m.info.audio()?.channels;
+    // the mixer plays the first for one that the file does not have
+    let own = |channel: u16| if u32::from(channel) < channels { channel } else { 0 };
+    let (left, right) = match picked {
+        [] if channels > 1 => (0, 1),
+        [left, right, ..] => (own(*left), own(*right)),
+        _ => return None,
+    };
+    (left != right).then_some(Sides::Channels(left, right))
+}
+
+/// Whether the mixer folds six channels of a clip into its two sides (5.1), of which a pair has the
+/// first two.
+fn is_surround(project: &Project, clip: &TrackItem) -> bool {
+    match clip.source_channels.len() {
+        0 => project.resolve_media(clip.item).and_then(|(_, m, _)| m.info.audio()).is_some_and(|a| a.channels == 6),
+        picked => picked >= 6,
+    }
+}
+
+/// Whether the shared writer's clip item for a clip can be the first half of its pair: one of a file,
+/// on the left channel, or one of a nested sequence.
+fn pairable(n: Node, sides: Sides) -> bool {
+    n.has_tag_name("clipitem")
+        && match sides {
+            Sides::Channels(left, _) => file_id(n).is_some() && channel(n).and_then(|c| c.parse().ok()) == Some(u32::from(left) + 1),
+            Sides::Nest => sequence_id(n).is_some(),
+        }
 }
 
 /// A `<track>` of the document with the model's track it was written from.
@@ -237,7 +288,7 @@ fn match_tracks<'p, 'a, 'i>(media: Node<'a, 'i>, tag: &str, tracks: &'p [Track])
     nodes.into_iter().zip(tracks).map(|(node, track)| pair(node, track)).collect()
 }
 
-/// The second half of a stereo clip item: where its `<link>` entries point.
+/// The second half of a pair: where its `<link>` entries point.
 struct Twin {
     id: String,
     track: usize,
@@ -259,8 +310,10 @@ struct Pairs<'p, 't> {
     next_clip: u64,
     /// A sequence of the document did not have the model's tracks and clips: it is left as written.
     unmatched: bool,
-    /// Transitions between a stereo clip and one that is not, written on the first half only.
+    /// Transitions between a clip that is a pair and one that is not, written on the first half only.
     one_sided: u32,
+    /// Clips of six channels, of which the pair has two.
+    surround: u32,
 }
 
 impl<'p> Pairs<'p, '_> {
@@ -279,27 +332,29 @@ impl<'p> Pairs<'p, '_> {
             }
         }
 
-        // Where every audio clip item is once the stereo tracks are pairs, and the second halves.
+        // Where every audio clip item is once the tracks with pairs are two, and the second halves.
         let mut moved: HashMap<&str, usize> = HashMap::new();
         let mut twins: HashMap<&str, Twin> = HashMap::new();
-        let mut stereo_tracks: Vec<(&TrackNodes, Vec<bool>)> = Vec::new();
+        let mut stereo_tracks: Vec<(&TrackNodes, Vec<Option<Sides>>)> = Vec::new();
         let mut number = 0;
         for t in &audio {
             number += 1;
-            // what the pair is made from: a clip item of a file, on source channel 1
-            let pairable = |n: Node| n.has_tag_name("clipitem") && channel(n) == Some("1") && file_id(n).is_some();
-            let stereo: Vec<bool> =
-                t.clips.iter().map(|(n, clip, _)| t.track.channels == AudioChannels::Stereo && plays_stereo_file(project, clip) && pairable(*n)).collect();
+            // a mono track plays a clip's two sides as one
+            let two_sided = t.track.channels != AudioChannels::Mono;
+            let stereo: Vec<Option<Sides>> =
+                t.clips.iter().map(|(n, clip, _)| sides(project, clip).filter(|sides| two_sided && pairable(*n, *sides))).collect();
+            let surround = t.clips.iter().filter(|(_, clip, _)| is_surround(project, clip)).count();
+            self.surround = self.surround.saturating_add(u32::try_from(surround).unwrap_or(u32::MAX));
             for (n, ..) in &t.clips {
                 moved.extend(n.attribute("id").map(|id| (id, number)));
             }
-            if !stereo.contains(&true) || end_tag(text, t.node).is_none() {
+            if stereo.iter().all(Option::is_none) || end_tag(text, t.node).is_none() {
                 continue;
             }
             number += 1;
-            for ((n, _, place), _) in t.clips.iter().zip(&stereo).filter(|(_, s)| **s) {
+            for ((n, _, place), _) in t.clips.iter().zip(&stereo).filter(|(_, s)| s.is_some()) {
                 // the second half's place on its track, among the second halves
-                let before = t.clips.iter().zip(&stereo).filter(|((_, _, other), s)| **s && other < place).count();
+                let before = t.clips.iter().zip(&stereo).filter(|((_, _, other), s)| s.is_some() && other < place).count();
                 let twin = Twin { id: format!("clipitem-{}", self.next_clip), track: number, clip: before + 1 };
                 self.next_clip = self.next_clip.saturating_add(1);
                 twins.extend(n.attribute("id").map(|id| (id, twin)));
@@ -310,8 +365,8 @@ impl<'p> Pairs<'p, '_> {
             return;
         }
 
-        // Every clip item that is linked to a stereo clip is linked to both halves, and a link to
-        // a clip item on a later audio track names that track's new number.
+        // Every clip item that is linked to a pair is linked to both halves, and a link to a clip
+        // item on a later audio track names that track's new number.
         let mut local = Vec::new();
         for (n, _, place) in video.iter().chain(&audio).flat_map(|t| &t.clips) {
             let own = n.attribute("id").unwrap_or_default();
@@ -328,7 +383,7 @@ impl<'p> Pairs<'p, '_> {
                     local.push(insert(link.range().end, format!("\n{pad}{}", link_xml(pad, &twin.id, twin.track, twin.clip))));
                 }
             }
-            // a stereo clip that is linked to nothing: its halves are linked to each other
+            // a pair that is linked to nothing: its halves are linked to each other
             if let (Some(twin), Some(track)) = (twins.get(own), moved.get(own))
                 && !link_refs(*n).any(|to| to == own)
                 && let Some(at) = child(*n, "labels").map(|l| l.range().start).or_else(|| end_tag(text, *n))
@@ -339,6 +394,9 @@ impl<'p> Pairs<'p, '_> {
             }
             if twins.contains_key(own) {
                 local.push(insert(attributes_end(text, *n), STEREO_CLIP));
+                if sequence_id(*n).is_some() {
+                    local.extend(child(*n, "sourcetrack").map(|s| replace(whole_lines(text, s.range()), "")));
+                }
             }
         }
 
@@ -352,26 +410,29 @@ impl<'p> Pairs<'p, '_> {
                 return;
             };
             let output = |half: usize| insert(end, format!("  <outputchannelindex>{}</outputchannelindex>\n{pad}", half + 1));
-            // The second half of the track: its stereo clips on source channel 2, under new ids.
+            // The second half of the track: the right side of its pairs, under new ids.
             let mut second: Vec<Edit> = local.iter().filter(|e| range.start < e.at.start && e.at.end < range.end).cloned().collect();
             second.extend([insert(attributes_end(text, t.node), TRACK_HALF[1]), output(1)]);
-            for ((n, ..), stereo) in t.clips.iter().zip(&stereo) {
-                let Some(twin) = n.attribute("id").and_then(|id| twins.get(id)).filter(|_| *stereo) else {
+            for ((n, ..), sides) in t.clips.iter().zip(&stereo) {
+                let Some((twin, sides)) = n.attribute("id").and_then(|id| twins.get(id)).zip(*sides) else {
                     second.push(replace(whole_lines(text, n.range()), ""));
                     continue;
                 };
                 second.extend(n.attribute_node("id").map(|id| replace(id.range_value(), twin.id.as_str())));
-                second.extend(child(*n, "sourcetrack").and_then(|s| child(s, "trackindex")).map(|i| replace(i.range(), "<trackindex>2</trackindex>")));
-                // the file is described where it is first used: here it is only named
-                if let Some(file) = child(*n, "file").filter(|f| elements(*f).next().is_some())
-                    && let Some(id) = file.attribute_node("id").and_then(|id| text.get(id.range_value()))
-                {
-                    second.push(replace(file.range(), format!("<file id=\"{id}\"/>")));
+                if let Sides::Channels(_, right) = sides {
+                    let index = child(*n, "sourcetrack").and_then(|s| child(s, "trackindex"));
+                    second.extend(index.map(|i| replace(i.range(), format!("<trackindex>{}</trackindex>", u32::from(right) + 1))));
+                }
+                // the file or the sequence is described where it is first used: here it is only named
+                for source in ["file", "sequence"].into_iter().filter_map(|tag| child(*n, tag)).filter(|s| elements(*s).next().is_some()) {
+                    if let Some(id) = source.attribute_node("id").and_then(|id| text.get(id.range_value())) {
+                        second.push(replace(source.range(), format!("<{} id=\"{id}\"/>", source.tag_name().name())));
+                    }
                 }
             }
             for (n, transition) in &t.transitions {
                 // a transition stays with the clips it joins: both are on the second half, or it is not
-                let on_second = |clip| t.clips.iter().zip(&stereo).any(|((_, c, _), s)| *s && c.id == clip);
+                let on_second = |clip| t.clips.iter().zip(&stereo).any(|((_, c, _), s)| s.is_some() && c.id == clip);
                 let sides = [transition.from, transition.to];
                 if sides.iter().flatten().count() == 0 || !sides.into_iter().flatten().all(on_second) {
                     second.push(replace(whole_lines(text, n.range()), ""));
@@ -400,7 +461,7 @@ fn write_stereo_pairs(project: &Project, sequence: ItemId, text: String, report:
         let Some(top) = child(doc.root_element(), "sequence") else { return text };
         let clip_number = |n: Node| n.attribute("id")?.strip_prefix("clipitem-")?.parse::<u64>().ok();
         let next_clip = doc.descendants().filter_map(clip_number).max().map_or(1, |n| n.saturating_add(1));
-        let mut pairs = Pairs { project, text: &text, edits: Vec::new(), next_clip, unmatched: false, one_sided: 0 };
+        let mut pairs = Pairs { project, text: &text, edits: Vec::new(), next_clip, unmatched: false, one_sided: 0, surround: 0 };
         pairs.sequence(top, sequence);
         if pairs.unmatched {
             report.warn(UNPAIRED);
@@ -412,13 +473,18 @@ fn write_stereo_pairs(project: &Project, sequence: ItemId, text: String, report:
                 pairs.one_sided,
             );
         }
+        report.push_n(
+            crate::Level::Warning,
+            "a clip that plays six channels (5.1) has only the first two in the XML, left and right; check its other channels",
+            pairs.surround,
+        );
         if pairs.edits.is_empty() { None } else { apply(&text, 0..text.len(), pairs.edits) }
     };
     paired.unwrap_or(text)
 }
 
 // ---------------------------------------------------------------------------------------------
-// Import: a pair becomes one stereo clip item again
+// Import: a pair becomes one clip item again
 // ---------------------------------------------------------------------------------------------
 
 /// Which half of a stereo track a `<track>` is (0 or 1), for the two tracks one is written as.
@@ -460,18 +526,22 @@ fn same(a: Node, b: Node) -> bool {
     true
 }
 
-/// Whether `second` is the other channel of the stereo clip `first` is channel 1 of: the same
-/// clip of the same file in every way but the channel, each linked to the other.
+/// Whether `second` is the right side of the clip `first` is the left side of: the same clip of the
+/// same file in every way but the channel, or of the same nested sequence, each linked to the other.
 fn is_twin(first: Node, second: Node) -> bool {
     let (Some(first_id), Some(second_id)) = (first.attribute("id"), second.attribute("id")) else { return false };
-    // what the second half's `<file>` holds goes with it: it has to be the file's name only
-    let named_only = child(second, "file").is_some_and(|f| elements(f).next().is_none());
-    let rest = |n| elements(n).filter(|c| !matches!(c.tag_name().name(), "file" | "sourcetrack" | "link"));
-    channel(first) == Some("1")
-        && channel(second) == Some("2")
-        && file_id(first).is_some()
-        && file_id(first) == file_id(second)
+    let channels = (channel(first), channel(second));
+    let same_source = if file_id(first).is_some() {
+        file_id(first) == file_id(second) && channels.0.is_some() && channels.1.is_some()
+    } else {
+        sequence_id(first).is_some() && sequence_id(first) == sequence_id(second) && matches!(channels, (None, None) | (Some("1"), Some("2")))
+    };
+    // what the second half's `<file>` or `<sequence>` holds goes with it: it has to be the name only
+    let named_only = ["file", "sequence"].into_iter().filter_map(|tag| child(second, tag)).all(|source| elements(source).next().is_none());
+    let rest = |n| elements(n).filter(|c| !matches!(c.tag_name().name(), "file" | "sequence" | "sourcetrack" | "link"));
+    same_source
         && named_only
+        && first.attribute("premiereChannelType") != Some("mono")
         && link_refs(first).any(|to| to == second_id)
         && link_refs(second).any(|to| to == first_id)
         && attributes(first, true) == attributes(second, true)
@@ -479,28 +549,46 @@ fn is_twin(first: Node, second: Node) -> bool {
         && rest(first).zip(rest(second)).all(|(a, b)| same(a, b))
 }
 
-/// The clip items of a stereo track's two halves, pair by pair; `None` unless every clip of the
-/// second half is the twin of one on the first. Clips of the first half alone are mono clips.
+/// The clip items of a stereo track's two halves, pair by pair, and whether every clip of the second
+/// half is in one. Clips of the first half alone are mono clips.
 ///
 /// A clip finds its twin by its links. Its place does not tell which one it is: Premiere Pro writes
 /// both edges of a clip between two transitions as -1, so several clips of a track have the same.
-fn twins<'a, 'i>(first: Node<'a, 'i>, second: Node<'a, 'i>) -> Option<Vec<(Node<'a, 'i>, Node<'a, 'i>)>> {
+fn twins<'a, 'i>(first: Node<'a, 'i>, second: Node<'a, 'i>) -> (Vec<(Node<'a, 'i>, Node<'a, 'i>)>, bool) {
     let mut firsts: HashMap<&str, Node> = children(first, "clipitem").filter_map(|n| Some((n.attribute("id")?, n))).collect();
-    let mut pairs = Vec::new();
+    let (mut pairs, mut whole) = (Vec::new(), true);
     for n in elements(second).filter(is_clip) {
-        let twin = link_refs(n).find(|id| n.has_tag_name("clipitem") && firsts.get(id).is_some_and(|first| is_twin(*first, n)))?;
-        pairs.push((firsts.remove(twin)?, n));
+        let twin = link_refs(n).find(|id| n.has_tag_name("clipitem") && firsts.get(id).is_some_and(|first| is_twin(*first, n)));
+        match twin.and_then(|id| firsts.remove(id)) {
+            Some(first) => pairs.push((first, n)),
+            None => whole = false,
+        }
     }
-    Some(pairs)
+    (pairs, whole)
 }
 
-/// Read a stereo clip that [`export`], or Premiere Pro, wrote as a pair of linked clip items as
-/// the one clip it is: the second half of the track goes, with the links to its clip items, and
-/// the first half's clip items play their file's channels as a clip does that names none.
+/// How many channels the document says each of its files has, by the file's id.
+fn channel_counts<'a>(doc: &'a roxmltree::Document<'_>) -> HashMap<&'a str, u32> {
+    let mut counts = HashMap::new();
+    for file in doc.descendants().filter(|n| n.has_tag_name("file")) {
+        let Some((id, media)) = file.attribute("id").zip(child(file, "media")) else { continue };
+        let count = children(media, "audio").filter_map(|a| child_text(a, "channelcount")?.parse::<u32>().ok()).reduce(u32::saturating_add);
+        if let Some(count) = count {
+            counts.entry(id).or_insert(count);
+        }
+    }
+    counts
+}
+
+/// Read a clip that [`export`], or Premiere Pro, wrote as a pair of linked clip items as the one clip
+/// it is: the second half of the track goes, with the links to its clip items. The first half's clip
+/// item then plays both channels of a stereo file, as a clip does that names none, or has both
+/// `<sourcetrack>`s when the file has more channels than those.
 ///
 /// The shared reader makes two one-channel clips of such a pair, on two tracks, panned left and
 /// right. That is still what it makes of halves that are not linked to each other or differ in
-/// anything but the channel.
+/// anything but the channel, and of every other pair on their track. Only a nested sequence, whose
+/// two clip items are not one channel each but both play all of it, never stays there twice.
 pub(crate) fn merge_stereo_pairs<'t>(text: &'t str, report: &mut Report) -> Cow<'t, str> {
     // Only a document with such tracks is parsed here, and none that declares entities: the
     // shared reader refuses those, and it is the one to say so.
@@ -513,18 +601,31 @@ pub(crate) fn merge_stereo_pairs<'t>(text: &'t str, report: &mut Report) -> Cow<
         return Cow::Borrowed(text);
     };
     let mut edits = Vec::new();
+    let counts = std::cell::LazyCell::new(|| channel_counts(&doc));
     // the ids of the clip items taken out, by the `<media>` of their sequence
     let mut gone: HashMap<roxmltree::NodeId, (Node, HashSet<&str>)> = HashMap::new();
     for first in doc.descendants().filter(|n| half(*n) == Some("0")) {
         let Some(second) = first.next_sibling_element().filter(|n| half(*n) == Some("1")) else { continue };
         let Some(media) = first.parent().filter(|p| p.has_tag_name("audio")).and_then(|p| p.parent()) else { continue };
-        let Some(pairs) = twins(first, second) else { continue };
-        edits.push(replace(whole_lines(text, second.range()), ""));
+        let (mut pairs, whole) = twins(first, second);
+        if whole {
+            edits.push(replace(whole_lines(text, second.range()), ""));
+        } else {
+            pairs.retain(|(kept, _)| sequence_id(*kept).is_some());
+            edits.extend(pairs.iter().map(|(_, taken)| replace(whole_lines(text, taken.range()), "")));
+        }
         let ids = &mut gone.entry(media.id()).or_insert_with(|| (media, HashSet::new())).1;
         for (kept, taken) in pairs {
             ids.extend(taken.attribute("id"));
-            // without a channel of its own it plays the file's, whatever else uses that file
-            edits.extend(child(kept, "sourcetrack").map(|s| replace(whole_lines(text, s.range()), "")));
+            let Some((left, right)) = child(kept, "sourcetrack").zip(child(taken, "sourcetrack")) else { continue };
+            let first_two = (channel(kept), channel(taken)) == (Some("1"), Some("2"));
+            match file_id(kept).and_then(|id| counts.get(id)) {
+                // the reader takes two of them as left and right
+                Some(3..) => edits.extend(text.get(right.range()).map(|right| insert(left.range().end, right))),
+                Some(2) if !first_two => edits.extend(text.get(right.range()).map(|right| insert(left.range().end, right))),
+                // without a channel of its own it plays the file's, whatever else uses that file
+                _ => edits.push(replace(whole_lines(text, left.range()), "")),
+            }
         }
     }
     if edits.is_empty() {

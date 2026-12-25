@@ -196,7 +196,8 @@ fn assets() -> Result<(), String> {
     let index = std::fs::read_to_string("ATTRIBUTION.md").map_err(|e| format!("ATTRIBUTION.md: {e}"))?;
     let mut errors = Vec::new();
     let mut n = 0;
-    for f in files.iter().filter(|f| is_asset(f)) {
+    // NTMapp: a copy of a library crate in vendor/ brings the notices of its icons and fonts in its own files.
+    for f in files.iter().filter(|f| is_asset(f) && !f.starts_with("vendor/")) {
         n += 1;
         let lower = f.to_ascii_lowercase();
         if lower.contains("adobe") || lower.contains("premiere") {

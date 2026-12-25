@@ -167,7 +167,8 @@ fn collect_needs(
     }
     open.push(sequence);
     for t in seq.tracks(TrackKind::Audio) {
-        for c in &t.items {
+        // NTMapp: a clip that is switched off is not in the document (`comp.rs`)
+        for c in t.items.iter().filter(|c| c.enabled) {
             let item = crate::common::base_item(project, c.item);
             let (lo, hi) = if c.speed < 0.0 || c.reverse { (c.source_out(), c.source_in) } else { (c.source_in, c.source_out()) };
             let (lo, hi) = (lo.min(hi), lo.max(hi));

@@ -5,8 +5,10 @@
 use std::sync::{Arc, mpsc::channel};
 
 use crate::support::{Drive, builder, demo_session, driver, painted_rects, start};
+use craft::ui::runtime::windows::{WindowHit, WindowHost};
 use craft::window::Layout;
 use craft::window::desktop::{Desktop, DesktopKind};
+use craft::window::native::{CaptionEvent, Hits as _};
 use craft::window::policy::{CaptionFamily, Captions, Decision, Frame, MacInset};
 use craft::window::system::NoWindows;
 use egui::accesskit::Role;
@@ -100,6 +102,27 @@ fn the_close_button_of_an_integrated_frame_closes_the_window_through_the_save_pr
     d.frames(2);
     let dialogs = d.ok("ui.inspect", json!({}))["dialogs"].clone();
     assert!(dialogs.as_array().unwrap().iter().any(|dialog| dialog["key"] == "quit"), "the save prompt asks: {dialogs}");
+}
+
+/// NTMapp: Windows takes both presses of a double-click on the title bar and reports it to the app through the window's
+/// hit test. craft-libs #10026 repairs this for a later revision; the revision used here has no such fault.
+#[test]
+fn a_double_click_on_the_title_bar_maximizes_the_window() {
+    let captions = Captions { family: CaptionFamily::Windows, layout: Layout::default() };
+    let mut d = Driver::framed(Some(Frame::Integrated(captions)));
+    craft::ui::testing::windows::set_os(&d.harness.ctx, craft::host::target::Os::Windows);
+    let host = WindowHost::of(&d.harness.ctx);
+    let sink = host.install_hit_sink(egui::ViewportId::ROOT);
+    d.frames(2);
+    let regions = host.caption_regions(egui::ViewportId::ROOT).expect("the app draws the title bar");
+    let mut bar = (0..160).map(|step| egui::pos2(step as f32 * 10.0, 12.0));
+    let free = bar.find(|at| matches!(regions.hit(*at), Some(WindowHit::Move))).expect("a free part of the bar");
+    sink.caption(CaptionEvent::BandDouble([free.x, free.y]));
+    let maximized = (0..4).any(|_| {
+        d.frames(1);
+        d.sent(&egui::ViewportCommand::Maximized(true))
+    });
+    assert!(maximized, "the double-click maximizes the window");
 }
 
 /// A window-close save prompt dims the editor behind it without changing its accessible choices or Cancel behavior.

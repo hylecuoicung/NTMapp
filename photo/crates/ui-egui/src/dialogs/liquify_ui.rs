@@ -285,6 +285,16 @@ struct Engine {
     mask_revision: u64,
 }
 
+// NTMapp: from upstream #24295.
+// FullWindowCanvas retains tiles across workspace closes. Give each opening a
+// separate revision range so its first read cannot reuse another layer's pixels.
+// Within the range the damage ring still permits partial uploads during a stroke.
+fn opening_revision() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed) << 32
+}
+
 impl Engine {
     /// Marks the proxy pixels under `doc_rect` stale and records the change for `damage`.
     fn mark(&mut self, doc_rect: Rect, mask: bool) {
@@ -459,7 +469,7 @@ impl Engine {
 
     /// The part of the picture that changed after revision `since`; `None` when it cannot tell.
     fn damage(&self, since: u64) -> Option<PixelRect> {
-        if since < self.floor {
+        if since < self.floor || since > self.revision {
             return None;
         }
         Some(self.ring.iter().filter(|(r, _)| *r > since).fold(PixelRect::default(), |acc, (_, r)| acc.union(r)))
@@ -907,6 +917,7 @@ fn open_on(
     let steps: Vec<LiquifyStep> = strokes.iter().filter_map(step_of).collect();
     let size = [canvas.width(), canvas.height()];
     let field = LiquifyField::from_strokes(canvas, cell, &strokes);
+    let initial = opening_revision();
     let mut engine = Engine {
         canvas,
         cell,
@@ -921,10 +932,10 @@ fn open_on(
         preview: true,
         selection,
         running: None,
-        revision: 0,
-        floor: 0,
+        revision: initial,
+        floor: initial,
         ring: Vec::new(),
-        mask_revision: 0,
+        mask_revision: initial,
     };
     engine.upload();
     let open = LiquifyOpen::new(size, name)
@@ -937,7 +948,7 @@ fn open_on(
         id: DialogId::NULL,
         smart_filter,
         engine: Arc::new(Mutex::new(engine)),
-        backdrop: Arc::new(Mutex::new(Backdrop { image: None, canvas, revision: 0 })),
+        backdrop: Arc::new(Mutex::new(Backdrop { image: None, canvas, revision: initial })),
         layers,
         applying: None,
     };

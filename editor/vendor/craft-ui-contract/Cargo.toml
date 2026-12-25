@@ -1,0 +1,126 @@
+# NTMapp: the manifest of craft-libs' crates/ui-contract with the keys it inherits from its workspace
+# written out, and every other craft-libs crate at the revision the editor's workspace pins. See
+# README.md for the patches this copy carries.
+[package]
+name = "craft-ui-contract"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/storytold/craft-libs"
+rust-version = "1.95"
+description = "Runtime, style, fonts, primitives, the component contract, layout and the test kit of the craft UI library, on egui"
+publish = false
+autotests = false
+
+[lib]
+# The crate's own tests are not here (they need craft-libs' development crates).
+test = false
+doctest = false
+
+[lints.rust]
+unsafe_code = "forbid"
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(craft_pdf_unicode_fixtures)"] }
+
+[lints.clippy]
+cognitive_complexity = "deny"
+too_many_arguments = "deny"
+wildcard_imports = "deny"
+dbg_macro = "warn"
+todo = "warn"
+
+[features]
+default = []
+# `craft_ui::testing`: the fixture and helpers used by application tests.
+# The suite runner, stories, registrations and snapshots are opt-in.
+testing = ["craft-platform/testing"]
+suite = ["testing", "dep:libtest-mimic", "dep:craft-testkit", "snapshot"]
+# `craft_ui::testing::snapshot`: stories rendered to images offscreen (desktop only).
+snapshot = ["dep:egui_kittest", "dep:image"]
+# Draw colour glyphs (COLR, sbix, CBDT), e.g. colour emoji.
+color_fonts = ["dep:epaint", "epaint/color_fonts"]
+# Find installed fonts for characters the app's faces lack (desktop only).
+system_fonts = ["dep:fontique"]
+
+[dependencies]
+sha2 = "0.10"
+craft-behavior = { git = "https://github.com/storytold/craft-libs", rev = "96d844229469f2d40ee567162f3179991e3bcd5c" }
+# `Intent::Access` and the AccessKit action requests the key stage routes.
+accesskit = "0.25"
+craft-keymap = { git = "https://github.com/storytold/craft-libs", rev = "96d844229469f2d40ee567162f3179991e3bcd5c", features = ["egui"] }
+craft-theme = { git = "https://github.com/storytold/craft-libs", rev = "96d844229469f2d40ee567162f3179991e3bcd5c" }
+craft-ui-macros = { git = "https://github.com/storytold/craft-libs", rev = "96d844229469f2d40ee567162f3179991e3bcd5c" }
+# `Tracked`: app models whose revision keys memoized views and write-through bindings.
+craft-tracked = { git = "https://github.com/storytold/craft-libs", rev = "96d844229469f2d40ee567162f3179991e3bcd5c" }
+# `MemoKey`: SipHash-1-3 with a 128-bit output.
+siphasher = "1"
+# `MemoProps::identity`: the `TypeId` of a props type with its lifetimes erased.
+typeid = "1"
+# `CommandRef.params`, which a memo key walks.
+serde_json = "1"
+craft-settings = { git = "https://github.com/storytold/craft-libs", rev = "96d844229469f2d40ee567162f3179991e3bcd5c" }
+toml = { version = "1.1", default-features = false, features = ["std", "parse", "serde"] }
+egui = { version = "0.37", default-features = false }
+libtest-mimic = { version = "0.8", optional = true }
+# The gate's sweep fraction (`hostile::divisor`), which the suite's repeat sampling follows.
+craft-testkit = { git = "https://github.com/storytold/craft-libs", rev = "96d844229469f2d40ee567162f3179991e3bcd5c", optional = true }
+craft-host = { git = "https://github.com/storytold/craft-libs", rev = "96d844229469f2d40ee567162f3179991e3bcd5c" }
+# `WindowSystem` and `restore::Store`, which viewport mounts place windows through.
+# `ui`: the window crate's egui side builds once, the same for the runtime, the shell's `app` and the apps.
+craft-window = { git = "https://github.com/storytold/craft-libs", rev = "96d844229469f2d40ee567162f3179991e3bcd5c", features = ["ui"] }
+# `quit`, which `runtime::windows::logic` routes a root close through.
+craft-quit = { git = "https://github.com/storytold/craft-libs", rev = "96d844229469f2d40ee567162f3179991e3bcd5c" }
+# `appearance::SystemReader`, the OS appearance the root's `System` choices resolve from.
+craft-platform = { git = "https://github.com/storytold/craft-libs", rev = "96d844229469f2d40ee567162f3179991e3bcd5c", features = ["appearance", "clipboard"] }
+craft-i18n = { git = "https://github.com/storytold/craft-libs", rev = "96d844229469f2d40ee567162f3179991e3bcd5c", features = ["collate"] }
+# `alt_code_char`, which the raw-input step decodes Alt+numpad codes with.
+
+craft-codepage = { git = "https://github.com/storytold/craft-libs", rev = "96d844229469f2d40ee567162f3179991e3bcd5c" }
+log = "0.4"
+scoped-tls = "1"
+smallvec = "1"
+inventory = "0.3.25"
+serde = { version = "1", features = ["derive"] }
+
+# `fonts`: character maps and variation axes of faces.
+skrifa = { version = "0.44", default-features = false, features = ["std"] }
+# The installed font folders, for the on-demand font candidates (`fonts::SystemCandidates`).
+craft-font-catalog = { git = "https://github.com/storytold/craft-libs", rev = "96d844229469f2d40ee567162f3179991e3bcd5c", default-features = false }
+# The craft-fonts faces (`fonts::EmbeddedFace`, `fonts::ServedFace`).
+craft-fonts-build = { git = "https://github.com/storytold/craft-libs", rev = "96d844229469f2d40ee567162f3179991e3bcd5c" }
+# Only `color_fonts` reads it: the feature turns on epaint's colour glyphs.
+epaint = { version = "0.37", default-features = false, optional = true }
+# The combining marks a clamped run looks past at the end of a row (`Wrap::Clamp`).
+unicode-bidi = "0.3"
+
+# Icon parsing and rasterising: the bounded usvg/resvg stack every Craft app shares, without text or raster images.
+craft-svg = { git = "https://github.com/storytold/craft-libs", rev = "96d844229469f2d40ee567162f3179991e3bcd5c", features = ["draw"] }
+# `std::time::Instant` on native; the browser clock on wasm, where `Instant::now` panics.
+web-time = "1.1"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+# The versions egui_system_font_provider 0.37 uses.
+fontique = { version = "0.11.1", default-features = false, features = ["system", "fontconfig-dlopen"], optional = true }
+# `testing::snapshot`: egui's wgpu test renderer, which prefers a software adapter, and PNG output.
+egui_kittest = { version = "0.37", features = ["wgpu"], optional = true }
+image = { version = "0.25", default-features = false, features = ["png"], optional = true }
+
+# The window host's end hook sets `NSWindow.movable` through craft-window's AppKit code.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+# `fonts`: inflating egui's default fonts, which the web build stores deflated.
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+# `screen::available`: whether the browser has the EyeDropper, read at install for `Caps::SCREEN_CAPTURE`.
+craft-platform = { git = "https://github.com/storytold/craft-libs", rev = "96d844229469f2d40ee567162f3179991e3bcd5c", features = ["screen", "browser", "clipboard"] }
+egui = { version = "0.37", default-features = false, features = ["web_file"] }
+# `egui/files.rs`: a pathless dropped file's bytes, which the page reads only asynchronously.
+wasm-bindgen-futures = "0.4"
+wasm-bindgen = "0.2"
+web-sys = { version = "0.3", features = ["Window","Document","Element","Node","NodeList","HtmlCollection","HtmlElement","HtmlCanvasElement","HtmlInputElement","HtmlTextAreaElement","MutationObserver","MutationObserverInit","KeyboardEvent","Event","EventTarget"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+craft-window = { git = "https://github.com/storytold/craft-libs", rev = "96d844229469f2d40ee567162f3179991e3bcd5c", features = ["ui", "appkit"] }
+
+# build.rs reads icons/icons.toml and deflates the suite's default fonts (Inter, egui's faces) for `fonts::deflated_default_definitions`.
+[build-dependencies]
+toml = { version = "1.1", default-features = false, features = ["std", "parse", "serde"] }
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+epaint_default_fonts = { version = "0.37", features = ["monochrome_emoji_fonts"] }
