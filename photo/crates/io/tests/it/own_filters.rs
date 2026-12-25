@@ -126,7 +126,7 @@ fn a_camera_raw_filter_keeps_its_transfer_curve() {
         assert!(!saved.warnings.iter().any(|w| w.contains("cameraRaw")), "{extension}: {:?}", saved.warnings);
         assert_eq!(psd_losses(&doc, &str::to_owned), Vec::<String>::new(), "{extension}");
         let others = standard(&record(extension, &saved.bytes));
-        assert_eq!((others.len(), &others[0].params["shadows"]), (2, &json!(40)), "{extension}: other programs find both filters");
+        assert_eq!((others.len(), others[0].params["shadows"].as_f64()), (2, Some(40.0)), "{extension}: other programs find both filters");
         let back = open(extension, &saved.bytes);
         assert_eq!(smart(&back).smart_filters[0].params, filters[0].params, "{extension}");
         assert_eq!(smart(&back).smart_filters[1].params["radius"], json!(2.0), "{extension}");
