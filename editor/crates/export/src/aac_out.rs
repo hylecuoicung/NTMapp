@@ -46,10 +46,10 @@ impl Sink {
         Ok(())
     }
 
-    fn finish(self, settings: &ExportSettings) -> Result<u64> {
+    fn finish(self, settings: &ExportSettings, progress: &Progress) -> Result<u64> {
         match self {
-            Sink::Mp4 { mux, .. } => mux.finish().map_err(|e| ExportError::Io(e.to_string()))?.finish_movie(settings),
-            Sink::Adts { out, .. } => out.finish(settings),
+            Sink::Mp4 { mux, .. } => mux.finish().map_err(|e| ExportError::Io(e.to_string()))?.finish_movie(settings, progress),
+            Sink::Adts { out, .. } => out.finish(settings, progress),
         }
     }
 }
@@ -124,7 +124,7 @@ pub(crate) fn export(
         }
     }
     sink.write(enc.flush()?)?;
-    let n = sink.finish(settings)?;
+    let n = sink.finish(settings, progress)?;
     if settings.part_of_batch {
         progress.done.store(1, Ordering::Relaxed);
     }
