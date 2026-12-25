@@ -1292,6 +1292,16 @@ fn import_paths(
     if ids.is_empty() && sequences.is_empty() && reports.is_empty() && !errors.is_empty() {
         return Err(EngineError::Other(errors.join("; ")));
     }
+    // NTMapp: a file whose copy stopped halfway comes in as a shorter clip: say so while the card or
+    // the camera is still at hand
+    for id in &ids {
+        let id = ItemId(*id);
+        if let Some(lost) = s.media.source_for(&s.project, id, &*s.services).and_then(|src| src.cut_short())
+            && let Some(it) = s.project.item(id)
+        {
+            errors.push(format!("{}: the file is incomplete, the last {:.1} s are missing: copy it again from the original", it.name, lost.seconds().max(0.1)));
+        }
+    }
     // Project Settings ▸ Ingest: copy / transcode / create proxies
     // (image sequences are many files: ingest copies and transcodes single files only)
     let item_ids: Vec<ItemId> = ids.iter().filter(|i| !image_sequences.iter().any(|q| q["item"].as_u64() == Some(**i))).map(|i| ItemId(*i)).collect();

@@ -122,6 +122,8 @@ use audio::shuttle_mix_rate;
 pub use audio::{AUDIO_RETRY_S, AUDIO_STALL_S, playback_mix};
 pub use gpu::gpu_compositor_unsupported;
 pub use hooks::{AudioDevices, AudioOut};
+#[cfg(not(target_arch = "wasm32"))]
+pub use updates_install::wait_for_the_new_shortcut;
 // Kept for readers not yet migrated: HostHooks, ClipboardMedia, RelinkHint, SystemThemeFn; remove when they migrate
 pub use hooks::{ClipboardMedia, HostHooks, RelinkHint, SystemThemeFn};
 
@@ -179,6 +181,11 @@ pub struct Playback {
     /// (monotonic host s; 0 = not retrying). Pause/play proves a fresh stream works, so a stream the
     /// device keeps dropping is reopened on a timer (see [`AUDIO_RETRY_S`]).
     audio_retry_at: f64,
+    /// NTMapp: an output that stalled is left open, and this is what it had played then: when it
+    /// plays on after all (a device slow to wake), playback opens it again where the wall clock got to.
+    audio_late: Option<u64>,
+    /// How often this playback has come back to a late output (see [`AUDIO_WAKES`]).
+    audio_wakes: u32,
     /// Audio underruns for the current (or last) play (desktop: sound is mixed ahead).
     #[cfg(not(target_arch = "wasm32"))]
     pub audio_stats: std::sync::Arc<play_ahead::AudioStats>,
@@ -478,6 +485,9 @@ pub struct FilmcraftApp {
     pub gpu: Option<GpuState>,
     /// Preview render job being watched (job id, where to start playing when it completes).
     watched_render: Option<(u64, Tick)>,
+    /// NTMapp: how many jobs have ended, and the passes still to come for the last of them
+    /// (`FilmcraftApp::poll_jobs`).
+    jobs_ended: (usize, u8),
     /// Running jobs' texts in the export queue and the Progress panel as last shown.
     steady_texts: panels::SteadyTexts,
     /// Settings last applied to the UI (theme, tooltips, frame cache, audio device).

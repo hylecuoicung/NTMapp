@@ -88,7 +88,8 @@ pub(crate) fn child_i64(n: Node<'_>, name: &str) -> Option<i64> {
 }
 
 pub(crate) fn child_f64(n: Node<'_>, name: &str) -> Option<f64> {
-    child_text(n, name).and_then(|t| t.parse::<f64>().ok())
+    // NTMapp: "NaN" and "inf" are no values: a project with one was saved but could not be opened again
+    child_text(n, name).and_then(|t| t.parse::<f64>().ok()).filter(|v| v.is_finite())
 }
 
 pub(crate) fn child_bool(n: Node<'_>, name: &str) -> Option<bool> {
@@ -164,6 +165,8 @@ pub(crate) mod tests {
         assert!(child(a, "c").is_some());
         assert_eq!(a.descendants().map(Node::name).collect::<Vec<_>>(), ["a", "b", "c"]);
         assert_ne!(child(a, "b").map(Node::id), child(a, "c").map(Node::id));
+        let odd = parse("<a><x>NaN</x><y>-inf</y><z>1.5</z></a>").unwrap();
+        assert_eq!(["x", "y", "z"].map(|name| child_f64(Node(&odd), name)), [None, None, Some(1.5)]);
         assert_eq!(num(1.5), "1.5");
         assert_eq!(num(100.0), "100");
         assert_eq!(num(-0.0), "0");

@@ -11,6 +11,10 @@ pub const AUDIO_STALL_S: f64 = 1.0;
 /// timer brings the sound back when the device recovers (#2503).
 pub const AUDIO_RETRY_S: f64 = 2.0;
 
+/// NTMapp: how often one playback comes back to an output that stalled and then played on. Each
+/// return can stand still for [`AUDIO_STALL_S`] again, so a device that only stutters is left alone.
+pub(crate) const AUDIO_WAKES: u32 = 3;
+
 /// Effective sample rate for shuttle playback. The audio device still runs at `device_rate`,
 /// so at 2x its output samples represent twice the timeline duration. Reverse and
 /// extreme shuttle speeds remain silent rather than asking the mixer for invalid rates.
