@@ -520,6 +520,10 @@ fn document(captured: &Value) -> Option<DocId> {
 
 /// OK is held until the masks can be stored and the Smart Filter is still the one the window opened on.
 fn check(app: &mut PhotocraftApp, result: &ParamResult) -> Result<(), Label> {
+    // With the Preview box off the picture shows without the masks, so OK has no preview to keep on screen (`run`).
+    if app.framework.dialogs.get_by_id::<HostedParamDialog>(result.id).is_some_and(|d| !d.is_previewing()) {
+        app.filter_preview = None;
+    }
     let list = masks_now(&result.fields).map_err(Label::from)?;
     masks::validate(&list).map_err(Label::from)?;
     match target(app) {
@@ -531,8 +535,15 @@ fn check(app: &mut PhotocraftApp, result: &ParamResult) -> Result<(), Label> {
 
 /// OK: one step that writes the masks (nothing when they did not change, or when a layer gets no mask with an effect).
 fn run(app: &mut PhotocraftApp, _ctx: &egui::Context, result: ParamResult) {
-    app.filter_preview = None;
     let outcome = commit(app, &result.fields);
+    // The masks develop in a background job: the preview stays on screen until it lands, as after a filter dialog's OK
+    // (`filter_dialog::finish`), instead of the old look flashing in between.
+    let running =
+        app.session.active().is_some_and(|st| app.filter_preview.as_ref().is_some_and(|p| p.key.doc == st.doc.id) && app.session.job_on(st.doc.id).is_some());
+    match app.filter_preview.as_mut() {
+        Some(p) if outcome == Ok(true) && running => p.committing = true,
+        _ => app.filter_preview = None,
+    }
     if let Err(e) = outcome {
         crate::notices::error(app, e);
     }

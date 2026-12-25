@@ -296,6 +296,101 @@ fn on_a_pixel_layer_ok_applies_the_masks_to_its_pixels() {
     assert!(after.layer(active).is_some_and(|l| matches!(l.content, LayerContent::Raster(_))), "the layer stays a pixel layer");
 }
 
+/// A grey picture (a Smart Object with a Camera Raw filter, or a pixel layer) with the window open on it, and a mask
+/// that darkens its centre previewed on the canvas.
+fn previewed(smart: bool) -> (Box<PhotocraftApp>, DialogId) {
+    let mut app = if smart {
+        smart_with_raw(json!({"contrast": 10})).0
+    } else {
+        let mut s = Session::new();
+        s.execute("file.new", json!({"width": 80, "height": 60, "background": "#808080"})).unwrap();
+        let mut app = PhotocraftApp::new(s, crate::Services::default());
+        app.background_jobs = false;
+        app
+    };
+    let id = open_window(&mut app);
+    press_footer(&mut app, id, ADD_RADIAL);
+    set(&mut app, id, "exposure", FieldValue::Number(-2.0));
+    let old = red_at(&app.session.active().unwrap().doc, 40, 30);
+    assert!(shown_centre(&mut app) + 0.08 < old, "the window previews its mask");
+    (app, id)
+}
+
+/// The red at the picture's centre as the canvas shows it: of the preview while there is one, else of the document.
+fn shown_centre(app: &mut PhotocraftApp) -> f32 {
+    let ctx = app.ctx().clone();
+    let previewing = crate::canvas::ensure_filter_preview(app, 0, &ctx).is_some();
+    let preview = app.filter_preview.as_ref().filter(|_| previewing).and_then(|p| p.result.clone());
+    red_at(&preview.unwrap_or_else(|| app.session.active().unwrap().doc.clone()), 40, 30)
+}
+
+#[test]
+fn after_ok_the_canvas_keeps_the_new_look_until_the_background_job_lands() {
+    // OK dropped the preview before the command ran, so the picture jumped back to the old look until the job was done.
+    for smart in [true, false] {
+        let (mut app, id) = previewed(smart);
+        let before = app.session.active().unwrap().doc.clone();
+        let old = red_at(&before, 40, 30);
+        app.background_jobs = true;
+        crate::dialogs::testing::confirm(&mut app, id).unwrap();
+        let job = app.session.job_on(before.id).expect("OK runs as a background job").id;
+        assert!(std::sync::Arc::ptr_eq(&app.session.active().unwrap().doc, &before), "the job has not landed yet");
+        assert!(shown_centre(&mut app) + 0.08 < old, "the new look stays on screen (smart object: {smart})");
+        app.session.wait_job(job).unwrap();
+        assert!(red_at(&app.session.active().unwrap().doc, 40, 30) + 0.08 < old, "the job wrote it (smart object: {smart})");
+        assert!(shown_centre(&mut app) + 0.08 < old);
+        assert!(app.filter_preview.is_none(), "the document shows it now, so the preview goes");
+    }
+}
+
+#[test]
+fn a_cancelled_ok_brings_the_old_look_back_and_a_closed_document_takes_its_preview_along() {
+    for smart in [true, false] {
+        let confirmed = || {
+            let (mut app, id) = previewed(smart);
+            app.background_jobs = true;
+            crate::dialogs::testing::confirm(&mut app, id).unwrap();
+            let doc = app.session.active().unwrap().doc.clone();
+            let job = app.session.job_on(doc.id).expect("OK runs as a background job").id;
+            (app, doc, job)
+        };
+        let (mut app, before, job) = confirmed();
+        assert!(crate::jobs_ui::cancel(&mut app, job));
+        assert_eq!(shown_centre(&mut app), red_at(&before, 40, 30), "a cancelled OK shows the picture as it was (smart object: {smart})");
+        assert!(app.filter_preview.is_none());
+        assert!(std::sync::Arc::ptr_eq(&app.session.active().unwrap().doc, &before), "and leaves it as it was");
+
+        let (mut app, _, _) = confirmed();
+        app.session.close(0);
+        app.sync_views();
+        assert!(app.filter_preview.is_none(), "the preview went with its document (smart object: {smart})");
+        assert!(!app.session.has_jobs(), "and so did the job");
+        let ctx = app.ctx().clone();
+        crate::jobs_ui::tick(&mut app, &ctx);
+        app.session.join_cancelled_jobs();
+        crate::jobs_ui::tick(&mut app, &ctx);
+        assert!(app.session.documents().is_empty());
+    }
+}
+
+#[test]
+fn with_preview_off_ok_shows_no_older_preview() {
+    // Preview off keeps the last preview for when it is switched on again; OK must not show it, as it may be of other
+    // values than the ones OK runs.
+    let (mut app, id) = previewed(false);
+    let old = red_at(&app.session.active().unwrap().doc, 40, 30);
+    let ctx = app.ctx().clone();
+    app.framework.dialogs.set_json_field(&ctx, id, "preview", json!(false)).unwrap();
+    assert_eq!(shown_centre(&mut app), old, "Preview off shows the picture without the mask");
+    set(&mut app, id, "exposure", FieldValue::Number(2.0));
+    app.background_jobs = true;
+    crate::dialogs::testing::confirm(&mut app, id).unwrap();
+    let job = app.session.job_on(app.session.active().unwrap().doc.id).expect("OK runs as a background job").id;
+    assert_eq!(shown_centre(&mut app), old, "the darker preview does not come back");
+    app.session.wait_job(job).unwrap();
+    assert!(shown_centre(&mut app) > old + 0.08, "OK brightened the centre");
+}
+
 #[test]
 fn the_menu_item_is_greyed_without_a_layer_to_work_on() {
     let app = PhotocraftApp::new(Session::new(), crate::Services::default());
