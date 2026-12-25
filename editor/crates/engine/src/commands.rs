@@ -4113,6 +4113,7 @@ fn build() -> Vec<CommandSpec> {
                         _ => None,
                     }
                     .ok_or_else(|| bad("effects.setParam", "no such effect on clip"))?;
+                    refuse_time_remap(e, "effects.setParam")?;
                     // Warp Stabilizer runs only while its Stabilize flag is set: changing any other
                     // parameter stops the analysis (the caller cancels the job) and needs the
                     // Stabilize button again, as Premiere does.
@@ -4235,6 +4236,10 @@ fn build() -> Vec<CommandSpec> {
                         && let Some(d) = e.def().and_then(|d| d.param(&pid))
                     {
                         e.params.insert(pid.clone(), filmcraft_project::Param::new(d.default.clone()));
+                    }
+                    // keyframes of an imported or older project may still go
+                    if !e.param(&pid).is_some_and(filmcraft_project::Param::is_animated) {
+                        refuse_time_remap(e, "effects.toggleAnimation")?;
                     }
                     let prm = crate::masks::target_param(e, p, &pid).ok_or_else(|| bad("effects.toggleAnimation", "no such param"))?;
                     prm.toggle_animation(mt);
@@ -4673,6 +4678,15 @@ fn parse_interpolation(name: &str) -> filmcraft_project::Interpolation {
     }
 }
 
+/// NTMapp: refuses a new value or keyframe for Time Remapping, which playback and export do not follow
+/// yet. What a project or an imported file already holds stays, and can be reset or deleted.
+pub(crate) fn refuse_time_remap(e: &filmcraft_project::EffectInstance, cmd: &str) -> Result<()> {
+    if e.is_time_remap() {
+        return Err(bad(cmd, "Time Remapping is not supported yet and would change nothing: set the speed of the whole clip with clip.speedDuration"));
+    }
+    Ok(())
+}
+
 /// `effects.addKeyframe` / `deleteKeyframe` / `moveKeyframe` / `setKeyframe` / `setKeyframeInterpolation`.
 /// An explicit `time` keeps its place, outside the clip too (#1055, as in `effects.setParam`); only
 /// the playhead fallback is pinned to the clip's last tick. `add` replies `{added, mediaTime}`:
@@ -4708,6 +4722,9 @@ fn keyframe_op(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
             _ => None,
         }
         .ok_or_else(|| bad("keyframe", "no such effect"))?;
+        if op != "delete" {
+            refuse_time_remap(e, "keyframe")?;
+        }
         // the parameter's hard range, as `effects.setParam` checks it (a mask's own parameters have no definition)
         let range = if p.get("mask").is_none_or(Value::is_null) {
             e.def().and_then(|d| d.param(&pid)).and_then(|d| match d.kind {

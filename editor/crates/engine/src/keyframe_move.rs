@@ -12,6 +12,7 @@ use crate::{Result, Session, commands::bad};
 
 const COMMAND: &str = "effects.moveKeyframes";
 const MAX_KEYS: usize = 4096;
+const DELETE: &str = "effects.deleteKeyframes";
 
 #[derive(Clone, Deserialize, Serialize, PartialEq, Eq, Hash)]
 #[serde(deny_unknown_fields)]
@@ -41,6 +42,9 @@ type Lane = (u64, usize, Option<usize>, String);
 fn param_mut<'a>(sequence: &'a mut Sequence, lane: &Lane, command: &str) -> Result<&'a mut Param> {
     let (_, it) = sequence.find_item_mut(ClipId(lane.0)).ok_or_else(|| bad(command, "clip does not exist"))?;
     let effect = it.effects.get_mut(lane.1).ok_or_else(|| bad(command, "effect does not exist"))?;
+    if command != DELETE {
+        crate::commands::refuse_time_remap(effect, command)?;
+    }
     match lane.2 {
         Some(mask) => effect.masks.get_mut(mask).and_then(|m| m.param_mut(&lane.3)),
         None => effect.params.get_mut(&lane.3),
@@ -209,7 +213,6 @@ pub(crate) fn interpolate_many(s: &mut Session, p: &Value) -> Result<Value> {
 
 /// Deletes selected keys across lanes in one edit.
 pub(crate) fn delete_many(s: &mut Session, p: &Value) -> Result<Value> {
-    const DELETE: &str = "effects.deleteKeyframes";
     let raw = p.get("keyframes").and_then(Value::as_array).ok_or_else(|| bad(DELETE, "need keyframes"))?;
     if raw.is_empty() || raw.len() > MAX_KEYS {
         return Err(bad(DELETE, "keyframe count must be between 1 and 4096"));
@@ -258,9 +261,56 @@ mod tests {
         it.effects[key["effect"].as_u64().unwrap() as usize].params[key["param"].as_str().unwrap()].keyframes.clone()
     }
 
+    /// NTMapp: speed keyframes are not played, so no command makes one; those a project holds can go.
+    #[test]
+    fn time_remapping_takes_no_value_and_no_keyframe() {
+        let (mut s, _) = fixture();
+        let clip = s.active_sequence().unwrap().video_tracks[0].items[0].id;
+        let seq = s.state.active_sequence.unwrap();
+        let time = s.active_sequence().unwrap().find_item(clip).unwrap().1.source_in;
+        let index = s.active_sequence().unwrap().find_item(clip).unwrap().1.effects.iter().position(|e| e.is_time_remap()).unwrap();
+        let speed = json!({"clip": clip.0, "effect": "time_remap", "param": "speed"});
+        let with = |more: Value| {
+            let mut p = speed.clone();
+            p.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            p
+        };
+        let refused = |s: &mut Session, command: &str, p: Value| {
+            let before = (s.project.clone(), s.history.undo.len());
+            let error = s.execute(command, p).unwrap_err().to_string();
+            assert!(error.contains("not supported yet") && error.contains("clip.speedDuration"), "{command}: {error}");
+            assert_eq!((&s.project, s.history.undo.len()), (&before.0, before.1), "{command} changes nothing");
+        };
+        refused(&mut s, "effects.setParam", with(json!({"value": 50.0})));
+        refused(&mut s, "effects.setParam", json!({"clip": clip.0, "effect": index, "param": "speed", "value": 50.0, "keyframe": true}));
+        refused(&mut s, "effects.addKeyframe", speed.clone());
+        refused(&mut s, "effects.toggleAnimation", speed.clone());
+
+        // an older project
+        let param = std::sync::Arc::make_mut(&mut s.project).sequence_mut(seq).unwrap().find_item_mut(clip).unwrap().1;
+        param.effects[index].param_mut("speed").unwrap().toggle_animation(time);
+        let project = s.project.clone();
+        let key = json!({"clip": clip.0, "effect": index, "param": "speed", "time": time.0});
+        refused(&mut s, "effects.moveKeyframe", with(json!({"mediaTime": time.0, "to": time.0 + 1})));
+        refused(&mut s, "effects.setKeyframe", with(json!({"mediaTime": time.0, "value": 50.0})));
+        refused(&mut s, "effects.moveKeyframes", json!({"keyframes": [key], "delta": s.sequence_rate().tick_of(5).0}));
+        refused(&mut s, "effects.setInterpolation", json!({"keyframes": [key], "interp": "hold"}));
+        let animated = |s: &Session| s.active_sequence().unwrap().find_item(clip).unwrap().1.effects[index].param("speed").unwrap().is_animated();
+        for (command, p) in [
+            ("effects.deleteKeyframes", json!({"keyframes": [key]})),
+            ("effects.deleteKeyframe", with(json!({"mediaTime": time.0}))),
+            ("effects.toggleAnimation", speed.clone()),
+            ("effects.reset", json!({"clip": clip.0, "index": index})),
+        ] {
+            s.project = project.clone();
+            assert!(animated(&s));
+            s.execute(command, p).unwrap();
+            assert!(!animated(&s), "{command}");
+        }
+    }
+
     #[test]
     fn deleting_keys_across_lanes_is_atomic_and_undoable() {
-        const DELETE: &str = "effects.deleteKeyframes";
         let (mut session, keys) = fixture();
         let original = session.project.clone();
         let undo = session.history.undo.len();
