@@ -7,20 +7,21 @@ use photocraft_color::PixelFormat;
 use photocraft_doc::{Document, LayerId};
 use photocraft_geom::Rect;
 use photocraft_paint::retouch::Region;
-use photocraft_raster::{Surface, from_rgba_into, to_rgba};
+use photocraft_raster::{Interrupt, Surface, from_rgba_into, to_rgba};
 
 use crate::pixel_fill::Source;
 use crate::{EngineError, Result};
 
 /// The selection filled from its surroundings (`photocraft_algo::content_aware`), as straight
 /// RGBA over the sampling window. Only the selected pixels are used.
-pub fn content_aware(surf: &Surface, sel: &Surface, canvas: Rect, options: &FillOptions) -> Result<Source<'static>> {
+// NTMapp: `ctl` stops the fill and hears its progress.
+pub fn content_aware(surf: &Surface, sel: &Surface, canvas: Rect, options: &FillOptions, ctl: &Interrupt) -> Result<Source<'static>> {
     let hole_bounds = sel.content_bounds().intersect(&canvas);
     if hole_bounds.is_empty() {
         return Err(EngineError::Other("the selection is outside the canvas".into()));
     }
     let is_hole = |x: i32, y: i32| sel.sample_channel(x, y, 0) > 0.0;
-    let (window, filled) = content_aware_native_with_options(surf, hole_bounds, canvas, options, is_hole, |_, _| true)?;
+    let (window, filled) = content_aware_native_with_options(surf, hole_bounds, canvas, options, is_hole, |_, _| true, ctl)?;
     let fmt = surf.format();
     let px = filled.chunks_exact(fmt.channels().max(1)).map(|c| to_rgba(&fmt, c)).collect();
     Ok(Source::Pixels(window, px))
@@ -40,7 +41,7 @@ pub fn content_aware_native(
     is_hole: impl Fn(i32, i32) -> bool,
     usable: impl Fn(i32, i32) -> bool,
 ) -> Result<(Rect, Vec<f32>)> {
-    content_aware_native_with_options(surf, hole_bounds, canvas, &content_aware_options(color_adaptation, seed), is_hole, usable)
+    content_aware_native_with_options(surf, hole_bounds, canvas, &content_aware_options(color_adaptation, seed), is_hole, usable, &Interrupt::NONE)
 }
 
 /// The adaptation defaults shared by Fill and Content-Aware Crop.
@@ -49,6 +50,7 @@ pub fn content_aware_options(color_adaptation: bool, seed: u64) -> FillOptions {
 }
 
 /// Fill the bounded sampling window with native channel values and the requested adaptations.
+#[allow(clippy::too_many_arguments)]
 fn content_aware_native_with_options(
     surf: &Surface,
     hole_bounds: Rect,
@@ -56,8 +58,9 @@ fn content_aware_native_with_options(
     options: &FillOptions,
     is_hole: impl Fn(i32, i32) -> bool,
     usable: impl Fn(i32, i32) -> bool,
+    ctl: &Interrupt,
 ) -> Result<(Rect, Vec<f32>)> {
-    use photocraft_algo::content_aware::fill;
+    use photocraft_algo::content_aware::fill_with;
     let window = sampling_window(hole_bounds, canvas);
     let n = surf.format().channels();
     let (w, h) = window_size(window)?;
@@ -76,7 +79,8 @@ fn content_aware_native_with_options(
     if img.len() != len * n {
         return Err(EngineError::Other("could not read the layer pixels".into()));
     }
-    Ok((window, fill(w, h, n, &img, &hole, &source, options)))
+    let filled = fill_with(w, h, n, &img, &hole, &source, options, ctl).map_err(|_| EngineError::Cancelled)?;
+    Ok((window, filled))
 }
 
 /// Photoshop's Content-Aware sampling window around the selection bounds `hole`
