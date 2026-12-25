@@ -61,6 +61,7 @@ mod export;
 mod import;
 mod placed;
 
+pub(crate) use camera_raw::has_transfer_curve;
 pub(crate) use export::unsaid;
 use export::{blend_options, is_meta, rgbc, set, unit};
 pub use export::{filter_fx, item_for_filter};

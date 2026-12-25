@@ -422,7 +422,7 @@ fn unsupported_or_malformed_exports_report_errors() {
 }
 
 /// NTMapp: the command notes the transfer curve of a ProPhoto or Adobe RGB document beside the
-/// settings. Nothing develops with it, so the filter is written as it is without the note.
+/// settings. The item is as without the note, which `own_filters` keeps.
 #[test]
 fn the_documents_transfer_curve_does_not_leave_the_filter_out() {
     let filter = |params| SmartFilter { command: COMMAND.into(), params, blend: BlendMode::Normal, opacity: 1.0, visible: true };

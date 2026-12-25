@@ -1,5 +1,6 @@
 //! NTMapp: the smart filters a PSD has no form for (Smooth Skin, the masks of Local Adjustments, most adjustments, some
-//! blend modes), kept in a layer block of our own beside the placed-layer record.
+//! blend modes), kept in a layer block of our own beside the placed-layer record. So is a Camera Raw filter with a
+//! transfer curve: it develops with that curve, and the record can't say which.
 //!
 //! The record's `filterFX` holds what Photoshop knows: the filters PSD has a form for, a Camera Raw filter without its
 //! masks. When that is not the whole stack, `ntSF` holds the stack as JSON, in order: a filter of the record's own list
@@ -13,7 +14,7 @@ use craft_psd::{PsdFile, TaggedBlock};
 use photocraft_doc::SmartFilter;
 use serde_json::{Value, json};
 
-use crate::smart_map::{Placed, item_for_filter, unsaid};
+use crate::smart_map::{Placed, has_transfer_curve, item_for_filter, unsaid};
 
 pub(crate) const PSD_KEY: [u8; 4] = *b"ntSF";
 const VERSION: u32 = 1;
@@ -24,7 +25,8 @@ const MAX_BYTES: usize = 16 << 20;
 pub struct OwnFilters {
     /// For each filter its place in the record's own list, or the filter itself.
     stack: Vec<Value>,
-    /// What only this app reads, by name. Empty for a stack that came from a file.
+    /// What only this app reads, by name. Empty for a stack that came from a file, and for one whose filters other
+    /// programs can edit as well.
     named: Vec<String>,
 }
 
@@ -37,16 +39,17 @@ impl OwnFilters {
             let item = item_for_filter(f).is_ok().then_some(place);
             place = place.saturating_add(usize::from(item.is_some()));
             match (item, unsaid(f)) {
-                (Some(item), None) => {
+                (Some(item), None) if !has_transfer_curve(f) => {
                     stack.push(json!(item));
                     continue;
                 }
+                (Some(_), None) => {}
                 (Some(_), Some(part)) => named.push(format!("{part} of {}", f.command)),
                 (None, _) => named.push(f.command.clone()),
             }
             stack.push(serde_json::to_value(f).unwrap_or_default());
         }
-        (!named.is_empty()).then_some(Self { stack, named })
+        stack.iter().any(|f| !f.is_number()).then_some(Self { stack, named })
     }
 
     /// The block's data beside the placed record `record`; `None` when it is more than a reader takes.
@@ -55,7 +58,7 @@ impl OwnFilters {
         (data.len() <= MAX_BYTES).then_some(data)
     }
 
-    /// What a save says about the filters only this app reads; `None` for a stack that came from a file.
+    /// What a save says about the filters only this app reads; `None` when there are none it could name.
     pub(crate) fn note(&self) -> Option<String> {
         (!self.named.is_empty()).then(|| format!("{} can only be edited in this app; other apps show the result", self.named.join(", ")))
     }
