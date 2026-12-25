@@ -103,6 +103,32 @@ fn placing_into_another_profile_matches_converting_the_source() {
     }
 }
 
+/// NTMapp: Photoshop and we write the same profile in different bytes.
+#[test]
+fn contents_in_the_same_profile_written_in_other_bytes_keep_their_inks() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 8, "height": 8, "mode": "cmyk", "depth": 8, "background": "transparent"})).unwrap();
+    s.execute("edit.assignProfile", json!({"profile": "coated-fogra39"})).unwrap();
+    s.edit("Paint black", |doc, _| {
+        let bounds = doc.bounds();
+        doc.layers[0].surface_mut().unwrap().fill_rect(bounds, &[0.0, 0.0, 0.0, 1.0, 1.0]);
+        Ok(())
+    })
+    .unwrap();
+    let dst = &s.active().unwrap().doc;
+    let black = dst.layers[0].surface().unwrap().pixel(2, 2);
+    let profile = crate::color_cmds::document_profile(dst);
+    let mut other = (*profile).clone();
+    other.description = "The same inks".into();
+    let other = other.with_encoded_bytes();
+    assert!(!other.same_bytes(&profile) && other.same_colors(&profile));
+    let mut src = (**dst).clone();
+    src.icc_profile = Some(other.to_bytes());
+    let source = SmartSource::Embedded { file_name: "inks.pcraft".into(), bytes: Arc::new(encode_source(&src).unwrap()) };
+    let sm = SmartObject::new(source, Affine::IDENTITY, None);
+    assert_eq!(render(dst, &sm).unwrap().unwrap().pixel(2, 2), black);
+}
+
 #[test]
 fn untagged_float_source_keeps_hdr_and_converts_before_narrowing() {
     let mut src = Document::new("float", Size::new(2, 2), ColorMode::Rgb, SampleType::F32);
