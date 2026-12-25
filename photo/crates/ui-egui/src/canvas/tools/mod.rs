@@ -573,6 +573,19 @@ fn dynamic<'x>(tool: &'x mut FamilyTool<'_>) -> DynTool<'x> {
     &mut **tool
 }
 
+/// NTMapp: the family of the selected tool on `host`, and whether an open Puppet or Perspective Warp has the canvas:
+/// only the tools that move the view run beside its controls. A gesture that began before it opened ends with its own
+/// tool.
+fn family_on(app: &PhotocraftApp, host: CanvasHost, in_gesture: bool) -> (Family, bool) {
+    let warped = !in_gesture && app.session.documents().get(host.idx).is_some_and(|st| crate::distort_ui::open_warp::on(app, st.doc.id));
+    let fam = match family(app.ui.tool) {
+        moves_view @ (Family::Hand | Family::Zoom | Family::RotateView) => moves_view,
+        _ if warped => Family::Inert,
+        fam => fam,
+    };
+    (fam, warped)
+}
+
 /// Builds the pass's tool and the stand-ins, wraps the tool in the preflight and calls `f` with it and the tool host
 /// over the momentary set and the stand-ins, so the pass (`run`) and the cancel (`tool_changed`) pick from the same
 /// tools. The tool is, in order: the top dialog's armed pick, the open Free Transform's tool, the painting tool with a
@@ -590,14 +603,7 @@ fn with_rig<R>(
     let primary = host.is_primary(app);
     let scale_ruler = crate::analysis::canvas::scale_ruler_on(app, host);
     let in_gesture = ToolHost::in_gesture(ctx, host.canvas_id());
-    // NTMapp: an open Puppet or Perspective Warp has the canvas: only the tools that move the view run beside its
-    // controls. A gesture that began before it opened ends with its own tool.
-    let warped = !in_gesture && app.session.documents().get(host.idx).is_some_and(|st| crate::distort_ui::open_warp::on(app, st.doc.id));
-    let fam = match family(tool) {
-        moves_view @ (Family::Hand | Family::Zoom | Family::RotateView) => moves_view,
-        _ if warped => Family::Inert,
-        fam => fam,
-    };
+    let (fam, warped) = family_on(app, host, in_gesture);
     let stand_ins = stand_ins && !warped;
     // The one Zoom tool keeps the press of the canvas it began on, and its pass advances that press; another
     // canvas (an Arrange tile beside it) runs no Zoom tool until the press ends, or it would take the press's view.

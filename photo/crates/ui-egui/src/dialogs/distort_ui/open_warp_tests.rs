@@ -265,9 +265,13 @@ fn the_view_keys_stay_live_while_a_warp_is_open() {
     let mut h = open(PUPPET);
     let scale = |h: &App| to_screen(h.state(), [100.0, 0.0]).x - to_screen(h.state(), [0.0, 0.0]).x;
     let before = scale(&h);
+    tap(&mut h, Key::Minus, Modifiers::COMMAND);
+    h.run_steps(12);
+    let out = scale(&h);
+    assert!(out < before, "Zoom Out makes the picture smaller");
     tap(&mut h, Key::Num0, Modifiers::COMMAND);
     h.run_steps(12);
-    assert!(scale(&h) > before, "Fit on Screen enlarges the small document");
+    assert!(scale(&h) > out, "Fit on Screen shows it larger again");
     assert!(warping(&h));
 }
 
