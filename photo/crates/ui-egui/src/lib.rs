@@ -112,6 +112,7 @@ mod paint_test_support;
 
 mod app;
 mod input;
+mod pending_keys;
 mod prefs;
 mod services;
 mod smart_objects_edit_contents_hint;
