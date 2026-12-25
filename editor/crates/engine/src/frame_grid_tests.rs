@@ -232,6 +232,32 @@ fn sound_alone_keeps_finer_times() {
     assert_eq!(frames(&s), [vec![(0.0, 100.0)], vec![(0.0, 100.0)]]);
 }
 
+/// Clips that an older project left touching between two frames: a nest of one stays on its track with its
+/// sound, and the next clip keeps its length.
+#[test]
+fn a_nest_between_frames_keeps_its_place_and_sound() {
+    let mut s = Session::default();
+    let seq = sequence(&mut s, 25.0);
+    let item = bars(&mut s);
+    place(&mut s, item, 0, 50);
+    place(&mut s, item, 50, 50);
+    let half = Tick(s.sequence_rate().frame_duration().0 / 2);
+    let q = std::sync::Arc::make_mut(&mut s.project).sequence_mut(seq).unwrap();
+    for t in q.all_tracks_mut() {
+        t.items[0].duration += half;
+        t.items[1].start += half;
+    }
+    let first = picture(&s, 0);
+    s.execute("timeline.select", json!({"clips": [first.0]})).unwrap();
+    s.execute("clip.nest", json!({"name": "Nest"})).unwrap();
+    let clips = vec![(0.0, 50.5), (50.5, 100.5)];
+    assert_eq!(frames(&s), [clips.clone(), clips]);
+    let q = s.active_sequence().unwrap();
+    assert_eq!(q.video_tracks.len(), 1, "no track was added");
+    assert_ne!(q.video_tracks[0].items[0].item, item, "the nest took the place of the clip");
+    assert_eq!(q.video_tracks[0].items[0].link, q.audio_tracks[0].items[0].link);
+}
+
 /// A small random source, the same in every run.
 struct Dice(u64);
 

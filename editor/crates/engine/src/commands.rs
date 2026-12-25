@@ -5161,7 +5161,22 @@ fn nest(s: &mut Session, p: &Value) -> Result<Value> {
     let end = items.iter().map(|i| i.2.end()).max().unwrap_or_default();
     let span = TimeRange::new(start, end - start);
     // NTMapp: the picture of the nest starts and ends on frames, also when sound that is cut finer does not
-    let span = if items.iter().any(|i| i.0 == TrackKind::Video) { edit::grid::frames_over(q.settings.frame_rate, span) } else { span };
+    let span = if items.iter().any(|i| i.0 == TrackKind::Video) {
+        let rate = q.settings.frame_rate;
+        let whole = edit::grid::frames_over(rate, span);
+        // An older project's clips may touch between two frames. The part of a frame added there would
+        // run into the clip that follows, and the nest would lose its place or its sound: it then keeps
+        // the edges of its clips.
+        let between = |t: &Tick| !edit::grid::on_frame(rate, *t);
+        let older = items.iter().any(|i| i.0 == TrackKind::Video && [i.2.start, i.2.end()].iter().any(between));
+        let in_the_way = |r: TimeRange| {
+            let own = q.all_tracks().filter(|t| t.items.iter().any(|x| sel.contains(&x.id)));
+            own.flat_map(|t| &t.items).any(|x| !sel.contains(&x.id) && x.range().overlaps(&r))
+        };
+        if older && in_the_way(whole) && !in_the_way(span) { span } else { whole }
+    } else {
+        span
+    };
     let start = span.start;
     let tracks_of = |kind: TrackKind| -> Vec<usize> {
         let mut v: Vec<usize> = items.iter().filter(|i| i.0 == kind).map(|i| i.1).collect();
