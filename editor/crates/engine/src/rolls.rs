@@ -85,7 +85,9 @@ impl<'a> RollLimits<'a> {
             let mut d = wanted;
             for &cut in cuts {
                 let x = self.limit(cut, d, ctx)?;
-                if x.abs() < d.abs() {
+                if x.0.signum() != d.0.signum() {
+                    d = Tick::ZERO;
+                } else if x.abs() < d.abs() {
                     d = x;
                 }
             }

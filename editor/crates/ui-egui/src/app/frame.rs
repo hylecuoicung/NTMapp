@@ -132,6 +132,11 @@ impl FilmcraftApp {
             )
             .body(|ui, _, app: &mut FilmcraftApp| {
                 panels::dialogs::windows(app, ui);
+                // NTMapp: a pass without the dock closes its windows. Back in Edit they open anew, and
+                // `stand_viewers` has to give a viewer its level again.
+                if app.ui.fullscreen_program || app.ui.mode != state::Mode::Edit {
+                    app.dock_windows.clear();
+                }
                 if app.ui.fullscreen_program {
                     // The backdrop and the hidden pointer of `ScreenMode::FullScreen` belong to the framework shell's full-screen mode; the body draws the monitor only.
                     let full = ui.max_rect();

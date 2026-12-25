@@ -29,6 +29,7 @@ use std::ops::Range;
 
 use serde_json::{Value, json};
 
+use filmcraft_edit::grid;
 use filmcraft_edit::transcript::{self as tx, SeqWord};
 use filmcraft_project::{ClipId, Label, Marker, MarkerId, MarkerKind, TrackItem};
 use filmcraft_time::{FrameRate, TICKS_PER_SECOND, Tick, TimeRange};
@@ -615,6 +616,17 @@ fn gap_before(s: &Session, it: Option<&TrackItem>, own: &[&SeqWord], i: usize) -
     Gap::after(&earlier.text, silence)
 }
 
+/// NTMapp: sound alone may start and end between two frames, and a removed range reaches to the edge
+/// of its clip. When pictures are cut or move up with it, it takes the whole frames it touches, or
+/// every later picture would lie between frames.
+fn on_picture_frames(s: &Session, ranges: Vec<TimeRange>) -> Vec<TimeRange> {
+    let Some((q, from)) = s.active_sequence().zip(ranges.first().map(|r| r.start)) else { return ranges };
+    if !q.video_tracks.iter().filter(|t| !t.locked).any(|t| t.items.iter().any(|i| i.end() > from)) {
+        return ranges;
+    }
+    tx::merge_ranges(ranges.into_iter().map(|r| grid::frames_over(q.settings.frame_rate, r)).collect())
+}
+
 pub fn trim_takes(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "transcript.trimTakes";
     let words = crate::transcript::sequence_words(s);
@@ -720,7 +732,7 @@ pub fn trim_takes(s: &mut Session, p: &Value) -> Result<Value> {
             })).collect::<Vec<_>>(),
         }));
     }
-    let merged = tx::merge_ranges(ranges);
+    let merged = on_picture_frames(s, tx::merge_ranges(ranges));
     let warnings = match merged.first() {
         Some(first) => crate::transcript::check_locked(s, &words, first.start)?,
         None => Vec::new(),
@@ -1141,6 +1153,52 @@ mod tests {
         // nothing left to cut: a locked track is no reason to refuse
         s.execute("timeline.setTrack", json!({"track": "A1", "locked": true})).unwrap();
         s.execute("transcript.trimTakes", json!({})).unwrap();
+    }
+
+    /// Sound that starts and ends half a frame past a frame, with calls at both ends: the pictures over
+    /// it stay on frames, and no crumb of the sound is left. Without pictures the sound keeps its exact
+    /// start.
+    #[test]
+    fn sound_between_frames_does_not_move_the_pictures_off_their_frames() {
+        let dir = crate::media_test_util::tmp_dir("trim-takes-frames");
+        let path = dir.join("take.wav");
+        std::fs::write(&path, crate::voiceover::write_wav_f32(&sound(5.0, &[(0.2, 0.7, 0.5), (1.2, 2.0, 0.5), (3.0, 3.4, 0.5)]), RATE)).unwrap();
+        for pictures in [true, false] {
+            let mut s = Session::default();
+            s.execute("file.newSequence", json!({"name": "Takes", "width": 64, "height": 36, "fps": 25, "video": 1, "audio": 1})).unwrap();
+            let rate = s.sequence_rate();
+            let f = |n: i64| rate.tick_of(n);
+            let half = Tick(f(1).0 / 2);
+            if pictures {
+                let bars = s.execute("file.newBarsAndTone", json!({"seconds": 10})).unwrap()["item"].clone();
+                for (at, len) in [(0, 30), (30, 30), (60, 90)] {
+                    s.execute("timeline.place", json!({"item": bars, "frame": at, "sourceIn": 0, "duration": f(len).0, "audio": false})).unwrap();
+                }
+            }
+            let item = s.execute("file.import", json!({"paths": [path.to_string_lossy()]})).unwrap()["items"][0].clone();
+            let words: Vec<Value> = [("Action!", 0.2, 0.7), ("Xin", 1.2, 1.6), ("chào.", 1.6, 2.0), ("Cut!", 3.0, 3.4)]
+                .iter()
+                .map(|(text, from, to)| json!({"text": text, "start": Tick::from_seconds_f64(*from).0, "end": Tick::from_seconds_f64(*to).0}))
+                .collect();
+            s.execute("transcript.set", json!({"item": item, "transcript": {"language": "vi", "words": words}})).unwrap();
+            s.execute("timeline.place", json!({"item": item, "frame": 10, "sourceIn": 0, "duration": f(100).0})).unwrap();
+            let seq = s.state.active_sequence.unwrap();
+            Arc::make_mut(&mut s.project).sequence_mut(seq).unwrap().audio_tracks[0].items[0].start += half;
+
+            let r = s.execute("transcript.trimTakes", json!({})).unwrap();
+            assert_eq!(self::words(&mut s), ["Xin", "chào."], "{r}");
+            let q = s.active_sequence().unwrap();
+            q.check().unwrap();
+            assert_ne!(q.video_tracks[0].items.is_empty(), pictures);
+            for i in &q.video_tracks[0].items {
+                assert!(grid::on_frame(rate, i.start) && grid::on_frame(rate, i.end()), "{:?}..{:?} between frames: {r}", i.start, i.end());
+            }
+            assert_eq!(q.audio_tracks[0].items.len(), 1, "{r}");
+            let take = &q.audio_tracks[0].items[0];
+            assert!(take.duration >= f(1), "{r}");
+            assert_eq!(take.start, if pictures { f(10) } else { f(10) + half }, "{r}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Markers stay on what they mark: a later shot's with the shot, and one on a call with the

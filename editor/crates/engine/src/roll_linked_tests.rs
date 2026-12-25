@@ -71,8 +71,8 @@ fn roll_delta_stops_at_the_start_of_the_media() {
     assert_eq!(range(&s, right), (f(36), f(96)));
 }
 
-/// A clip whose Out point is past the end of its media (the file became shorter) cannot roll by
-/// a small amount: `edit::roll` would move its cut the other way. The roll moves nothing, and the
+/// A clip whose Out point is past the end of its media (the file became shorter) cannot roll
+/// further, nor back by a small amount: `edit::roll` would move its cut the other way. The roll moves nothing, and the
 /// preview and the roll both report 0.
 #[test]
 fn roll_delta_is_zero_when_a_clip_cannot_roll_by_the_asked_amount() {
@@ -85,7 +85,7 @@ fn roll_delta_is_zero_when_a_clip_cannot_roll_by_the_asked_amount() {
         Some(filmcraft_project::ItemKind::Media(m)) => m.info.duration = f(94),
         other => panic!("not media: {other:?}"),
     }
-    for asked in [f(1), -f(1)] {
+    for asked in [f(1), -f(1), f(5)] {
         assert_eq!(crate::commands::roll_delta(&s, v0, v1, asked).unwrap(), Tick::ZERO, "{asked:?}");
         let r = s.execute("timeline.roll", json!({"left": v0.0, "right": v1.0, "delta": asked.0})).unwrap();
         assert_eq!(r["delta"], json!(0), "{r}");

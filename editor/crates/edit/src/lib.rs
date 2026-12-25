@@ -809,6 +809,8 @@ pub fn clamp_trim(seq: &Sequence, clip: ClipId, edge: Edge, mode: TrimMode, delt
     let (prev_end, next_start) = neighbours(tr, clip);
     let media = media_len(ctx, it);
     let speed = it.speed.abs().max(1e-9);
+    // NTMapp: sound may be shorter than a frame already: it cannot get shorter, and has no limit below 0
+    let shorter = (it.duration - ctx.min_duration).max(Tick::ZERO);
     let mut d = delta;
     match edge {
         Edge::In => {
@@ -821,7 +823,7 @@ pub fn clamp_trim(seq: &Sequence, clip: ClipId, edge: Edge, mode: TrimMode, delt
             };
             let max_ext = if handle == Tick::MAX { Tick::MAX } else { Tick((handle.0 as f64 / speed).floor() as i64) };
             let lo = if mode == TrimMode::Regular { (-(it.start - prev_end)).max(-max_ext) } else { -max_ext };
-            let hi = it.duration - ctx.min_duration;
+            let hi = shorter;
             // a frame hold needs no source head, but a Regular trim still stops at the previous clip
             let lo = match (it.frame_hold.is_some(), mode) {
                 (true, TrimMode::Regular) => -(it.start - prev_end),
@@ -831,7 +833,7 @@ pub fn clamp_trim(seq: &Sequence, clip: ClipId, edge: Edge, mode: TrimMode, delt
             d = d.clamp(lo, hi);
         }
         Edge::Out => {
-            let lo = -(it.duration - ctx.min_duration);
+            let lo = -shorter;
             let mut hi = if mode == TrimMode::Regular { next_start - it.end() } else { Tick::MAX };
             if it.reverse && it.frame_hold.is_none() {
                 // a reversed clip's Out edge consumes media before source_in
@@ -859,7 +861,11 @@ pub fn clamp_trim_group(seq: &Sequence, clips: &[ClipId], edge: Edge, mode: Trim
                 x => x?,
             };
             open = true;
-            if x.abs() < d.abs() {
+            // a clip that already runs past its media (relinked to a shorter file) has no room: its
+            // limit points the other way
+            if x.0.signum() != d.0.signum() {
+                d = Tick::ZERO;
+            } else if x.abs() < d.abs() {
                 d = x;
             }
         }
@@ -1169,8 +1175,9 @@ pub fn roll(seq: &mut Sequence, left: ClipId, right: ClipId, delta: Tick, ctx: &
     // NTMapp: a picture's cut moves to a frame
     let cut = grid::picture_of(seq, &[right]).map(|i| i.start);
     let d = grid::settle(seq.settings.frame_rate, cut, delta, |wanted| roll_limit(l, r, on_cut, wanted, ctx))?;
-    if d == Tick::ZERO {
-        return Ok(d);
+    // NTMapp: a roll of nothing stays nothing, also where a clip runs past its media and its limit is below 0
+    if d == Tick::ZERO || delta == Tick::ZERO {
+        return Ok(Tick::ZERO);
     }
     let (ls, rs) = (l.speed.abs(), r.speed.abs());
     let before = seq.clone();
@@ -1311,9 +1318,11 @@ pub fn clamp_rate_stretch(seq: &Sequence, clip: ClipId, edge: Edge, delta: Tick,
     let (tid, it) = seq.find_item(clip).ok_or(EditError::NoItem(clip))?;
     let tr = seq.track(tid).ok_or(EditError::NoTrack(tid))?;
     let (prev_end, next_start) = neighbours(tr, clip);
+    // NTMapp: sound may be shorter than a frame already
+    let shorter = (it.duration - ctx.min_duration).max(Tick::ZERO);
     Ok(match edge {
-        Edge::Out => delta.clamp(-(it.duration - ctx.min_duration), next_start - it.end()),
-        Edge::In => delta.clamp(-(it.start - prev_end), it.duration - ctx.min_duration),
+        Edge::Out => delta.clamp(-shorter, next_start - it.end()),
+        Edge::In => delta.clamp(-(it.start - prev_end), shorter),
     })
 }
 
