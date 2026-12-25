@@ -49,7 +49,7 @@ fn messages_and_alerts_name_this_builds_product() {
     // an alert with the engine's words: its title is the app's name
     crate::dialogs::alerts::alert(h.state_mut(), "There were no source files that could be opened by PhotoCraft.");
     h.run_steps(4);
-    h.get_by_role_and_label(Role::Dialog, product);
+    h.get_by_role_and_label(Role::AlertDialog, product);
     h.get_by_role_and_label(Role::Heading, product);
     h.get_by_label(&format!("There were no source files that could be opened by {product}."));
 
