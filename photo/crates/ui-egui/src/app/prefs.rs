@@ -86,7 +86,6 @@ impl PhotocraftApp {
         // NTMapp: the keypad's Enter commits the type being edited in a floated window too.
         crate::type_tool::keypad_enter::before_runtime(ctx);
         theme::install_runtime(ctx, frame, settings);
-        crate::type_tool::keypad_enter::after_runtime(ctx);
         egui_extras::install_image_loaders(ctx);
         theme::apply(ctx, &theme);
         // egui's own ⌘+ / ⌘- / ⌘0 scale the whole interface; PhotoCraft zooms the canvas instead
