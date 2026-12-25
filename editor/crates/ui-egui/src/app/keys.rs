@@ -189,7 +189,9 @@ fn leaves_the_edit_alone(id: &str) -> bool {
         "view.",
         "window.",
     ];
-    RUNS.iter().any(|runs| id.starts_with(runs))
+    // Close takes the sequence's tab away, New Bin From Selection moves the clips selected in the Project panel.
+    const HELD: [&str; 2] = ["file.close", "file.newBinFromSelection"];
+    RUNS.iter().any(|runs| id.starts_with(runs)) && !HELD.contains(&id)
         || !(filmcraft_engine::find_command(id).is_some() || menus::frontend_commands().any(|command| command.id == id))
 }
 

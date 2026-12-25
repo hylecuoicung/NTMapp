@@ -93,6 +93,8 @@ fn export_select_all_leaves_the_hidden_timeline_alone() {
     d.ok("ui.type", json!({"text":"New name"}));
     d.frames(2);
     assert_eq!(d.app().ui.export.file_name, "New name");
+    d.key("Backspace");
+    assert_eq!(d.app().ui.export.file_name, "New nam", "the field keeps its own editing keys");
     d.click("header.mode.edit");
     assert_eq!(d.app().ui.mode, Mode::Edit);
     assert_eq!(d.app().session.state.selection, vec![selected]);
@@ -112,12 +114,13 @@ fn keys_on_the_other_pages_leave_the_hidden_timeline_alone() {
     }
     let selected = d.app().session.active_sequence().unwrap().video_tracks[0].items[1].id;
     d.exec("timeline.select", json!({"clips":[selected.0]}));
+    d.exec("project.select", json!({"items":[item]}));
     d.exec("playhead.set", json!({"seconds": 1.5}));
     d.focus("Timeline");
     d.key("Cmd+C");
     let shown = |d: &Driver| {
         let session = &d.app().session;
-        (session.active_sequence().unwrap().clone(), session.state.selection.clone(), session.project.items.len())
+        (session.active_sequence().unwrap().clone(), session.state.selection.clone(), session.project.items.len(), session.project.root.clone())
     };
     let before = shown(&d);
     let keys = [
@@ -143,6 +146,8 @@ fn keys_on_the_other_pages_leave_the_hidden_timeline_alone() {
         "Cmd+Shift+A",
         "Cmd+Shift+E",
         "Cmd+Z",
+        "Cmd+W",
+        "Shift+B",
         "M",
     ];
     for mode in ["export", "import", "home"] {
