@@ -52,6 +52,12 @@ jobs:
       - uses: actions/checkout@v4
       - name: Install Linux packages
         run: sudo apt-get update -q && sudo apt-get install -qy --no-install-recommends $LINUX_PACKAGES
+      # the fonts upstream's own tests are built with: a dialog with Japanese paper names needs them here
+      - uses: actions/checkout@v4
+        with:
+          repository: storytold/craft-fonts
+          ref: ${{ matrix.app == 'editor' && 'b076417b5880bd4154bd22f00695b1d28c6bea83' || 'cc9269cd8d8258785dac603fba3122e5d2556795' }}
+          path: craft-fonts
       - name: More swap for the big test program
         run: |
           sudo fallocate -l 10G /mnt/pictures-swap && sudo chmod 600 /mnt/pictures-swap
@@ -64,6 +70,8 @@ jobs:
       - name: Open everything
         env:
           NTM_PICTURES: ${{ github.workspace }}/pictures-out
+          CRAFT_FONTS_DIR: ${{ github.workspace }}/craft-fonts
+          CRAFT_FONTS_REQUIRED: "1"
         run: |
           mkdir -p "$NTM_PICTURES"
           package=filmcraft-ui-egui; [ "${{ matrix.app }}" = photo ] && package=photocraft-ui-egui
