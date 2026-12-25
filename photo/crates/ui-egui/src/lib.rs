@@ -110,8 +110,6 @@ pub use craft::window::{
 pub use file_dialog::{FileDialogAnswer, FileDialogFn, FileDialogReply, FileDialogRequest};
 pub use file_open::OsEvent;
 pub use state::{Tool, UiState};
-#[cfg(not(target_arch = "wasm32"))]
-pub use update_install::wait_for_the_new_shortcut;
 
 #[cfg(test)]
 mod paint_test_support;
