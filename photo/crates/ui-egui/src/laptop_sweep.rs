@@ -6,8 +6,8 @@
 //!   can be scrolled to.
 //! - [`keys`]: Enter answers each dialog with its default button and Esc cancels it without a trace, untouched and after
 //!   a click into a field, on a slider, on a list.
-//! - [`tools`]: each tool's options bar and the toolbar can be reached, and what a tool leaves pending (a crop, a
-//!   transform, a path) shows its Apply and Cancel and obeys Enter and Esc.
+//! - [`tools`]: each tool's options bar and the toolbar can be reached, the Layers panel shows a layer, and what a tool
+//!   leaves pending (a crop, a transform, a path) shows its Apply and Cancel and obeys Enter and Esc.
 //! - [`menus`]: each menu and submenu lies inside the window and can be scrolled to its last command.
 //! - [`pictures_gpu_tests`]: pictures of all of it to look at, saved to the folder `$NTM_PICTURES` names. Those tests are
 //!   ignored unless they are asked for, and do nothing without the folder.

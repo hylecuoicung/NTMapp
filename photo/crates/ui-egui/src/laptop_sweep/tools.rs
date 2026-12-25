@@ -424,11 +424,26 @@ fn toolbar(desk: &mut Desk, report: &mut Report) {
     }
 }
 
+/// Checks that the Layers panel shows a layer and not only its own controls.
+fn layers(desk: &mut Desk, report: &mut Report) {
+    let screen = desk.screen;
+    let look = desk.rest(ViewportId::ROOT);
+    let Some(top) = look.parts.iter().position(|part| part.is_list() && part.name == "Layers") else {
+        return report.fault("Layers panel", &screen, "there is no list of layers");
+    };
+    let whole = look.below(top).iter().filter(|part| part.is_row() && part.whole()).count();
+    report.note("Layers panel", &screen, &format!("{whole} whole layers in view, the list at {}", place(look.parts[top].shown)));
+    if whole == 0 {
+        report.part("Layers panel", &screen, &look.parts[top], "the list shows not one whole layer");
+    }
+}
+
 fn every_tool(screen: Screen) {
     let mut report = Report::new(format!("every_tool_fits_{}", screen.name()));
     let mut desk = Desk::new(screen);
     picture(&mut desk, &mut report);
     toolbar(&mut desk, &mut report);
+    layers(&mut desk, &mut report);
     for &tool in Tool::ALL.iter() {
         take(&mut desk, tool);
         bar(&mut desk, tool.id(), false, &mut report);

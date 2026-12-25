@@ -114,9 +114,19 @@ impl Touch {
         desk.frames(1);
         if self == Touch::Choice {
             let open = desk.rest(viewport);
-            // An entry with "…" asks something first, in a dialog of its own.
-            let plain: Vec<&Part> = entries(&open, look).into_iter().filter(|entry| !entry.name.ends_with('…')).collect();
-            let Some(entry) = plain.get(1).or(plain.first()) else { return false };
+            // The fonts are a tree, below buttons of its own.
+            let mut offered = entries(&open, look, &[Role::TreeItem]);
+            if offered.is_empty() {
+                offered = entries(&open, look, ENTRIES);
+                // An entry with "…" asks something first, in a dialog of its own.
+                offered.retain(|entry| !entry.name.ends_with('…'));
+            }
+            let Some(entry) = offered.get(1).or(offered.first()) else {
+                // A list left open would take the key that is to be tried.
+                desk.key(viewport, Key::Escape, Modifiers::NONE);
+                desk.frames(2);
+                return false;
+            };
             desk.click(viewport, entry.shown.center());
             desk.frames(2);
         }
@@ -124,9 +134,9 @@ impl Touch {
     }
 }
 
-/// The entries of the drop-down list that is open in `look` and was not in `closed`.
-fn entries<'a>(look: &'a Look, closed: &Look) -> Vec<&'a Part> {
-    look.parts.iter().filter(|part| ENTRIES.contains(&part.role) && closed.find(part.id).is_none() && part.enabled && part.whole()).collect()
+/// The parts of the drop-down list that is open in `look` and was not in `closed`, the ones with one of `roles`.
+fn entries<'a>(look: &'a Look, closed: &Look, roles: &[Role]) -> Vec<&'a Part> {
+    look.parts.iter().filter(|part| roles.contains(&part.role) && closed.find(part.id).is_none() && part.enabled && part.whole()).collect()
 }
 
 /// A dialog that is open and waits for the key.
@@ -206,7 +216,7 @@ fn enter(desk: &mut Desk, begun: &Begun, touch: Touch, stop: &Stop<'_>, report: 
         return;
     }
     let look = desk.look(begun.viewport);
-    if !entries(&look, &closed).is_empty() {
+    if !entries(&look, &closed, ENTRIES).is_empty() {
         return report.fault(subject, &screen, &format!("Enter opens a drop-down list instead of confirming{after}"));
     }
     let now = told(desk, begun.viewport);
