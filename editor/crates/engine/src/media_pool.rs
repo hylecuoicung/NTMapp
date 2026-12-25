@@ -51,7 +51,7 @@ use filmcraft_project::{FileRecord, FileStamp, ItemId, MediaClip, MediaRef, Proj
 use filmcraft_render::offline::OfflineReason;
 
 use crate::Services;
-use crate::job_media::{Patience, Waiting, offline_now};
+use crate::job_media::{Patience, Waiting, WaitingStill, offline_now};
 
 /// Why an item renders the offline slate, as last seen by the pool.
 #[derive(Clone, Debug, PartialEq)]
@@ -1294,6 +1294,14 @@ impl PoolProvider {
         self.waits.as_ref().is_some_and(|w| matches!(w.before.lock().unwrap_or_else(PoisonError::into_inner).get(&media), Some(Some(_))))
     }
 
+    /// NTMapp: the file of `media`, when the source `src` the pool shares of it is a photo that a job
+    /// waits for ([`WaitingStill`]).
+    fn awaited_still(&self, media: ItemId, src: &SharedSource) -> Option<String> {
+        let MediaRef::File { path } = &self.project.item(media)?.as_media()?.media else { return None };
+        let still = src.info().kind == filmcraft_media::MediaKind::Still && !src.is_offline_slate();
+        (still && !self.offline_before(media)).then(|| path.clone())
+    }
+
     /// This provider, remembering the items it is asked for so [`PoolProvider::offline_used`] can
     /// tell which of them rendered offline.
     pub fn recording(mut self) -> Self {
@@ -1376,6 +1384,14 @@ impl filmcraft_render::SourceProvider for PoolProvider {
             }
             None => self.pool.source_for(&self.project, item, &*self.services),
         };
+        // NTMapp: (a movie has a copy of its own, which waits itself)
+        let src = src.map(|still| match (&self.waits, media.filter(|_| shared)) {
+            (Some(w), Some(media)) => match self.awaited_still(media, &still) {
+                Some(path) => Arc::new(WaitingStill { still, patience: w.patience.clone(), item: media, path }) as SharedSource,
+                None => still,
+            },
+            _ => still,
+        });
         if let (Some(used), Some(media)) = (&self.used, media) {
             let mut used = used.lock().unwrap_or_else(PoisonError::into_inner);
             let seen = used.entry(media).or_default();

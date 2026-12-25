@@ -110,8 +110,6 @@ pub use craft::window::{
 pub use file_dialog::{FileDialogAnswer, FileDialogFn, FileDialogReply, FileDialogRequest};
 pub use file_open::OsEvent;
 pub use state::{Tool, UiState};
-#[cfg(not(target_arch = "wasm32"))]
-pub use update_install::wait_for_the_new_shortcut;
 
 #[cfg(test)]
 mod paint_test_support;
@@ -651,6 +649,10 @@ pub struct PhotocraftApp {
     /// The open-time re-develops (or their Camera Raw steps) running in the background, one per
     /// raw being opened.
     pub(crate) raw_redevelop: Vec<camera_raw_ui::Redevelop>,
+    /// NTMapp: Camera Raw steps of raws being opened, waiting until the one running has ended.
+    pub(crate) raw_steps: Vec<camera_raw_ui::WaitingStep>,
+    /// NTMapp: the edits of RAW Develop and Local Adjustments whose jobs run or were not written.
+    pub(crate) raw_kept: camera_raw_ui::kept::Kept,
     /// RAW Develop's Save Images while its job runs.
     pub(crate) raw_save: Option<camera_raw_ui::RawSave>,
     /// Filter › Adaptive Wide Angle dialog (wide_angle_ui).

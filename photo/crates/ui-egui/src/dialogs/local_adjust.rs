@@ -30,6 +30,7 @@ use photocraft_doc::{DocId, LayerContent, LayerId};
 use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
+use crate::dialogs::camera_raw_ui::kept;
 use crate::dialogs::params::ParamFamily;
 
 pub mod overlay;
@@ -125,6 +126,14 @@ impl Target {
     pub(crate) fn layer(&self) -> LayerId {
         match self {
             Target::Smart { layer, .. } | Target::Layer(layer) => *layer,
+        }
+    }
+
+    /// The Smart Filter it edits.
+    fn filter(&self) -> Option<usize> {
+        match self {
+            Target::Smart { index, .. } => Some(*index),
+            Target::Layer(_) => None,
         }
     }
 }
@@ -446,7 +455,8 @@ pub(crate) fn find_target(app: &PhotocraftApp, layer: Option<LayerId>, index: Op
 
 /// Whether Filter ▸ Local Adjustments… can open now.
 pub(crate) fn enabled(app: &PhotocraftApp) -> bool {
-    find_target(app, None, None).is_ok()
+    // NTMapp: greyed as other filters on a raw whose last RAW Develop step still waits.
+    !app.session.active_held() && find_target(app, None, None).is_ok()
 }
 
 /// The masks the target holds now: a Smart Filter's stored ones; none for a layer.
@@ -476,7 +486,11 @@ pub(crate) fn open(app: &mut PhotocraftApp, layer: Option<LayerId>, index: Optio
         return Ok(open.id);
     }
     let target = find_target(app, layer, index)?;
-    let list = current(app, &target)?;
+    // The masks of an OK that was cancelled or failed come back.
+    let list = match kept::take_masks(app, target.layer(), target.filter()) {
+        Some(list) => list,
+        None => current(app, &target)?,
+    };
     let doc = app.session.active().ok_or("no document open")?.doc.id;
     let mut fields = DialogFields::new();
     store(&list, (!list.is_empty()).then_some(0), |k, v| fields.set(k, v));
@@ -526,8 +540,14 @@ fn check(app: &mut PhotocraftApp, result: &ParamResult) -> Result<(), Label> {
     }
     let list = masks_now(&result.fields).map_err(Label::from)?;
     masks::validate(&list).map_err(Label::from)?;
+    // NTMapp: refused after the window has closed, the masks would be lost.
+    if let Some(why) = app.session.busy_reason() {
+        return Err(Label::from(why));
+    }
     match target(app) {
         Some(Target::Smart { snapshot, .. }) => crate::smart_filter_dialog::validate_target(app, &snapshot).map(|_| ()).map_err(Label::from),
+        // Refused here, the window stays open with its masks; the job would be refused after it has closed.
+        Some(Target::Layer(_)) if masks::active(&list) => photocraft_engine::lens_cmds::check_raw_memory(&app.session).map_err(|e| Label::from(e.to_string())),
         Some(Target::Layer(_)) => Ok(()),
         None => Err(Label::from("the window lost its target")),
     }
@@ -562,7 +582,9 @@ pub(crate) fn commit(app: &mut PhotocraftApp, fields: &DialogFields) -> Result<b
         return Ok(false);
     }
     let (command, params) = command_for(&target, &list);
-    app.run(&command, params).map(|_| true)
+    let reply = app.run(&command, params)?;
+    kept::sent(app, &reply, target.layer(), target.filter(), kept::Edit::Masks(list));
+    Ok(true)
 }
 
 fn cancel(app: &mut PhotocraftApp, _ctx: &egui::Context, _dialog: DialogId) {

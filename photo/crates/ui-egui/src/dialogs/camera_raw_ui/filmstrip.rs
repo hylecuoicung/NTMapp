@@ -29,6 +29,8 @@ pub struct HeldRaw {
     /// The default develop at thumbnail size (straight RGBA, width, height): an edit synced to the
     /// raw redraws its thumbnail from it.
     thumb_px: Option<std::sync::Arc<ThumbPixels>>,
+    /// Its document's revision and path when it opened: an edit or a save since then shows by them ([`leave_edited`]).
+    opened: (u64, Option<String>),
     // PLAN: the framework tile takes a `SizedTexture`, which does not own its texture: the handle stays here so the texture lives as long as the raw is held.
     tex: Option<egui::TextureHandle>,
 }
@@ -44,8 +46,45 @@ impl HeldRaw {
     pub(super) fn new(app: &PhotocraftApp, raw: RawOpen) -> Self {
         let px = super::open::document_index(app, raw.document).and_then(|i| thumbnail_pixels(app, i));
         let thumb = px.as_ref().and_then(|t| thumb_image(app, raw.document, &t.px, t.w, t.h));
-        HeldRaw { raw, kept: None, thumb, thumb_px: px.map(std::sync::Arc::new), tex: None }
+        let opened = opened_as(app, raw.document);
+        HeldRaw { raw, kept: None, thumb, thumb_px: px.map(std::sync::Arc::new), opened, tex: None }
     }
+}
+
+fn opened_as(app: &PhotocraftApp, document: photocraft_doc::DocId) -> (u64, Option<String>) {
+    app.session.documents().iter().find(|st| st.doc.id == document).map(|st| (st.revision, st.path.clone())).unwrap_or_default()
+}
+
+/// The open of `document` is complete, its Open Document scripts included: what they did is not the user's edit.
+pub(crate) fn open_completed(app: &mut PhotocraftApp, document: photocraft_doc::DocId) {
+    let opened = opened_as(app, document);
+    if let Some(held) = app.raw_shelf.iter_mut().find(|held| held.raw.document == document) {
+        held.opened = opened;
+    }
+}
+
+/// Before the dialog shows the shelf: takes the raws off it that the user edited or saved while the others were still
+/// loading. The dialog closes or replaces the documents it shows, and that work with them. Whether the dialog can open
+/// now; it waits for a job on one of the raws.
+// NTMapp: the wait is long for a large set (`raw_still_opening`).
+pub(super) fn leave_edited(app: &mut PhotocraftApp) -> bool {
+    if app.raw_shelf.iter().any(|held| app.session.job_on(held.raw.document).is_some()) {
+        return false;
+    }
+    let documents = app.session.documents();
+    let edited = |held: &HeldRaw| {
+        let state = documents.iter().find(|st| st.doc.id == held.raw.document);
+        state.is_some_and(|st| st.path != held.opened.1 || (st.is_dirty() && st.revision != held.opened.0))
+    };
+    let (left, held): (Vec<HeldRaw>, Vec<HeldRaw>) = std::mem::take(&mut app.raw_shelf).into_iter().partition(edited);
+    app.raw_shelf = held;
+    if !left.is_empty() {
+        let names = left.iter().map(|held| held.raw.name.as_str()).collect::<Vec<_>>().join(", ");
+        let title = crate::i18n::fmt(tl!("Not shown in RAW Develop: {names}"), &[("names", &names)]);
+        let why = tl!("You already edited them while the other raws were loading, so they stay open as they are.").to_string();
+        crate::notices::post(app, title, vec![why], craft::theme::variant::Tone::Neutral, None);
+    }
+    !app.raw_shelf.is_empty()
 }
 
 /// `px` (`w`×`h`) as document `document` shows it.
@@ -476,9 +515,19 @@ pub(super) fn done(app: &mut PhotocraftApp, settings: &CameraRaw, raw: &RawOpen,
     let others = app.raw_shelf.iter().filter(|held| held.raw.document != raw.document);
     let shown_edited = has_done_edits(raw, Some((settings, original)));
     let held_edited = |held: &HeldRaw| has_done_edits(&held.raw, held.kept.as_ref().map(|(current, original)| (current, original)));
+    let shown = raw.document;
     let ignore = app.session.prefs().raw_defaults.ignore_xmp_sidecars;
-    if ignore && (shown_edited || others.clone().any(held_edited)) {
+    // NTMapp: the edits of a raw marked for deletion don't count, it goes to the trash.
+    if ignore && ((!raw.trash && shown_edited) || others.clone().any(|held| !held.raw.trash && held_edited(held))) {
         app.ui.status = tl!("RAW Defaults is set to ignore sidecars. Choose Open to apply your edits.").to_string();
+        app.ui.status_error = true;
+        return json!({"done": false, "saved": []});
+    }
+    // NTMapp: a sidecar has no place for the demosaic method, so closing the raws would lose the choice.
+    let demosaic_changed = |raw: &RawOpen| raw.demosaic != raw.developed_with;
+    if let Some(raw) = std::iter::once(raw).chain(others.clone().map(|held| &held.raw)).find(|raw| !raw.trash && demosaic_changed(raw)) {
+        let message = tl!("{name}: only Open applies the demosaic method. Choose Open, or set the method back.");
+        app.ui.status = crate::i18n::fmt(message, &[("name", &raw.name)]);
         app.ui.status_error = true;
         return json!({"done": false, "saved": []});
     }
@@ -524,19 +573,37 @@ pub(super) fn done(app: &mut PhotocraftApp, settings: &CameraRaw, raw: &RawOpen,
     };
     app.ui.status_error = saved.is_empty() && (marks_lost || stored.contains(&Stored::Skipped));
     let mut saved: Vec<String> = saved.into_iter().cloned().collect();
-    app.raw_shelf.clear();
+    let mut shelf = std::mem::take(&mut app.raw_shelf);
     let marked: Vec<RawOpen> = raws.iter().filter(|(raw, _, _)| raw.trash).map(|(raw, _, _)| raw.clone()).collect();
     let (trashed, kept) = trash_marked(app, &marked);
     // A raw that stays where it is keeps its settings and marks in its sidecar, so its edits outlive the dialog. When
-    // even that write fails (in a notice), its document stays open.
+    // even that write fails (in a notice), or a sidecar cannot hold its edits, its document stays open.
+    // NTMapp: on the shelf, with its edits, so the dialog comes back for it, as for a raw whose Open failed.
     let mut stay_open = Vec::new();
-    for (raw, p, _) in raws.iter().filter(|(raw, _, _)| kept.iter().any(|k| k.document == raw.document)) {
+    for (raw, p, edited) in raws.iter().filter(|(raw, _, _)| kept.iter().any(|k| k.document == raw.document)) {
         let raw = RawOpen { trash: false, ..raw.clone() };
-        match super::sidecar::store_sidecar(app, &raw, p) {
-            Stored::Written(name) => saved.push(name),
-            Stored::Failed => stay_open.push(raw.document),
-            Stored::Defaults | Stored::Skipped => {}
+        let lost = match super::sidecar::store_sidecar(app, &raw, p) {
+            Stored::Written(name) => {
+                saved.push(name);
+                false
+            }
+            Stored::Failed => true,
+            Stored::Skipped => *edited,
+            Stored::Defaults => false,
+        };
+        if !lost && !demosaic_changed(&raw) {
+            continue;
         }
+        stay_open.push(raw.document);
+        let mut held = match shelf.iter().position(|held| held.raw.document == raw.document) {
+            Some(at) => shelf.remove(at),
+            None => HeldRaw::new(app, raw.clone()),
+        };
+        let started = held.kept.take().map(|(_, started)| started);
+        let started = started.or_else(|| (raw.document == shown).then(|| original.clone()));
+        held.kept = started.map(|started| (p.clone(), started));
+        held.raw = raw;
+        app.raw_shelf.push(held);
     }
     for (raw, _, _) in raws.iter().filter(|(raw, _, _)| !stay_open.contains(&raw.document)) {
         if let Some(index) = super::open::document_index(app, raw.document) {

@@ -486,9 +486,9 @@ pub fn start_save(
     automation: bool,
 ) -> Result<Option<(String, Vec<String>)>, String> {
     let st = app.session.active().ok_or("no document")?;
-    if let Some(j) = app.session.job_on(st.doc.id) {
-        // The engine's wording for a command refused while a job runs.
-        return Err(format!("“{}” is still running on this document; wait for it to finish or cancel it (Esc)", j.label));
+    // The engine's wording for a command refused while a job runs, or is still to run.
+    if let Some(why) = app.session.busy_reason() {
+        return Err(why);
     }
     crate::app::ensure_memory_to_save(&st.doc, &path)?;
     let name = crate::file_open::display_name(&path);
@@ -623,6 +623,8 @@ pub fn tick(app: &mut PhotocraftApp, ctx: &egui::Context) {
     for e in app.session.poll_jobs() {
         on_event(app, ctx, e);
     }
+    // NTMapp: raws opened together get their last Camera Raw step one after the other.
+    crate::camera_raw_ui::start_waiting_step(app, ctx);
     // Jobs that just ended freed slots: queued opens start now (#23908).
     // NTMapp: from upstream #23920.
     app.drain_pending_opens();
@@ -673,7 +675,11 @@ pub fn keep_polling(app: &PhotocraftApp, ctx: &egui::Context) -> bool {
         if app.os_clip_export.is_some() {
             ctx.request_repaint_after(std::time::Duration::from_millis(50));
         }
-        return false;
+        // NTMapp: a raw's last Camera Raw step waits for its turn.
+        if !app.raw_steps.is_empty() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(50));
+        }
+        return !app.raw_steps.is_empty();
     }
     // Animate progress and poll for results at display rate; the UI thread only draws.
     ctx.request_repaint_after(std::time::Duration::from_millis(16));
@@ -1029,6 +1035,7 @@ pub(crate) fn after_open(
     }
     // Script events bound to "Open Document".
     photocraft_engine::automate_cmds::document_opened(&mut app.session);
+    crate::camera_raw_ui::open_completed(app, document);
     app.sync_views();
     Ok(())
 }

@@ -41,17 +41,21 @@ impl MediaSource for Film {
 
 /// The test project with a [`Film`] in place of its two clips' media.
 fn film(repaired: bool) -> (Arc<Project>, ItemId, impl Fn(ItemId) -> Option<SharedSource> + Sync) {
+    film_of(MediaKind::Movie, 10..15, repaired)
+}
+
+fn film_of(kind: MediaKind, pictures: std::ops::Range<i64>, repaired: bool) -> (Arc<Project>, ItemId, impl Fn(ItemId) -> Option<SharedSource> + Sync) {
     let (mut p, seq, _) = project();
     let project = Arc::make_mut(&mut p);
     let scene = GeneratorSource::new(Generator::Demo(DemoScene::Aurora), 320, 180, FrameRate::FPS_24, Tick::from_seconds_f64(2.0));
-    let info = MediaInfo { kind: MediaKind::Movie, name: "film.mov".into(), ..scene.info().clone() };
+    let info = MediaInfo { kind, name: "film.mov".into(), ..scene.info().clone() };
     for item in project.items.values_mut() {
         if let ItemKind::Media(m) = &mut item.kind {
             m.info = info.clone();
             item.name = "film.mov".into();
         }
     }
-    let film: SharedSource = Arc::new(Film { scene, info, pictures: 10..15, samples: 24_000..30_000, repaired });
+    let film: SharedSource = Arc::new(Film { scene, info, pictures, samples: 24_000..30_000, repaired });
     (p, seq, move |_| Some(film.clone()))
 }
 
@@ -80,6 +84,18 @@ fn a_damaged_picture_holds_the_last_good_one_and_is_listed() {
         assert_eq!((place.name.as_str(), place.kind), ("film.mov", "video"));
         assert_eq!((place.start.as_str(), place.end.as_str()), ("00:00:00:10", "00:00:00:14"));
     }
+}
+
+/// A photo that another program was saving when the export read it again was missing from the film, and
+/// nobody was told.
+#[test]
+fn a_photo_that_does_not_decode_is_listed() {
+    let (p, seq, photo) = film_of(MediaKind::Still, 0..i64::MAX, false);
+    let settings = ExportSettings { include_audio: false, ..settings(Format::ProRes, "photo.mov") };
+    let places = export(&p, seq, &settings, &photo, &Progress::default()).unwrap().damaged;
+    assert_eq!(places.len(), 1, "{places:?}");
+    assert_eq!((places[0].name.as_str(), places[0].kind), ("film.mov", "still"));
+    assert_eq!(places[0].to_string(), "film.mov: damaged picture from 00:00:00:00 to 00:00:00:23: it is missing there");
 }
 
 #[test]

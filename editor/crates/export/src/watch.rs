@@ -5,7 +5,8 @@
 //! nobody was told. So an export asks for its sources through a [`Watch`]:
 //!
 //! - Damaged data (a decode error) holds the last good picture before it, or is silent, and the
-//!   export goes on. Every such place is in its [`Report`](crate::Report), as a [`Damage`].
+//!   export goes on. Every such place is in its [`Report`](crate::Report), as a [`Damage`]. A photo has
+//!   no picture before it: it is missing there, and listed.
 //! - A file that can't be read any more, which its provider waited for and gave up on
 //!   ([`SourceProvider::read_failure`]), ends the export with the file's name and the time code.
 //!
@@ -41,7 +42,8 @@ pub struct Damage {
     /// The item's name in the project, and its file.
     pub name: String,
     pub path: String,
-    /// `video`: the last good picture stands there; `audio`: there may be silence in it.
+    /// `video`: the last good picture stands there; `still`: the photo is missing there; `audio`: there
+    /// may be silence in it.
     pub kind: &'static str,
     /// Time codes of the sequence, of the first and the last frame.
     pub start: String,
@@ -53,8 +55,12 @@ pub struct Damage {
 
 impl std::fmt::Display for Damage {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let (what, stands_in) = if self.kind == "audio" { ("sound", "silence") } else { ("picture", "the last good one") };
-        write!(f, "{}: damaged {what} from {} to {}: {stands_in} stands there", self.name, self.start, self.end)
+        let (what, instead) = match self.kind {
+            "audio" => ("sound", "silence stands there"),
+            "still" => ("picture", "it is missing there"),
+            _ => ("picture", "the last good one stands there"),
+        };
+        write!(f, "{}: damaged {what} from {} to {}: {instead}", self.name, self.start, self.end)
     }
 }
 
@@ -166,6 +172,11 @@ impl Watch {
                 _ => String::new(),
             };
             let name = self.project.item(item).map(|i| i.name.clone()).unwrap_or_default();
+            let kind = match media {
+                _ if sound => "audio",
+                Some(m) if m.info.kind == MediaKind::Still => "still",
+                _ => "video",
+            };
             spans.sort_unstable();
             // pictures rendered side by side, and rendered twice for a two-pass encoding
             let mut joined: Vec<Span> = Vec::new();
@@ -179,7 +190,7 @@ impl Watch {
                 item: item.0,
                 name: name.clone(),
                 path: path.clone(),
-                kind: if sound { "audio" } else { "video" },
+                kind,
                 start: self.timecode(start),
                 end: self.timecode(end - Tick(1)),
                 start_seconds: start.seconds(),
@@ -204,7 +215,7 @@ impl SourceProvider for Watched<'_> {
     fn source(&self, item: ItemId) -> Option<SharedSource> {
         self.asked.lock().unwrap_or_else(PoisonError::into_inner).insert(item);
         let inner = self.sources.source(item)?;
-        if matches!(inner.info().kind, MediaKind::Still | MediaKind::Synthetic) || inner.is_offline_slate() {
+        if inner.info().kind == MediaKind::Synthetic || inner.is_offline_slate() {
             return Some(inner);
         }
         let watched = |at| Arc::new(WatchedSource { inner: inner.clone(), item, at, notes: self.watch.notes.clone() }) as SharedSource;
@@ -253,12 +264,14 @@ impl WatchedSource {
         let stood_in = damage::take();
         let failed = r.as_ref().is_err_and(damaged);
         let (info, t) = (self.inner.info(), req.time);
-        if !(failed || stood_in) || t < Tick::ZERO || t >= info.duration {
+        // a photo lasts as long as its clip, and has no other picture to hold
+        let still = info.kind == MediaKind::Still;
+        if !(failed || stood_in) || (!still && (t < Tick::ZERO || t >= info.duration)) {
             return r;
         }
         self.note(false);
         let rate = info.frame_rate();
-        if !failed || rate.frame_duration().0 <= 0 {
+        if still || !failed || rate.frame_duration().0 <= 0 {
             return r;
         }
         match self.hold(rate.frame_at(t), &|frame| decode(FrameRequest { time: rate.tick_of(frame), ..req })) {

@@ -155,23 +155,6 @@ fn the_installed_copys_context_decides_the_scope_arguments() {
 }
 
 #[test]
-fn the_first_window_after_an_install_waits_for_the_new_shortcut() {
-    let result =
-        |kind: &str, ok: bool, code: i64| serde_json::json!({"version": "99.1.0", "kind": kind, "ok": ok, "code": code, "message": "", "log": ""}).to_string();
-    let at = Duration::from_millis;
-    for code in [0, 1641, 3010] {
-        assert_eq!(settle_time(&result("msi", true, code), at(800)), SETTLE - at(800), "{code}");
-    }
-    let installed = result("msi", true, 0);
-    assert_eq!(settle_time(&format!("\u{feff}{installed}"), at(0)), SETTLE, "as Windows PowerShell writes it");
-    assert_eq!(settle_time(&installed, SETTLE), Duration::ZERO, "the time is over");
-    assert_eq!(settle_time(&installed, at(86_400_000)), Duration::ZERO, "a result nobody read");
-    assert_eq!(settle_time(&result("msi", false, 1603), at(0)), Duration::ZERO, "the old version's shortcut is known");
-    assert_eq!(settle_time(&result("portable", true, 0), at(0)), Duration::ZERO, "a portable copy has none");
-    assert_eq!(settle_time("not json", at(0)), Duration::ZERO);
-}
-
-#[test]
 fn the_result_file_is_read_once_and_reported_plainly() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("result.json");

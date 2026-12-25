@@ -16,9 +16,11 @@ use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::{Duration, SystemTime};
 
 use filmcraft_export::Progress;
-use filmcraft_media::SharedReader;
-use filmcraft_media::reader::ByteReader;
+use filmcraft_frame::{AudioBuffer, VideoFrame};
+use filmcraft_media::raw::{RawInfo, RawSettings};
+use filmcraft_media::reader::{ByteReader, Reopen};
 use filmcraft_media::sequence::FrameLoader;
+use filmcraft_media::{AudioStreamInfo, FrameRequest, MediaError, MediaInfo, MediaSource, SharedReader, SharedSource};
 use filmcraft_project::{ItemId, MediaRef, Project, Sequence, Track, TrackItem};
 use filmcraft_render::offline::OfflineReason;
 use filmcraft_time::{Tick, TimeRange};
@@ -169,6 +171,12 @@ impl ByteReader for WaitingReader {
     fn modified(&self) -> Option<SystemTime> {
         self.modified
     }
+    fn reopen(&self) -> Option<Reopen> {
+        let waiting = Waiting { services: self.services.clone(), patience: self.patience.clone(), item: self.item };
+        let path = self.path.clone();
+        let reopened = move || waiting.reader(&path).unwrap_or_else(|| Err(io::ErrorKind::Unsupported.into()));
+        self.reader.read().unwrap_or_else(PoisonError::into_inner).reopen().map(|_| Arc::new(reopened) as Reopen)
+    }
     fn read_at(&self, offset: u64, buf: &mut [u8]) -> io::Result<()> {
         let held = || self.reader.read().unwrap_or_else(PoisonError::into_inner).clone();
         let len = u64::try_from(buf.len()).unwrap_or(u64::MAX);
@@ -188,6 +196,56 @@ impl ByteReader for WaitingReader {
                 _ => Err(failed),
             }
         })
+    }
+}
+
+/// A photo a job shows and the media pool holds. When other photos needed its room in memory it is read
+/// from its file again, which the job waits for as for its other files.
+pub(crate) struct WaitingStill {
+    pub(crate) still: SharedSource,
+    pub(crate) patience: Arc<Patience>,
+    pub(crate) item: ItemId,
+    pub(crate) path: String,
+}
+
+impl MediaSource for WaitingStill {
+    fn info(&self) -> &MediaInfo {
+        self.still.info()
+    }
+    fn video_frame(&self, req: FrameRequest) -> filmcraft_media::Result<Arc<VideoFrame>> {
+        let read = || match self.still.video_frame(req) {
+            Err(MediaError::Io(why)) => Err(io::Error::other(why)),
+            other => Ok(other),
+        };
+        self.patience.wait(self.item, &self.path, read).unwrap_or_else(|e| Err(MediaError::Io(e.to_string())))
+    }
+    fn audio(&self, start: i64, frames: usize, sample_rate: u32) -> filmcraft_media::Result<AudioBuffer> {
+        self.still.audio(start, frames, sample_rate)
+    }
+    fn audio_info(&self) -> Option<&AudioStreamInfo> {
+        self.still.audio_info()
+    }
+    fn is_offline_slate(&self) -> bool {
+        self.still.is_offline_slate()
+    }
+    fn still_orientation(&self) -> image::metadata::Orientation {
+        self.still.still_orientation()
+    }
+    fn audio_stream(&self, stream: usize, start: i64, frames: usize, sample_rate: u32) -> filmcraft_media::Result<AudioBuffer> {
+        self.still.audio_stream(stream, start, frames, sample_rate)
+    }
+    fn raw_info(&self) -> Option<RawInfo> {
+        self.still.raw_info()
+    }
+    fn with_raw_settings(&self, settings: &RawSettings) -> Option<SharedSource> {
+        let still = self.still.with_raw_settings(settings)?;
+        Some(Arc::new(Self { still, patience: self.patience.clone(), item: self.item, path: self.path.clone() }))
+    }
+    fn reel(&self) -> Option<String> {
+        self.still.reel()
+    }
+    fn cut_short(&self) -> Option<Tick> {
+        self.still.cut_short()
     }
 }
 
