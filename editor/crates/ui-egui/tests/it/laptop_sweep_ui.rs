@@ -379,7 +379,12 @@ fn laptop_workspaces_are_all_in_the_sweep() {
 
 #[test]
 fn laptop_panels_behind_tabs() {
-    report(&[workspaces::behind_tabs(SIZES[0]), workspaces::behind_tabs(SIZES[1])].concat());
+    report(&workspaces::behind_tabs(SIZES[0]));
+}
+
+#[test]
+fn laptop_panels_behind_tabs_at_125_percent() {
+    report(&workspaces::behind_tabs(SIZES[1]));
 }
 
 #[test]
@@ -409,7 +414,12 @@ fn laptop_menus_of_the_menu_bar_at_125_percent() {
 
 #[test]
 fn laptop_menus_of_the_panels() {
-    report(&[menus::of_the_panels(SIZES[0]), menus::of_the_panels(SIZES[1])].concat());
+    report(&menus::of_the_panels(SIZES[0]));
+}
+
+#[test]
+fn laptop_menus_of_the_panels_at_125_percent() {
+    report(&menus::of_the_panels(SIZES[1]));
 }
 
 #[test]
@@ -429,7 +439,12 @@ fn laptop_names_in_file_windows() {
 
 #[test]
 fn laptop_windows_of_floated_panels() {
-    report(&[floated::sweep(1.0), floated::sweep(1.25)].concat());
+    report(&floated::sweep(1.0));
+}
+
+#[test]
+fn laptop_windows_of_floated_panels_at_125_percent() {
+    report(&floated::sweep(1.25));
 }
 
 #[test]
