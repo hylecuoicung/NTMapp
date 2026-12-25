@@ -22,7 +22,7 @@ fn session() -> (Session, u64) {
         Ok(())
     })
     .unwrap();
-    s.execute("path.set", json!({"path": {"subpaths": [{"knots": [[4, 4], [40, 4], [40, 30], [4, 30]]}]}})).unwrap();
+    s.execute("path.set", json!({"path": {"subpaths": [{"knots": [[4, 4], [40, 4], [40, 30]]}]}})).unwrap();
     s.execute("select.rect", json!({"x": 10, "y": 8, "width": 16, "height": 14})).unwrap();
     (s, id)
 }
@@ -195,7 +195,8 @@ fn a_recorded_action_stops_at_a_hidden_layer_with_the_same_sentence() {
     let (mut s, id, _) = hidden(false);
     let play = [("image.adjustments.invert", json!({})), ("filter.lastFilter", json!({}))];
     // The last filter is a blur of a shown layer.
-    s.execute("layer.select", json!({"layer": s.active().unwrap().doc.layers[0].id.0})).unwrap();
+    let background = s.active().unwrap().doc.layers[0].id.0;
+    s.execute("layer.select", json!({"layer": background})).unwrap();
     s.execute("filter.blur.gaussianBlur", json!({"radius": 3})).unwrap();
     s.execute("layer.select", json!({"layer": id})).unwrap();
     for (i, (cmd, p)) in play.into_iter().enumerate() {

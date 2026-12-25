@@ -183,6 +183,7 @@ fn a_targeted_mask_and_a_smart_object_stay_live_when_hidden() {
     crate::menus::invoke(&mut app, &ctx, "image.adjustments.invert", json!({})).unwrap();
     let after = app.session.active().unwrap().doc.layer(id).unwrap().clone();
     assert!(after.surface() == before.surface() && after.mask != before.mask, "the mask is inverted, not the photo");
+    app.run("edit.undo", json!({})).unwrap();
     app.ui.mask_target = false;
     app.run("channel.target", json!({"channel": "composite"})).unwrap();
     assert!(!crate::menus::is_enabled(&app, "image.adjustments.invert"), "the pixels are the target again");
