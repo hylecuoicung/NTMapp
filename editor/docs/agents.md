@@ -177,10 +177,10 @@ the apps it finds:
 - Cursor: `~/.cursor/mcp.json` gets the `mcpServers` entry.
 
 Everything else in each file is kept (a TOML file keeps its comments and layout), and a `.bak`
-copy is saved first. Entries left by an uninstalled copy of the editor are removed. A damaged file
-is replaced only when you choose Replace. For any other AI app, the window shows the `mcpServers`
-entry with a button that copies it. Then quit each app fully and open it again
-(`crates/ui-egui/src/ai_connect.rs`).
+copy (`.bak2`, `.bak3`, … when there is one already) is saved first. Entries left by an
+uninstalled copy of the editor are removed. A damaged file is replaced only when you choose
+Replace. For any other AI app, the window shows the `mcpServers` entry with a button that copies
+it. Then quit each app fully and open it again (`crates/ui-egui/src/ai_connect.rs`).
 
 **Rough cuts for Premiere Pro.** In this fork, File ▸ Export ▸ Premiere Pro (XML)…
 (`file.exportPremiere {path, sequence?}`) writes the sequence as Final Cut Pro 7 XML under the
