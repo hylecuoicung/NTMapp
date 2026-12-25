@@ -5,10 +5,10 @@
 //! Ctrl+Enter and Escape did not end the edit until the text was clicked. The reference application's keyboard is back
 //! in the text at once.
 //!
-//! So the keyboard goes to the text before the frame after the pick reads its input: after a row picked from a list,
-//! after Enter entered a field's value, and after a click on a control that takes no typing. It stays in a field that
-//! was clicked to type in, in an open list, menu or dialog, on a control reached with Tab, and on a list closed with
-//! Escape.
+//! So the keyboard goes to the text before the frame after the pick reads its input: once the list a row was picked from
+//! has closed, after Enter entered a field's value, and after a click on a control that takes no typing. It stays in a
+//! field that was clicked to type in, in an open list, menu or dialog, on a control reached with Tab, and on a list
+//! closed with Escape before anything was picked.
 
 use craft::ui::runtime::focus::{self, FocusTarget};
 use craft::ui::runtime::overlay;
@@ -17,46 +17,66 @@ use egui::{Event, PointerButton};
 use crate::PhotocraftApp;
 use crate::crop_ui::enter::{one_line_field, pressed};
 
-/// What the last frame's input did beside the text.
+/// What the input did beside the text since the text last had the keyboard.
 #[derive(Clone, Copy, Default)]
 enum Used {
+    /// The pointer is down in an open list or menu (`true`), or elsewhere.
+    Pressed(bool),
     /// The pointer let go of a control, or of the picture.
     #[default]
     Clicked,
-    /// It picked a row of an open list, or entered a field's value.
-    Settled,
+    /// It picked a row of a list, or entered a field's value. A list is still open in the frame after the pick: so many
+    /// more frames are asked for, to see it closed.
+    Settled(u8),
 }
 
-/// Where [`before_input`] notes it for the frame after.
+/// The frames a list may take to close after a pick.
+const CLOSING: u8 = 3;
+
+/// Where [`before_input`] notes it for the frames after.
 fn slot() -> egui::Id {
     egui::Id::unique("photocraft.type-edit-control-used")
 }
 
-/// Before the frame reads its input, after `canvas_keys::before_input`. One request per use: the text may be in
-/// another window, which this one cannot give the keyboard to.
+/// Before the frame reads its input, after `canvas_keys::before_input`. The text of a document floated in a window of
+/// its own is left alone: this window cannot give the keyboard to it.
 pub(crate) fn before_input(app: &PhotocraftApp, ctx: &egui::Context, events: &[Event]) {
     let used = ctx.data_mut(|data| data.remove_temp::<Used>(slot()));
     if app.ui.text_edit.is_none() || app.ui.chrome.home.is_some() || app.dialog_open() || app.ui.palette.open {
         return;
     }
     let popups = overlay::open_popups(ctx);
-    let done = match used {
-        Some(Used::Settled) => true,
-        Some(Used::Clicked) => app.canvas_keys.by_pointer() && !ctx.text_edit_focused(),
-        None => false,
+    let (done, kept) = match used {
+        Some(Used::Settled(_)) if popups.is_empty() => (true, None),
+        Some(Used::Settled(frames)) => (false, Some(Used::Settled(frames.saturating_sub(1)))),
+        Some(Used::Clicked) => (popups.is_empty() && app.canvas_keys.by_pointer() && !ctx.text_edit_focused(), None),
+        Some(Used::Pressed(_)) | None => (false, used),
     };
-    if done && popups.is_empty() && !super::editor_has_keys(ctx) {
-        let _ = focus::request(ctx, FocusTarget::Doc(super::controls::TYPE_EDITOR));
+    // By the editor's own id: its document key is known for one frame after the canvas ran, not while it is replayed.
+    if done
+        && !super::editor_has_keys(ctx)
+        && let Some(editor) = super::keypad_enter::editor_in_main_window(ctx)
+    {
+        let _ = focus::request(ctx, FocusTarget::Id(editor));
     }
-    let used = events.iter().fold(None, |used, event| match event {
-        Event::PointerButton { pos, button: PointerButton::Primary, pressed: false, .. } => {
-            Some(if popups.iter().any(|(_, _, area)| area.contains(*pos)) { Used::Settled } else { Used::Clicked })
-        }
-        _ if pressed(event) == Some(true) && (!popups.is_empty() || one_line_field(ctx)) => Some(Used::Settled),
-        _ => used,
-    });
-    if let Some(used) = used {
-        ctx.data_mut(|data| data.insert_temp(slot(), used));
+    let mut now = kept;
+    for event in events {
+        now = match event {
+            Event::PointerButton { pos, button: PointerButton::Primary, pressed: true, .. } => {
+                Some(Used::Pressed(popups.iter().any(|(_, _, area)| area.contains(*pos))))
+            }
+            // The press says where: a list that closed on it is not open any more.
+            Event::PointerButton { button: PointerButton::Primary, pressed: false, .. } => match now {
+                Some(Used::Pressed(true)) => Some(Used::Settled(CLOSING)),
+                _ => Some(Used::Clicked),
+            },
+            _ if pressed(event) == Some(true) && (!popups.is_empty() || one_line_field(ctx)) => Some(Used::Settled(CLOSING)),
+            _ => now,
+        };
+    }
+    let Some(now) = now else { return };
+    ctx.data_mut(|data| data.insert_temp(slot(), now));
+    if !matches!(now, Used::Pressed(_) | Used::Settled(0)) {
         ctx.request_repaint();
     }
 }

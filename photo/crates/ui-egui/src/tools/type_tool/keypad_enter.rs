@@ -12,9 +12,20 @@
 /// Where the type editor leaves its id for the input hook, which runs outside the editor's pass.
 const EDITOR: &str = "photocraft.type-editor-id";
 
-/// Notes the type editor's id, in the pass that showed it.
+/// Notes the type editor's id and window, in the pass that showed it.
 pub(super) fn note_editor(ctx: &egui::Context, id: egui::Id) {
-    ctx.data_mut(|d| d.insert_temp(egui::Id::unique(EDITOR), id));
+    let window = ctx.viewport_id();
+    ctx.data_mut(|d| d.insert_temp(egui::Id::unique(EDITOR), (id, window)));
+}
+
+/// The type editor last shown, and its window.
+fn editor(ctx: &egui::Context) -> Option<(egui::Id, egui::ViewportId)> {
+    ctx.data(|d| d.get_temp(egui::Id::unique(EDITOR)))
+}
+
+/// The type editor, when the main window shows it.
+pub(super) fn editor_in_main_window(ctx: &egui::Context) -> Option<egui::Id> {
+    editor(ctx).filter(|(_, window)| *window == egui::ViewportId::ROOT).map(|(id, _)| id)
 }
 
 /// Whether the keyboard is in the type editor now. It is asked when the key arrives, not noted by the editor: the
@@ -22,8 +33,7 @@ pub(super) fn note_editor(ctx: &egui::Context, id: egui::Id) {
 /// the time a key comes, and a key after a quiet moment would start a new line.
 pub(crate) fn editor_has_keys(ctx: &egui::Context) -> bool {
     // Read before asking for the focus: the context is locked inside `data`, and asking it anything there never returns.
-    let editor: Option<egui::Id> = ctx.data(|d| d.get_temp(egui::Id::unique(EDITOR)));
-    editor.is_some_and(|id| craft::ui::runtime::focus::has(ctx, id))
+    editor(ctx).is_some_and(|(id, _)| craft::ui::runtime::focus::has(ctx, id))
 }
 
 /// Gives every keypad Enter in `events` that has no ⌘/Ctrl the editor's commit chord, the press and its release

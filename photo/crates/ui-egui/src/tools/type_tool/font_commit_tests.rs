@@ -518,9 +518,11 @@ fn the_text_has_the_keyboard_again_after_a_pick_in_the_bar() {
         choose(&mut h, FONTS[1], accept);
         typed_on(&mut h, id, accept);
     }
+    // The bundled font with more than one style.
+    choose(&mut h, FONTS[0], "click");
     h.get_by_role_and_label(Role::ComboBox, "Set font style").click();
     h.run();
-    h.query_all_by_label("Bold").last().expect("the Bold row").click();
+    h.query_all_by_label("Medium").last().expect("the Medium row").click();
     h.run();
     assert!(craft::ui::runtime::overlay::open_popups(&h.ctx).is_empty(), "the pick closed the list");
     typed_on(&mut h, id, "a style picked from the list");
