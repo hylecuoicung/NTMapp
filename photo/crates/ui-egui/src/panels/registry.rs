@@ -97,7 +97,9 @@ const LAYERS_LEAST: f32 = 200.0;
 
 // Group heights exclude the tab strip. The dock fills each column with its last open group, which asks for its `fill`:
 // Layers wants room for about ten rows at 900 points (#147).
-const COLOR_HEIGHTS: DockHeights = DockHeights::new(160.0).compact(100.0).fill(LEAST);
+// NTMapp: Color gave way down to 100; in a window 560 points high its number fields and the search row of Swatches, which
+// shares its place, were cut off at the bottom then.
+const COLOR_HEIGHTS: DockHeights = DockHeights::new(160.0).compact(126.0).fill(LEAST);
 const PROPERTIES_HEIGHTS: DockHeights = DockHeights::new(220.0).compact(130.0).fill(LEAST);
 const CHARACTER_HEIGHTS: DockHeights = DockHeights::new(240.0).compact(130.0).fill(LEAST);
 const NAVIGATOR_HEIGHTS: DockHeights = DockHeights::new(180.0).compact(110.0).fill(LEAST);
