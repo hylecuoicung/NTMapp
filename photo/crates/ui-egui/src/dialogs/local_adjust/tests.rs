@@ -155,6 +155,22 @@ fn dragging_a_handle_moves_the_mask() {
     assert!(stored_masks(&app, layer).is_empty(), "the drag changes the window, not the document");
 }
 
+/// The Move tool's transform controls sit above the mask handles, so a press on a handle at the layer's edge would start
+/// a Free Transform: they hide while the window is open, as with a Blur Gallery dialog (upstream #24353).
+#[test]
+fn the_move_tools_transform_controls_hide_while_the_window_is_open() {
+    let (mut app, _layer) = smart_with_raw(json!({"contrast": 10}));
+    app.ui.tool = crate::state::Tool::Move;
+    app.ui.tool_options.move_show_transform = true;
+    assert!(crate::canvas::transform_controls_frame(&app).is_some(), "without the window the controls frame the layer");
+    let id = open_window(&mut app);
+    assert!(crate::canvas::transform_controls_frame(&app).is_none(), "the canvas presses are the mask handles'");
+    let ctx = app.ctx().clone();
+    app.framework.dialogs.cancel_by_id(&ctx, id);
+    crate::dialogs::testing::show(&mut app);
+    assert!(crate::canvas::transform_controls_frame(&app).is_some(), "and the controls are back once it closed");
+}
+
 #[test]
 fn every_handle_has_a_row_the_keyboard_reaches() {
     // The handles take the pointer only; the window's rows set the same values, in percent of the picture.

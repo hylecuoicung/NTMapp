@@ -19,7 +19,7 @@ use craft::imaging::ui::vanishing_point::{
 use craft::imaging::ui::wide_angle::PreviewDone;
 use craft::theme::variant::Tone;
 use craft::ui::canvas::{PixelRect, RasterSource};
-use craft::ui::dialog::{DialogId, FullWindowWorkspace, HostedWorkspace};
+use craft::ui::dialog::{DialogId, DialogResult, FullWindowWorkspace, HostedWorkspace};
 use craft::ui::primitives::Revision;
 use craft::ui::runtime::pending::Job;
 use egui::{Color32, ColorImage};
@@ -31,6 +31,7 @@ use photocraft_raster::Surface;
 use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
+use crate::dialogs::shared_picture::fresh_revision;
 use crate::distort_ui::surface_image;
 
 #[cfg(test)]
@@ -50,14 +51,14 @@ struct Picture {
 
 impl SharedPicture {
     fn new(image: ColorImage) -> Self {
-        SharedPicture { inner: Mutex::new(Picture { image, revision: 0, changed: None }) }
+        SharedPicture { inner: Mutex::new(Picture { image, revision: fresh_revision(), changed: None }) }
     }
 
     /// Swaps the whole picture; a reader then reads everything.
     fn replace(&self, image: ColorImage) {
         let mut p = locked(&self.inner);
         p.image = image;
-        p.revision += 1;
+        p.revision = fresh_revision();
         p.changed = None;
     }
 
@@ -70,7 +71,7 @@ impl SharedPicture {
             Some((from, r)) => (from, PixelRect::new(r.x0.min(area.x0), r.y0.min(area.y0), r.x1.max(area.x1), r.y1.max(area.y1))),
             None => (p.revision, area),
         });
-        p.revision += 1;
+        p.revision = fresh_revision();
     }
 }
 
@@ -129,6 +130,9 @@ pub(crate) struct VpApp {
     pub(crate) dialog: DialogId,
     /// What the workspace shows.
     pub(crate) source: Arc<PcVanishingSource>,
+    // NTMapp: from upstream #25005.
+    /// A held OK ran its command, so the answer the workspace closes with is not run again.
+    held_ok_ran: bool,
 }
 
 /// The clipboard image the paste lands as, with its content bounds.
@@ -550,7 +554,7 @@ pub fn begin(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<(), String>
         .checkerboard(crate::canvas::document_display::checkerboard(app).unwrap_or_default());
     let dynamic: Arc<dyn VanishingPointSource> = source.clone();
     let dialog = app.framework.dialogs.open(HostedWorkspace::new(VanishingPointWorkspace::new(open), dynamic).held_ok());
-    app.vanishing = Some(VpApp { document, layer, dialog, source });
+    app.vanishing = Some(VpApp { document, layer, dialog, source, held_ok_ran: false });
     app.ui.status = tl!("Vanishing Point: click four corners to create a plane").into();
     Ok(())
 }
@@ -578,15 +582,21 @@ fn apply(app: &mut PhotocraftApp, layer: LayerId, command: &VanishingPointComman
 }
 
 /// The workspace's pump (a `TAKERS` row): paints the strokes the workspace reported, shows its refusals, answers a held
-/// OK, and drops the app's side once the workspace closed.
+/// OK, and drops the app's side once the workspace closed, running the OK that closed it.
 pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
     crate::dialogs::window_fit::run(ctx, VanishingPointWorkspace::KEY, app.vanishing.is_some());
     let Some(vp) = app.vanishing.as_ref() else { return };
-    let (id, layer, source) = (vp.dialog, vp.layer, vp.source.clone());
+    let (id, document, layer, source, held_ok_ran) = (vp.dialog, vp.document, vp.layer, vp.source.clone(), vp.held_ok_ran);
     let Some(hosted) = app.framework.dialogs.get_mut_by_id::<Hosted>(id) else {
-        // Closed: OK ran when it was held, so the finished answer carries nothing more.
-        let _ = app.framework.dialogs.take_by_id::<Hosted>(id);
+        // NTMapp: closed. A held OK already ran its command; the workspace's own OK button closes it without holding, so
+        // the answer it closed with runs here (upstream #25005, fixed there in the workspace itself).
+        let answer = app.framework.dialogs.take_by_id::<Hosted>(id);
         app.vanishing = None;
+        if let Some(DialogResult::Ok(command)) = answer
+            && !held_ok_ran
+        {
+            let _ = run_ok(app, document, layer, &command);
+        }
         return;
     };
     let events = hosted.take_events();
@@ -613,16 +623,29 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
         app.ui.status_error = message.tone == Tone::Bad;
     }
     if let Some(command) = ok {
-        let answer = apply(app, layer, &command);
-        if let Err(e) = &answer {
-            // The planes, source and strokes stay so the user can fix the cause and retry.
-            app.ui.status = e.clone();
-            app.ui.status_error = true;
+        // On a failure the planes, source and strokes stay so the user can fix the cause and retry.
+        let answer = run_ok(app, document, layer, &command);
+        if let Some(vp) = app.vanishing.as_mut() {
+            vp.held_ok_ran = answer.is_ok();
         }
         if let Some(hosted) = app.framework.dialogs.get_mut_by_id::<Hosted>(id) {
             hosted.answer_ok(answer.map_err(Into::into));
         }
     }
+}
+
+/// Runs OK's command on the document the workspace opened on; a failure goes to the status bar.
+fn run_ok(app: &mut PhotocraftApp, document: DocId, layer: LayerId, command: &VanishingPointCommand) -> Result<(), String> {
+    let answer = if app.session.active().is_some_and(|st| st.doc.id == document) {
+        apply(app, layer, command)
+    } else {
+        Err(tl!("Vanishing Point was not applied: its document is no longer the active one").into())
+    };
+    if let Err(e) = &answer {
+        app.ui.status = e.clone();
+        app.ui.status_error = true;
+    }
+    answer
 }
 
 /// The open workspace's command fields for the automation surface, with the document and layer it works on.

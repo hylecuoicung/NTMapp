@@ -104,8 +104,10 @@ Chỉ áp dụng cho phỏng vấn, vlog… Với cảnh diễn, khoảng lặng
 
 Bản dựng này sẽ sang Premiere Pro để editor hoàn thiện.
 
-- **Premiere XML mang theo được:** cắt ghép, track, marker, nhãn màu clip, chuyển cảnh kiểu Cross Dissolve, Scale/Position/Rotation (Motion), Opacity, tốc độ (Time Remap), Audio Levels, Pan.
-- **Bị mất hoặc không dùng được trong Premiere:** chỉnh màu (Lumetri), title và các hiệu ứng khác.
+- **Premiere XML mang theo được:** cắt ghép, track, marker, nhãn màu clip, chuyển cảnh kiểu Cross Dissolve, Scale/Position/Rotation (Motion), Scale to Frame Size (ghi thành số Scale), Opacity, tốc độ và phát ngược cho cả hình lẫn tiếng (Time Remap), sequence lồng nhau, Audio Levels và Pan của clip, Mute của track, âm lượng track (cộng vào Audio Levels của các clip).
+- **Bị mất hoặc không dùng được trong Premiere:** chỉnh màu (Lumetri), title và các hiệu ứng khác; tốc độ thay đổi bằng keyframe; Pan, hiệu ứng và automation của track và của Mix; Solo; tùy chọn Maintain Audio Pitch; các kênh ngoài trái và phải của file 5.1.
+- **Caption (phụ đề)** không nằm trong XML: lệnh xuất ghi thêm file `.srt` cạnh XML. Báo cho người dùng để họ import cả file đó vào Premiere.
+- Sau khi xuất, đọc mục `report` trong kết quả: nó liệt kê những gì XML không mang theo. Nói lại cho người dùng.
 
 Cách làm:
 
@@ -118,7 +120,7 @@ Cách làm:
 - Lưu project (`file.save`, hoặc `file.saveAs` nếu chưa có tên) vào thư mục người dùng chỉ định.
 - Xuất Premiere XML (`file.exportPremiere`) cùng thư mục, cùng tên với project.
 - Báo cáo ngắn cho người dùng:
-  - đường dẫn hai file;
+  - đường dẫn hai file, và file `.srt` nếu có caption;
   - đã cắt những gì;
   - đã chọn take nào và vì sao;
   - danh sách marker Yellow cần người kiểm tra, gồm các điểm cắt không có khoảng lặng giữa tiếng hô và lời thoại.

@@ -211,6 +211,7 @@ FCM: NON-DROP FRAME
 001  BEACH_DA B     C        00:00:00:10 00:00:04:10 00:00:00:00 00:00:04:00
 * FROM CLIP NAME: Beach Day.mov
 * SOURCE FILE: /media/Beach Day.mov
+* FRAME RATE: 25
 
 002  SCORE    A2    C        00:00:00:00 00:00:10:00 00:00:00:00 00:00:10:00
 * FROM CLIP NAME: score.wav
@@ -512,4 +513,58 @@ fn extreme_start_timecode_exports_without_overflow() {
     clip(&mut p, s, TrackKind::Video, 0, a, 0..25, 0);
     p.sequence_mut(s).unwrap().start_timecode = i64::MAX;
     assert!(export(&p, s, Format::Edl, &ExportOptions::default()).is_ok());
+}
+
+/// NTMapp: a cut of three clips at `rate` whose timecodes have no frame above 23.
+fn short_cut(rate: FrameRate) -> (filmcraft_project::Project, filmcraft_project::ItemId) {
+    let mut p = filmcraft_project::Project::new("P");
+    let a = media(&mut p, "/m/a.mov", true, false, rate);
+    let s = sequence(&mut p, "S", rate, false);
+    let second = rate.timecode_base();
+    clip(&mut p, s, TrackKind::Video, 0, a, 0..4 * second + 2, 0);
+    clip(&mut p, s, TrackKind::Video, 0, a, 4 * second + 2..5 * second, second);
+    (p, s)
+}
+
+/// NTMapp: a list we wrote opens at the rate it was cut at: a 25 or 23.976 fps cut opened at 24.
+#[test]
+fn a_list_of_ours_says_its_frame_rate() {
+    for rate in [FrameRate::FPS_23_976, FrameRate::FPS_24, FrameRate::FPS_25, FrameRate::FPS_29_97, FrameRate::FPS_30, FrameRate::FPS_50] {
+        let (p, s) = short_cut(rate);
+        let (back, text, report) = roundtrip(&p, s, Format::Edl, &ExportOptions::default());
+        let q = only_seq(&back);
+        assert_eq!(back.project.sequence(q).unwrap().settings.frame_rate, rate, "{text}");
+        assert_eq!(structure(&back.project, q, TrackKind::Video), structure(&p, s, TrackKind::Video), "{text}");
+        assert!(!report.mentions("frame rate"), "{report}");
+    }
+}
+
+/// NTMapp: a list that does not say its rate is read at that of its footage, else at that of the open
+/// sequence, unless its timecodes say something else; and the report says which it was.
+#[test]
+fn a_list_without_a_rate_goes_by_its_footage_then_by_the_open_sequence() {
+    use FrameRate as F;
+    let list = |last: &str| {
+        format!(
+            "TITLE: T\nFCM: NON-DROP FRAME\n\n001  A        V     C        00:00:00:00 00:00:04:02 01:00:00:00 01:00:04:02\n002  A        V     C        00:00:10:00 00:00:10:{last} 01:00:04:02 01:00:05:00\n"
+        )
+    };
+    let rate = |last: &str, footage: Option<F>, open: Option<F>| {
+        let opts = ImportOptions { edl_media_rate: footage, edl_sequence_rate: open, ..Default::default() };
+        let (back, report) = import_with(list(last).as_bytes(), Format::Edl, &opts).unwrap();
+        assert!(report.mentions("frame rate") && !report.mentions("ImportOptions"), "{report}");
+        back.project.sequence(only_seq(&back)).unwrap().settings.frame_rate
+    };
+    assert_eq!(rate("22", None, None), F::FPS_24);
+    assert_eq!(rate("22", Some(F::FPS_25), Some(F::FPS_30)), F::FPS_25);
+    assert_eq!(rate("22", None, Some(F::FPS_23_976)), F::FPS_23_976);
+    // footage of 50 fps in a 25 fps cut
+    assert_eq!(rate("22", Some(F::FPS_50), None), F::FPS_25);
+    // a frame 24 is not of a 24 fps list, a frame 28 not of a 25 fps one
+    assert_eq!(rate("24", Some(F::FPS_24), Some(F::FPS_60)), F::FPS_25);
+    assert_eq!(rate("28", Some(F::FPS_25), Some(F::FPS_29_97)), F::FPS_29_97);
+    // a comment that cannot be true, after a change by hand
+    let wrong = list("28").replace("FCM:", "* FRAME RATE: 25\nFCM:");
+    let (back, _) = import_with(wrong.as_bytes(), Format::Edl, &ImportOptions::default()).unwrap();
+    assert_eq!(back.project.sequence(only_seq(&back)).unwrap().settings.frame_rate, F::FPS_30);
 }

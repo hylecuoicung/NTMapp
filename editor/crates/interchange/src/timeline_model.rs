@@ -335,6 +335,10 @@ fn from_transition(t: &shared::Transition) -> Result<film::Transition, serde_jso
 fn from_track(t: &shared::Track, builder: &mut crate::common::Builder) -> Result<film::Track, serde_json::Error> {
     let kind = from_track_kind(t.kind);
     let mut out = film::Track::new(film::TrackId(t.id.0), kind, t.name.clone());
+    // NTMapp: a sound track that another application has switched off is a muted one here: the
+    // mixer goes by Mute alone. FilmCraft's own metadata, where there is any, has the two apart.
+    let switched_off = kind == film::TrackKind::Audio && !t.enabled && legacy_or_ext(&t.ext).is_none_or(|meta| meta.get("muted").is_none());
+    out.muted = switched_off;
     if let Some(meta) = legacy_or_ext(&t.ext) {
         out.sync_lock = meta.get("sync_lock").and_then(serde_json::Value::as_bool).unwrap_or(out.sync_lock);
         out.muted = meta.get("muted").and_then(serde_json::Value::as_bool).unwrap_or(out.muted);
@@ -349,7 +353,7 @@ fn from_track(t: &shared::Track, builder: &mut crate::common::Builder) -> Result
     out.kind = kind;
     out.name = t.name.clone();
     out.locked = t.locked;
-    out.enabled = t.enabled;
+    out.enabled = t.enabled || switched_off;
     out.channels = from_channels(t.channels);
     out.items = t.items.iter().map(|item| from_track_item(item, kind, builder)).collect::<Result<_, _>>()?;
     out.transitions = t.transitions.iter().map(from_transition).collect::<Result<_, _>>()?;
@@ -1283,6 +1287,7 @@ pub(crate) fn import_fcp7(text: &str, opts: &crate::ImportOptions, report: &mut 
     let text = crate::premiere_xml::merge_stereo_pairs(text, report);
     import_shared(&text, opts, report, craft_timeline::fcp7::import_with_report_limit)
 }
+/// NTMapp: `project` is one that [`crate::fcp7_sound::prepare`] made.
 pub(crate) fn export_fcp7(project: &film::Project, seq: film::ItemId, opts: &crate::ExportOptions, report: &mut crate::Report) -> crate::Result<String> {
     export_shared(project, seq, opts, Default::default(), report, craft_timeline::fcp7::export_with_report_limit)
 }

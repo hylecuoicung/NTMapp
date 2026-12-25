@@ -182,6 +182,23 @@ fn history_pattern_and_content_aware() {
     assert!(close(px(&s, 17, 12), [0x33 as f32 / 255.0, 0x66 as f32 / 255.0, 0x99 as f32 / 255.0, 1.0]), "{:?}", px(&s, 17, 12));
 }
 
+/// NTMapp: a cancelled Content-Aware fill stops its worker, not only the job's result.
+#[test]
+fn a_cancelled_content_aware_fill_stops() {
+    let mut s = session();
+    s.execute(CMD, json!({"contents": "color", "color": "#336699"})).unwrap();
+    s.execute("select.rect", json!({"x": 15, "y": 10, "width": 6, "height": 6})).unwrap();
+    let st = s.active().unwrap();
+    let surf = st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap();
+    let sel = st.doc.selection.as_ref().unwrap();
+    for stop in [false, true] {
+        let (cancel, progress) = (|| stop, |_: f32| {});
+        let ctl = photocraft_raster::Interrupt::new(&cancel, &progress);
+        let got = content_aware(surf, sel, Rect::new(0, 0, 40, 30), &content_aware_options(true, 1), &ctl);
+        assert_eq!(matches!(got, Err(EngineError::Cancelled)), stop);
+    }
+}
+
 #[test]
 fn history_fill_reads_a_source_when_its_pixels_were_locked() {
     // Given a white layer locked in history state 1, then unlocked and filled red.
