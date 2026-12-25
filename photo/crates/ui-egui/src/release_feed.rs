@@ -6,14 +6,57 @@
 /// `photo-pixel-` for Pixel Digital (`photo-pixel-v0.23.1`). A brand's apps only ever see its own.
 pub const TAG_PREFIX: &str = ntm_brand::photo::TAG_PREFIX;
 
+/// NTMapp: how long after an answered check the app starts without another one, in seconds. All computers behind
+/// one office address share GitHub's 60 requests an hour, and each start took one.
+const START_CHECK_PAUSE: i64 = 4 * 60 * 60;
+
+/// NTMapp: the note of the last check that found nothing newer.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct CheckNote {
+    /// When GitHub answered (Unix seconds).
+    at: i64,
+    /// The version that asked: another one asks again.
+    running: String,
+}
+
+/// NTMapp: the note's file in the app's `data` folder.
+pub(crate) fn check_note(data: &std::path::Path) -> std::path::PathBuf {
+    data.join("update-check.json")
+}
+
+/// NTMapp: notes in `file` that GitHub answered `running`'s check at `now`. A release that was `found` removes
+/// the note, so the next start offers it again.
+pub(crate) fn note_check(file: &std::path::Path, found: Option<&craft::update::Release>, running: &str, now: i64) {
+    if found.is_some() {
+        let _ = std::fs::remove_file(file);
+        return;
+    }
+    let note = CheckNote { at: now, running: running.to_owned() };
+    if let Ok(text) = serde_json::to_string(&note)
+        && let Err(e) = std::fs::write(file, text)
+    {
+        log::debug!("the update check couldn't be noted: {e}");
+    }
+}
+
+/// NTMapp: whether the note in `file` says that `running` asked lately and nothing was newer. A time ahead of
+/// `now` (the clock was set back) is no answer.
+pub(crate) fn checked_lately(file: &std::path::Path, running: &str, now: i64) -> bool {
+    std::fs::read_to_string(file)
+        .ok()
+        .and_then(|text| serde_json::from_str::<CheckNote>(&text).ok())
+        .is_some_and(|note| note.running == running && (0..START_CHECK_PAUSE).contains(&now.saturating_sub(note.at)))
+}
+
 /// This app's newest published release when it is newer than `running`, else `None`: from the
 /// repository's release list, the stable non-draft releases whose tag starts with [`TAG_PREFIX`].
-pub fn check_for_update(http: &craft::update::Http, running: &str) -> Result<Option<craft::update::Release>, String> {
+pub fn check_for_update(http: &craft::update::Http, running: &str) -> Result<Option<craft::update::Release>, craft::update::CheckError> {
     use craft::update::http::Fetched;
     let url = format!("https://api.github.com/repos/{}/releases?per_page=100", crate::UPDATE_APP.repo);
     match http.get_api(&url, None)? {
-        Fetched::Body { text, .. } => newest(&text, running),
-        Fetched::RateLimited { .. } => Err("GitHub's request limit was reached".into()),
+        Fetched::Body { text, .. } => Ok(newest(&text, running)?),
+        // NTMapp: named as such, so the check dialog says to try again later, in the interface language.
+        Fetched::RateLimited { .. } => Err(craft::update::CheckError::RateLimited),
         Fetched::NotModified | Fetched::NotFound => Ok(None),
     }
 }
@@ -58,6 +101,26 @@ mod tests {
         {"tag_name":"photo-v0.1.0","prerelease":false,"draft":false,"assets":[]},
         {"tag_name":"v0.99.0","prerelease":false,"draft":false,"assets":[]}
     ]"#;
+
+    /// NTMapp: an office shares GitHub's request limit, so a start soon after an answered check doesn't ask again.
+    #[test]
+    fn a_start_soon_after_an_answered_check_does_not_ask_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = check_note(dir.path());
+        let now = 1_800_000_000;
+        assert!(!checked_lately(&file, "0.30.0", now), "never asked");
+        note_check(&file, None, "0.30.0", now);
+        assert!(checked_lately(&file, "0.30.0", now));
+        assert!(checked_lately(&file, "0.30.0", now + START_CHECK_PAUSE - 1));
+        assert!(!checked_lately(&file, "0.30.0", now + START_CHECK_PAUSE), "it asks again some hours later");
+        assert!(!checked_lately(&file, "0.30.0", now - 60), "the clock was set back");
+        assert!(!checked_lately(&file, "0.31.0", now), "another version asks for itself");
+        // a release that was found is offered at every start until it is installed
+        note_check(&file, Some(&craft::update::Release::default()), "0.30.0", now);
+        assert!(!checked_lately(&file, "0.30.0", now));
+        std::fs::write(&file, "not a note").unwrap();
+        assert!(!checked_lately(&file, "0.30.0", now));
+    }
 
     #[test]
     fn picks_this_apps_newest_stable_release() {
