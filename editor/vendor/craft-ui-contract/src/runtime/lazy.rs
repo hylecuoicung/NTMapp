@@ -293,6 +293,10 @@ pub(crate) struct Place {
     pub(crate) room: Rect,
     pub(crate) clip: Rect,
     pub(crate) layer: Layer,
+    // NTMapp: from craft-libs #10019.
+    /// The id of the `Ui` the view is shown in: the record names it as the parent of the view's widgets and AccessKit
+    /// nodes, and in a scroll area the view keeps its own id when the id of the container around it changes.
+    pub(crate) parent: Id,
     pub(crate) layout: Layout,
     pub(crate) pixels_per_point: f32,
     /// The font atlas the run's text points into (`Fonts::atlas_generation`): egui clears the atlas when it fills up
@@ -340,7 +344,7 @@ impl Place {
     }
 
     /// How a run at this place that took `rect` replays at `now`, or `None` when it cannot. The room may have moved;
-    /// its size, layer, layout, scale, font atlas, AccessKit state and mapping, opacity, overlay exit state, flow, and
+    /// its size, layer, parent, layout, scale, font atlas, AccessKit state and mapping, opacity, overlay exit state, flow, and
     /// environment match the run. A record
     /// that shows an overlay replays only at the room and clip of its run (`Record::pinned`). Any other record moves by
     /// the room's move when that keeps where a run places content (`keeps_placement`, so a moved record is what a run
@@ -357,6 +361,8 @@ impl Place {
         let offset = now.room.min - self.room.min;
         let same = now.room.size() == self.room.size()
             && now.layer == self.layer
+            // NTMapp: from craft-libs #10019.
+            && now.parent == self.parent
             && now.layout == self.layout
             && now.pixels_per_point == self.pixels_per_point
             && now.atlas == self.atlas

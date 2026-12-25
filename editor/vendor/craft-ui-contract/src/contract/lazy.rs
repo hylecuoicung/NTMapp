@@ -149,6 +149,8 @@ impl Lazy {
             room: available,
             clip: ui.clip_rect(),
             layer: ui.layer_id(),
+            // NTMapp: from craft-libs #10019.
+            parent: ui.unique_id(),
             layout,
             pixels_per_point: ctx.pixels_per_point(),
             atlas: ctx.fonts(|fonts| fonts.atlas_generation()),

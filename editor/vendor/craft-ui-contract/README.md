@@ -26,6 +26,9 @@ revisions of craft-libs.
 
 - `src/layout/body.rs`, from craft-libs #8567: a dialog's last button no longer disappears at some
   scalings.
+- `src/contract/lazy.rs`, `src/runtime/lazy.rs` and `src/runtime/layout_memory.rs`, from craft-libs
+  #10019: a program that reads the screen through Windows accessibility no longer closes the app
+  when a panel changes.
 
 ## When the folder can go
 

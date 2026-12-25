@@ -33,6 +33,9 @@ revisions of craft-libs.
   dialog that just opened over the canvas is no longer ignored.
 - `src/layout/body.rs`, from craft-libs #8567: a dialog's last button (Export) no longer disappears
   at some scalings.
+- `src/contract/lazy.rs`, `src/runtime/lazy.rs` and `src/runtime/layout_memory.rs`, from craft-libs
+  #10019: merging layers while a program reads the screen through Windows accessibility no longer
+  closes the app.
 
 ## When the folder can go
 
