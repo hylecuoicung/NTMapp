@@ -1,17 +1,17 @@
-//! Every panel of the built-in workspaces, and every page, at every laptop size: it keeps some room, and each control it has
-//! in a big window shows, comes into view with the wheel, or stands in a menu of the panel.
+//! Every panel of the built-in workspaces, and every page, at every laptop size: it keeps some room, no text in it lies over
+//! another, and each control it has in a big window shows, comes into view with the wheel, or stands in a menu of the panel.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use craft::ui::contract::PopupKind;
 use craft::ui::runtime::egui::access::NodeKey;
 use egui::{Pos2, Vec2, vec2};
-use filmcraft_ui_egui::dock::{LayoutExt as _, PanelKind};
+use filmcraft_ui_egui::dock::{self, LayoutExt as _, PanelKind};
 use serde_json::json;
 
-use super::look::{Look, Scope, is_control, is_menu_item, look_through, place};
-use super::pictures::{folder, note};
-use super::{EXTREME, Laptop, ROOMY, SIZES, Size, guarded};
+use super::look::{Look, Scope, crossed_texts, is_control, is_menu_item, look_through, place, written};
+use super::pictures::{self, folder, note};
+use super::{EXTREME, Laptop, ROOMY, SIZES, Size, guarded, menus};
 use crate::support::Drive;
 
 /// The least room in which a panel is of use. The Tools and the Audio Meters are a narrow column.
@@ -26,6 +26,9 @@ const TIMELINE: [&str; 3] = ["timeline.tab.", "timeline.toggle.", "timeline.time
 /// The pages, and what the control channel calls them.
 const PAGES: [&str; 3] = ["home", "import", "export"];
 
+/// What a page is opened for: these show at once, whatever has to be scrolled to.
+const MAIN: [&str; 2] = ["export.sendToQueue", "export.button"];
+
 /// The names of controls by their keys, as `Reach::seen` has them.
 type Names = BTreeMap<String, String>;
 
@@ -39,9 +42,18 @@ fn file(faults: &mut Vec<String>, size: Size, found: Vec<String>) {
     if size == EXTREME { note("panels-at-911x460.txt", &found) } else { faults.extend(found) }
 }
 
-/// The faults of the workspaces `names`.
-pub fn sweep(names: &[&str]) -> Vec<String> {
-    names.iter().flat_map(|name| guarded(name, || workspace(name))).collect()
+/// The workspaces the sweep goes through; the others are laid out as one of these.
+const SWEPT: [&str; 9] = ["Editing", "Assembly", "Vertical", "Color", "Effects", "Audio", "Captions and Graphics", "Lined Script", "All Panels"];
+
+/// The built-in workspaces with a layout of their own that the sweep passes over.
+pub fn missing() -> Vec<String> {
+    let known = |name: &str| SWEPT.iter().any(|swept| dock::workspace(swept) == dock::workspace(name));
+    dock::WORKSPACES.iter().filter(|name| !known(name)).map(|name| format!("the workspace {name} is not in the sweep")).collect()
+}
+
+/// The faults of the workspace `name`.
+pub fn sweep(name: &str) -> Vec<String> {
+    guarded(name, || workspace(name))
 }
 
 fn workspace(name: &str) -> Vec<String> {
@@ -55,16 +67,23 @@ fn workspace(name: &str) -> Vec<String> {
     let mut faults = Vec::new();
     for size in sizes() {
         d.resize(size);
+        let mut found = Vec::new();
         for (part, big) in parts.iter().zip(&big) {
-            let found = part.check(&mut d, big).into_iter().map(|fault| format!("{name} at {size}: {}: {fault}", part.name())).collect();
-            file(&mut faults, size, found);
+            found.extend(part.check(&mut d, big).into_iter().map(|fault| format!("{name} at {size}: {}: {fault}", part.name())));
         }
+        if !found.is_empty() && size != EXTREME {
+            pictures::fault_of(&format!("workspace {name}"), size, |d| {
+                d.workspace(name);
+                fill_panels(d, name);
+            });
+        }
+        file(&mut faults, size, found);
     }
     faults
 }
 
 /// Selects what the panels in front of the workspace `name` show the settings of.
-fn fill_panels(d: &mut Laptop, name: &str) {
+pub fn fill_panels(d: &mut Laptop, name: &str) {
     let item = d.video(0).item.0;
     d.exec("source.open", json!({"item": item}));
     let clip = if name == "Audio" { d.audio(0) } else { d.video(0) };
@@ -85,10 +104,54 @@ pub fn behind_tabs(size: Size) -> Vec<String> {
     fill_panels(&mut d, "All Panels");
     let mut faults = Vec::new();
     for panel in PanelKind::ALL {
-        d.ok("ui.panel.show", json!({"panel": panel.id()}));
-        d.frames(3);
+        let show = |d: &mut Laptop| {
+            d.ok("ui.panel.show", json!({"panel": panel.id()}));
+            d.frames(3);
+        };
+        show(&mut d);
         let part = Part::Panel(panel);
-        faults.extend(part.check(&mut d, &Names::new()).into_iter().map(|fault| format!("{} at {size}: {fault}", part.name())));
+        let found = part.check(&mut d, &Names::new());
+        if !found.is_empty() {
+            pictures::fault_of(&format!("panel {}", part.name()), size, |d| {
+                d.workspace("All Panels");
+                fill_panels(d, "All Panels");
+                show(d);
+            });
+        }
+        faults.extend(found.into_iter().map(|fault| format!("{} at {size}: {fault}", part.name())));
+    }
+    faults
+}
+
+/// The faults of the lists and menus in every panel, at the size with the least room for them.
+pub fn lists_of_panels() -> Vec<String> {
+    let mut d = Laptop::demo(SIZES[1]);
+    d.workspace("All Panels");
+    fill_panels(&mut d, "All Panels");
+    let mut faults = Vec::new();
+    for panel in PanelKind::ALL {
+        let part = Part::Panel(panel);
+        let found = guarded(part.name(), || {
+            d.ok("ui.panel.show", json!({"panel": panel.id()}));
+            d.frames(3);
+            menus::of_the_fields(&mut d, &|look| part.root(look))
+        });
+        faults.extend(found.into_iter().map(|fault| format!("{}: {fault}", part.name())));
+    }
+    faults
+}
+
+/// The faults of the lists and menus in the header and on the pages, at the same size.
+pub fn lists_of_pages() -> Vec<String> {
+    let mut faults = Vec::new();
+    for page in PAGES {
+        let found = guarded(page, || {
+            let mut d = Laptop::demo(SIZES[1]);
+            d.ok("ui.set", json!({"mode": page}));
+            d.frames(4);
+            menus::of_the_fields(&mut d, &|look| Part::Page.root(look))
+        });
+        faults.extend(found.into_iter().map(|fault| format!("the {page} page: {fault}")));
     }
     faults
 }
@@ -97,13 +160,20 @@ pub fn behind_tabs(size: Size) -> Vec<String> {
 pub fn pages() -> Vec<String> {
     let mut faults = Vec::new();
     for page in PAGES {
-        let mut d = Laptop::demo(ROOMY);
-        d.ok("ui.set", json!({"mode": page}));
-        d.frames(4);
-        let big = Part::Page.reach(&mut d).0;
+        let open = |size: Size| {
+            let mut d = Laptop::demo(size);
+            d.ok("ui.set", json!({"mode": page}));
+            d.frames(4);
+            d
+        };
+        let big = Part::Page.reach(&mut open(ROOMY)).0;
         for size in sizes() {
-            d.resize(size);
-            let found = Part::Page.check(&mut d, &big).into_iter().map(|fault| format!("the {page} page at {size}: {fault}")).collect();
+            let found: Vec<String> = Part::Page.check(&mut open(size), &big).into_iter().map(|fault| format!("the {page} page at {size}: {fault}")).collect();
+            if !found.is_empty() && size != EXTREME {
+                pictures::fault_of(&format!("page {page}"), size, |d| {
+                    d.ok("ui.set", json!({"mode": page}));
+                });
+            }
             file(&mut faults, size, found);
         }
     }
@@ -159,6 +229,12 @@ impl Part {
         }
     }
 
+    /// The names and keys of all its controls, whether they show or not.
+    fn laid_out(self, look: &Look) -> BTreeSet<String> {
+        let nodes = self.root(look).map(|root| look.under(root)).unwrap_or_default();
+        nodes.into_iter().filter(|node| self.wants(look, *node)).flat_map(|node| [look.key(node).to_owned(), look.name(node).to_owned()]).collect()
+    }
+
     /// Its faults as the window is now; `big` are its controls in a big window.
     fn check(self, d: &mut Laptop, big: &Names) -> Vec<String> {
         let look = d.look();
@@ -174,16 +250,26 @@ impl Part {
                 faults.push(format!("it is squeezed to {}", place(at)));
             }
         }
+        if !matches!(self, Self::Header) {
+            faults.extend(crossed_texts(&written(&d.harness, if at.is_positive() { at } else { look.window })));
+        }
+        if let Self::Page = self {
+            let main = MAIN.iter().filter_map(|key| look.keyed(key)).filter(|button| !look.whole(*button, look.window));
+            faults.extend(main.map(|button| format!("{} does not show at once", look.describe(button))));
+        }
         let (seen, lost) = self.reach(d);
         faults.extend(lost);
         faults.extend(self.gone(d, big, &seen));
         faults
     }
 
-    /// The controls of `big` that neither show now nor stand in a menu of this part.
+    /// The controls of `big` that are not there now, nor in a menu of this part. One that is there and out of reach is told
+    /// already.
     fn gone(self, d: &mut Laptop, big: &Names, seen: &Names) -> Vec<String> {
         let shown: BTreeSet<&String> = seen.values().collect();
-        let missing: Vec<_> = big.iter().filter(|(key, name)| !seen.contains_key(*key) && !shown.contains(name)).collect();
+        let there = self.laid_out(&d.look());
+        let missing: Vec<_> =
+            big.iter().filter(|(key, name)| !seen.contains_key(*key) && !shown.contains(name) && !there.contains(*key) && !there.contains(*name)).collect();
         if missing.is_empty() {
             return Vec::new();
         }

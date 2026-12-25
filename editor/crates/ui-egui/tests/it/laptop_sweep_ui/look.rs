@@ -15,18 +15,29 @@ use crate::support::AppHarness;
 
 /// How far a control may stick out of its view and still count as shown: layouts round to whole pixels.
 const ROUNDING: f32 = 1.5;
+/// The part of a control's height that has to show: Effect Controls has fields of 24 points in rows of 20.
+const MOST: f32 = 0.8;
 /// A taller control than this (a text area, a picture) counts as shown once this much of its height is.
 const TALL: f32 = 60.0;
+/// The same for a switch of a track's header, which is as tall as its track.
+const TRACK_SWITCH: f32 = 16.0;
 /// The same for the width of a wide one, such as a search field across a whole panel, and for a list's row.
 const WIDE: f32 = 320.0;
 const ROW_WIDE: f32 = 40.0;
+/// The least rows a list shows at once, when it has that many.
+const LEAST_ROWS: usize = 3;
 /// The most wheel turns spent on one control, and on one dialog or panel.
 const TURNS_EACH: usize = 30;
 const TURNS_ALL: usize = 220;
-/// The most pages turned to find controls a list lays out only once they are near its view.
+/// The most pages turned to find controls that are laid out only once they are near the view, and how many of them in a
+/// row may show none.
 const PAGES: usize = 14;
+const IDLE_PAGES: usize = 2;
 /// The most controls looked for in vain: a dialog or panel with this many is broken as a whole.
 const LOST: usize = 12;
+/// The buttons of a take beside the lines of a script. One is as tall as the lines it stands for, so it has no height
+/// for a line that the view hides.
+const TAKE: &str = "script.take.";
 
 /// What a user clicks, drags or types into.
 pub fn is_control(kind: Kind) -> bool {
@@ -53,6 +64,16 @@ pub fn is_control(kind: Kind) -> bool {
 /// A row of a list, which its list may lay out only while it is near the view.
 pub fn is_row(kind: Kind) -> bool {
     matches!(kind, Kind::ListItem | Kind::ListBoxOption | Kind::TreeItem | Kind::Row | Kind::Cell | Kind::GridCell)
+}
+
+/// A row that is a line of its list, not one cell of it.
+fn is_line(kind: Kind) -> bool {
+    is_row(kind) && !matches!(kind, Kind::Cell | Kind::GridCell)
+}
+
+/// What holds the rows of a list.
+fn is_list(kind: Kind) -> bool {
+    matches!(kind, Kind::List | Kind::ListBox | Kind::Tree | Kind::TreeGrid | Kind::Table | Kind::Grid | Kind::ListGrid)
 }
 
 /// A row of a menu.
@@ -202,8 +223,9 @@ impl Look {
         let (full, part) = (self.full(node), self.part(node, frame));
         // a list's row may be wider than its list, which cuts its text
         let wide = if self.kind(node).is_some_and(is_row) { ROW_WIDE } else { WIDE };
+        let tall = if self.kind(node) == Some(Kind::Switch) && full.height() > 2.0 * TRACK_SWITCH { TRACK_SWITCH } else { TALL.min(full.height() * MOST) };
         let along = |full: Rangef, part: Rangef, enough: f32| {
-            if part.span() >= full.span().min(enough) - ROUNDING {
+            if part.span() >= (full.span() - ROUNDING).min(enough) {
                 0.0
             } else if full.max > part.max + 0.5 {
                 // the wheel moves the content: up, for what lies below
@@ -212,7 +234,60 @@ impl Look {
                 part.min - full.min + 2.0
             }
         };
-        vec2(along(full.x_range(), part.x_range(), wide), along(full.y_range(), part.y_range(), TALL))
+        vec2(along(full.x_range(), part.x_range(), wide), along(full.y_range(), part.y_range(), tall))
+    }
+
+    /// `frame` without the tabs at the top of `root`: the wheel over those of a panel shows the panel beside it.
+    fn body(&self, root: NodeKey, frame: Rect) -> Rect {
+        let tabs = self.under(root).into_iter().find(|node| self.kind(*node) == Some(Kind::TabList)).map(|node| self.full(node));
+        let top = tabs.filter(|tabs| tabs.min.y < frame.min.y + 12.0).map_or(frame.min.y, |tabs| tabs.max.y.min(frame.max.y));
+        Rect::from_min_max(pos2(frame.min.x, top), frame.max)
+    }
+
+    /// Whether everything under `root` shows in `frame`, so there is nothing to scroll to.
+    fn fits(&self, root: NodeKey, frame: Rect) -> bool {
+        self.under(root).into_iter().all(|node| !self.full(node).is_positive() || self.whole(node, frame))
+    }
+
+    /// The lists under `root` that show too few of their rows at once to work with.
+    pub fn short_lists(&self, root: NodeKey, frame: Rect) -> Vec<String> {
+        let sizes: HashMap<u64, usize> = self.tree.update().nodes.iter().filter_map(|(id, node)| Some((id.0, node.size_of_set()?))).collect();
+        // of each list: its rows, those of them that show, and the number it says it has
+        let mut lists: BTreeMap<u64, (usize, usize, usize)> = BTreeMap::new();
+        for row in self.under(root).into_iter().filter(|node| self.kind(*node).is_some_and(is_line)) {
+            let Some(list) = self.holders(row).find(|holder| self.kind(*holder).is_some_and(is_list)) else { continue };
+            let (rows, shown, said) = lists.entry(list.raw()).or_default();
+            *rows += 1;
+            // a row may be wider than its list
+            *shown += usize::from(self.part(row, frame).height() >= self.full(row).height() - ROUNDING);
+            *said = (*said).max(sizes.get(&row.raw()).copied().unwrap_or_default());
+        }
+        let short = lists.into_iter().filter(|(_, (rows, shown, said))| *shown < (*rows).max(*said).min(LEAST_ROWS));
+        short
+            .filter_map(|(list, (rows, shown, said))| Some(format!("{} shows {shown} of its {} rows", self.describe(self.find(list)?), rows.max(said))))
+            .collect()
+    }
+
+    /// The number fields under `root` that cut the value they show, by the texts `written` in the window.
+    pub fn cut_values(&self, root: NodeKey, frame: Rect, written: &[Written]) -> Vec<String> {
+        let fields = self.under(root).into_iter().filter(|node| self.kind(*node) == Some(Kind::SpinButton) && self.whole(*node, frame));
+        fields
+            .flat_map(|field| {
+                let place = self.full(field);
+                let cut = written.iter().filter(move |text| place.contains(text.shown.center()) && text.is_cut());
+                cut.map(move |text| format!("{} cuts its value “{}”", self.describe(field), brief(&text.text)))
+            })
+            .collect()
+    }
+
+    /// The fields, boxes and drop-down lists that show under `root` with no word of their name written in `frame`.
+    pub fn unnamed(&self, root: NodeKey, frame: Rect, written: &[Written]) -> Vec<String> {
+        let all = written.iter().map(|text| text.text.to_lowercase()).collect::<Vec<_>>().join("\n");
+        let asks =
+            |kind: Kind| is_control(kind) && !matches!(kind, Kind::Button | Kind::DefaultButton | Kind::Slider | Kind::ColorWell | Kind::Link | Kind::Tab);
+        let said = |name: &str| name.to_lowercase().split(|c: char| !c.is_alphanumeric()).any(|word| word.chars().count() > 2 && all.contains(word));
+        let fields = self.under(root).into_iter().filter(|node| self.kind(*node).is_some_and(asks) && self.whole(*node, frame));
+        fields.filter(|field| !said(self.name(*field))).map(|field| format!("no caption for {}", self.describe(field))).collect()
     }
 
     /// `node` for a list of faults: its role, name, key and place.
@@ -223,11 +298,10 @@ impl Look {
         format!("{kind}“{}”{key} at {}", brief(name), place(self.full(node)))
     }
 
-    /// The text of every label and message of the window, to tell whether a dialog answered a key with words.
-    pub fn words(&self) -> Vec<String> {
-        let says =
-            |node: &NodeKey| self.kind(*node).is_some_and(is_text).then(|| format!("{}{}", self.name(*node), self.tree.value_of(*node).unwrap_or_default()));
-        self.order.iter().filter_map(says).collect()
+    /// The text of every label and message under `root`, to tell whether a dialog answered a key with words.
+    pub fn words(&self, root: NodeKey) -> Vec<String> {
+        let texts = self.under(root).into_iter().filter(|node| self.kind(*node).is_some_and(is_text));
+        texts.map(|node| format!("{}{}", self.name(node), self.tree.value_of(node).unwrap_or_default())).collect()
     }
 }
 
@@ -280,7 +354,9 @@ impl Search {
             let full = look.full(node);
             if full.width() < 1.0 || full.height() < 1.0 {
                 self.lost.insert(id);
-                self.reach.faults.push(format!("{} has no size", look.describe(node)));
+                if !look.key(node).starts_with(TAKE) {
+                    self.reach.faults.push(format!("{} has no size", look.describe(node)));
+                }
             } else if look.shows(node, frame) {
                 self.seen.insert(id);
                 if !look.in_row(node) {
@@ -299,20 +375,22 @@ impl Search {
 /// there.
 pub fn look_through(d: &mut Laptop, scope: &Scope<'_>) -> Result<Reach, String> {
     let mut search = Search::default();
-    let mut pages = 0;
+    let (mut pages, mut idle) = (0, 0);
     for _ in 0..TURNS_ALL {
         let look = d.look();
         let Some((root, frame)) = scope.frame(&look) else {
             if search.rows.is_none() {
                 return Err("it is not on screen".to_owned());
             }
-            search.reach.faults.push("it closed while the wheel turned over it".to_owned());
+            let pointer = d.harness.ctx.input(|input| input.pointer.latest_pos());
+            search.reach.faults.push(format!("it closed while the wheel turned over it, last at {pointer:?}"));
             return Ok(search.reach);
         };
         if search.lost.len() >= LOST {
             search.reach.faults.push("the rest was not looked at".to_owned());
             break;
         }
+        let known = search.reach.seen.len();
         if let Some(node) = search.look(&look, scope, root, frame) {
             if !roll_to(d, scope, node.raw()) {
                 let now = d.look();
@@ -320,22 +398,24 @@ pub fn look_through(d: &mut Laptop, scope: &Scope<'_>) -> Result<Reach, String> 
                 search.lost.insert(node.raw());
                 search.reach.faults.push(format!("{} is out of reach, only {} shows", now.describe(node), place(part)));
             }
-        } else if pages >= PAGES || !turn_page(d, root, frame) {
-            break;
-        } else {
-            pages += 1;
+            continue;
         }
+        idle = if search.reach.seen.len() > known { 0 } else { idle + 1 };
+        if (pages == 0 && look.fits(root, frame)) || pages >= PAGES || idle > IDLE_PAGES || !turn_page(d, root, frame, -1.0) {
+            break;
+        }
+        pages += 1;
     }
     d.rest_pointer();
     Ok(search.reach)
 }
 
 /// Turns the wheel until the control `raw` shows, with the pointer beside the edge that cuts it, over the list or form
-/// it scrolls in. False when no turn moves it into view.
+/// it scrolls in; then page by page from the top of `scope`. False when it comes into view nowhere.
 pub fn roll_to(d: &mut Laptop, scope: &Scope<'_>, raw: u64) -> bool {
     for turn in 0..TURNS_EACH {
         let look = d.look();
-        let Some((_, frame)) = scope.frame(&look) else { return false };
+        let Some((root, frame)) = scope.frame(&look) else { return false };
         // a list that scrolled may show the same row as another node
         let Some(node) = look.find(raw) else { return true };
         if look.shows(node, frame) {
@@ -347,16 +427,29 @@ pub fn roll_to(d: &mut Laptop, scope: &Scope<'_>, raw: u64) -> bool {
         if turn == 0 && by.y < 0.0 {
             by.y -= (frame.height() * 0.4 - full.height()).max(0.0);
         }
-        if !turn_wheel(d, raw, full, &beside(look.part(node, frame), frame, by), by) {
-            return false;
+        if !turn_wheel(d, raw, full, &beside(look.part(node, frame), look.body(root, frame), by), by) {
+            break;
+        }
+    }
+    // a form gives no true place for a control far from its view
+    for way in [1.0, -1.0] {
+        for _ in 0..PAGES {
+            let look = d.look();
+            let Some((root, frame)) = scope.frame(&look) else { return false };
+            if look.find(raw).is_none_or(|node| look.shows(node, frame)) {
+                return true;
+            }
+            if !turn_page(d, root, frame, way) {
+                break;
+            }
         }
     }
     false
 }
 
-/// Points to hold the pointer at while the wheel turns by `by`: just inside the edge that cuts `part`.
-fn beside(part: Rect, frame: Rect, by: Vec2) -> Vec<Pos2> {
-    let inside = frame.shrink(2.0);
+/// Points of `body` to hold the pointer at while the wheel turns by `by`: just inside the edge that cuts `part`.
+fn beside(part: Rect, body: Rect, by: Vec2) -> Vec<Pos2> {
+    let inside = body.shrink(2.0);
     let columns = [part.center().x, inside.min.x + 4.0, inside.max.x - 14.0, inside.center().x];
     let rows: [f32; 4] = if by.y < 0.0 {
         [part.max.y - 4.0, part.max.y - 16.0, part.max.y - 34.0, inside.center().y]
@@ -386,12 +479,13 @@ fn turn_wheel(d: &mut Laptop, raw: u64, full: Rect, points: &[Pos2], by: Vec2) -
     false
 }
 
-/// Turns the wheel over the middle of `frame` by most of its height; whether that moved or added anything under `root`.
-pub fn turn_page(d: &mut Laptop, root: NodeKey, frame: Rect) -> bool {
+/// Turns the wheel over the middle of `frame` by most of its height: on for a `way` of -1, back for 1. Whether that moved
+/// or added anything under `root`.
+pub fn turn_page(d: &mut Laptop, root: NodeKey, frame: Rect, way: f32) -> bool {
     let places = |look: &Look| look.under(root).into_iter().map(|node| (node.raw(), look.full(node).min.round())).collect::<Vec<_>>();
     let before = places(&d.look());
     for x in [frame.center().x, frame.min.x + 8.0] {
-        d.wheel(pos2(x, frame.center().y), vec2(0.0, -frame.height() * 0.7));
+        d.wheel(pos2(x, frame.center().y), vec2(0.0, way * frame.height() * 0.7));
         if places(&d.look()) != before {
             return true;
         }
@@ -406,6 +500,13 @@ pub struct Written {
     letters: Rect,
     shown: Rect,
     shortened: bool,
+}
+
+impl Written {
+    /// Whether its view cuts it at a side, or it ends in an ellipsis for want of room.
+    fn is_cut(&self) -> bool {
+        self.shortened || self.shown.width() < self.letters.width() - ROUNDING
+    }
 }
 
 /// The texts drawn in `frame`: those of a dialog, without the window behind it, which it covers.
@@ -434,8 +535,7 @@ fn read(shape: &egui::Shape, clip: Rect, frame: Rect, texts: &mut Vec<Written>) 
 
 /// The texts a view cuts at a side, or that end in an ellipsis for want of room.
 pub fn cut_texts(texts: &[Written]) -> Vec<String> {
-    let sides = |text: &Written| text.shown.width() < text.letters.width() - ROUNDING;
-    texts.iter().filter(|text| text.shortened || sides(text)).map(|text| format!("the text “{}” is cut at {}", brief(&text.text), place(text.shown))).collect()
+    texts.iter().filter(|text| text.is_cut()).map(|text| format!("the text “{}” is cut at {}", brief(&text.text), place(text.shown))).collect()
 }
 
 /// The texts that lie over one another.

@@ -8,6 +8,7 @@ use serde_json::json;
 
 use super::cases::{Case, default_button};
 use super::look::{Look, is_control, is_row, is_text};
+use super::menus::lists;
 use super::{Laptop, SIZES, Size, guarded};
 use crate::support::Drive;
 
@@ -19,9 +20,12 @@ struct Spot {
     kinds: &'static [Kind],
 }
 
-const SPOTS: [Spot; 7] = [
+const TIME: &str = "a time field";
+
+const SPOTS: [Spot; 8] = [
     Spot { name: "a number field", kinds: &[Kind::SpinButton] },
     Spot { name: "a text field", kinds: &[Kind::TextInput, Kind::SearchInput] },
+    Spot { name: TIME, kinds: &[Kind::SpinButton, Kind::TextInput] },
     Spot { name: "a slider", kinds: &[Kind::Slider] },
     Spot { name: "a row of a list", kinds: &[Kind::ListItem, Kind::ListBoxOption, Kind::TreeItem, Kind::Row] },
     Spot { name: "a box or switch", kinds: &[Kind::CheckBox, Kind::RadioButton, Kind::Switch] },
@@ -36,7 +40,8 @@ impl Spot {
         if self.kinds.is_empty() {
             return empty_place(look, dialog);
         }
-        let of_kind = |node: &NodeKey| look.kind(*node).is_some_and(|kind| self.kinds.contains(&kind));
+        let time = |node: NodeKey| look.tree.value_of(node).is_some_and(|value| value.matches([':', ';']).count() == 3);
+        let of_kind = |node: &NodeKey| look.kind(*node).is_some_and(|kind| self.kinds.contains(&kind)) && (self.name != TIME || time(*node));
         look.under(dialog).into_iter().find(|node| of_kind(node) && shown(node)).map(|node| look.part(node, frame).center())
     }
 }
@@ -52,38 +57,46 @@ fn empty_place(look: &Look, dialog: NodeKey) -> Option<Pos2> {
     (0..24).rev().flat_map(row).find(|at| !taken.iter().any(|rect| rect.contains(*at)))
 }
 
-/// What a pressed button changes: the open dialogs, the words in the window, the files asked for, the project and the
-/// work that runs.
+/// What a pressed button changes in the window: the open dialogs with the words in them, and the files asked for.
 #[derive(PartialEq)]
-struct State {
+struct Shown {
     dialogs: Vec<String>,
     words: Vec<String>,
     asked: usize,
-    kept: Kept,
 }
 
-/// The part of it that a dialog leaves behind.
+impl Shown {
+    fn of(d: &Laptop) -> Self {
+        let look = d.look();
+        let open = look.dialogs();
+        let dialogs = open.iter().map(|dialog| look.describe(*dialog)).collect();
+        Self { dialogs, words: open.into_iter().flat_map(|dialog| look.words(dialog)).collect(), asked: d.files.requests().len() }
+    }
+}
+
+/// What it changes behind the dialog.
 #[derive(PartialEq)]
 struct Kept {
     project: String,
     page: String,
     undo: usize,
-    dirty: bool,
     jobs: usize,
 }
 
-impl State {
+impl Kept {
     fn of(d: &mut Laptop) -> Self {
-        let look = d.look();
-        let dialogs = look.dialogs().into_iter().map(|dialog| look.describe(dialog)).collect();
-        let mut words = look.words();
-        let asked = d.files.requests().len();
         let app = d.app();
-        words.push(app.ui.status.clone());
         let (session, page) = (&app.session, format!("{:?}", app.ui.mode));
         let project = format!("{} {:?}", session.project.name, session.path);
-        let kept = Kept { project, page, undo: session.history.undo.len(), dirty: session.is_dirty(), jobs: session.jobs.len() };
-        Self { dialogs, words, asked, kept }
+        Self { project, page, undo: session.history.undo.len(), jobs: session.jobs.len() }
+    }
+
+    /// Takes back what a key changed behind the dialog; false when that is not all of it.
+    fn restore(&self, d: &mut Laptop) -> bool {
+        for _ in self.undo..d.app().session.history.undo.len() {
+            d.exec("edit.undo", json!({}));
+        }
+        d.look().dialogs().is_empty() && Self::of(d) == *self
     }
 }
 
@@ -113,24 +126,36 @@ fn both_keys(case: &Case) -> Vec<String> {
     faults
 }
 
+/// Opens `case` in `d`, or in a new app when the last key left `d` in a state it does not open in. The reason when it opens
+/// in neither.
+fn open(d: &mut Laptop, case: &Case) -> Option<String> {
+    if case.open(d, SIZE).is_ok() {
+        return None;
+    }
+    *d = case.launch(SIZE, false);
+    case.open(d, SIZE).err().map(|why| format!("was not pressed: {why}"))
+}
+
 /// What is wrong with Escape after a click on `spot`.
 fn escape(d: &mut Laptop, case: &Case, spot: Option<&Spot>) -> Option<String> {
-    if let Err(why) = case.open(d, SIZE) {
-        *d = case.launch(SIZE, false);
-        return Some(format!("was not pressed: {why}"));
+    if let Some(fault) = open(d, case) {
+        return Some(fault);
     }
-    let before = d.document();
+    let mut before = d.document();
     let default = default_name(d, case);
     if let Some(fault) = click(d, case, spot) {
         *d = case.launch(SIZE, false);
         return Some(fault);
+    }
+    if case.live {
+        before = d.document();
     }
     d.press("Escape");
     d.frames(3);
     // a page of a dialog that Escape turned back, as a new colour's in the list of colours, was left as well
     let left = case.find(&d.look()).is_none() || default_name(d, case) != default;
     let same = d.document() == before;
-    if !left || !same {
+    if !left || !same || case.live {
         *d = case.launch(SIZE, false);
     }
     match (left, same) {
@@ -142,9 +167,8 @@ fn escape(d: &mut Laptop, case: &Case, spot: Option<&Spot>) -> Option<String> {
 
 /// What is wrong with Enter after a click on `spot`.
 fn enter(d: &mut Laptop, case: &Case, spot: Option<&Spot>) -> Option<String> {
-    if let Err(why) = case.open(d, SIZE) {
-        *d = case.launch(SIZE, false);
-        return Some(format!("was not pressed: {why}"));
+    if let Some(fault) = open(d, case) {
+        return Some(fault);
     }
     if let Some(fault) = click(d, case, spot) {
         *d = case.launch(SIZE, false);
@@ -154,23 +178,23 @@ fn enter(d: &mut Laptop, case: &Case, spot: Option<&Spot>) -> Option<String> {
     // a popover has no default, a button that is off has nothing to run, and a click on a row may have answered it all
     let default = case.find(&look).and_then(|dialog| default_button(&look, dialog)).filter(|button| !look.tree.is_disabled_key(*button))?;
     let name = look.name(default).to_owned();
-    let before = State::of(d);
+    let (kept, before) = (Kept::of(d), Shown::of(d));
     d.press("Enter");
-    let mut after = State::of(d);
+    // it closes, or says why not, or asks something else
+    let mut answered = false;
     for _ in 0..10 {
-        if after != before {
+        answered = case.find(&d.look()).is_none() || Shown::of(d) != before;
+        if answered {
             break;
         }
         std::thread::sleep(std::time::Duration::from_millis(5));
         d.frames(2);
-        after = State::of(d);
     }
-    let nothing = after == before;
-    if after.kept != before.kept || !after.dialogs.is_empty() {
+    if !answered || !kept.restore(d) {
         d.stop_jobs();
         *d = case.launch(SIZE, false);
     }
-    nothing.then(|| format!("does not press “{name}”"))
+    (!answered).then(|| format!("does not press “{name}”"))
 }
 
 /// The words on the button Enter runs in the open dialog.
@@ -185,10 +209,9 @@ fn click(d: &mut Laptop, case: &Case, spot: Option<&Spot>) -> Option<String> {
     let spot = spot?;
     let look = d.look();
     let at = case.find(&look).and_then(|dialog| spot.place(&look, dialog))?;
-    let lists = |look: &Look| look.nodes().iter().filter(|node| matches!(look.kind(**node), Some(Kind::ListBox | Kind::Menu))).count();
-    let before = lists(&look);
+    let before = lists(&look).len();
     d.click_at(at);
-    if spot.kinds.contains(&Kind::ComboBox) && lists(&d.look()) > before {
+    if spot.kinds.contains(&Kind::ComboBox) && lists(&d.look()).len() > before {
         d.press("Escape");
         if case.find(&d.look()).is_none() {
             return Some("closes the dialog with the list that is open in it".to_owned());
@@ -203,7 +226,7 @@ pub fn space_after(cases: &[Case]) -> Vec<String> {
 }
 
 fn space(case: &Case) -> Option<String> {
-    let mut d = case.launch(SIZE, false);
+    let mut d = case.launch_with_panels(SIZE);
     d.ok("ui.set", json!({"focused": "Timeline"}));
     if let Err(why) = case.open(&mut d, SIZE) {
         return Some(format!("{}: {why}", case.name));

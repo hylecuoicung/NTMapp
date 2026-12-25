@@ -45,10 +45,14 @@ pub struct Case {
     session: fn(&Path) -> Session,
     /// Makes its command available; before every opening.
     ready: fn(&mut Laptop),
+    /// It needs the panels of a workspace in the window: a click on one opens it.
+    panels: bool,
     /// It opens with a click on something a small window has no room for: the window gets small once it is open.
     roomy: bool,
     /// Frames as far apart as a display's, for a double-click.
     slow: bool,
+    /// Its controls work at once, as those of a panel do: Escape only closes it.
+    pub live: bool,
     /// Ends what keeps it open once its way out was clicked.
     end: fn(&mut Laptop),
     /// Why Enter is not pressed in it.
@@ -58,7 +62,8 @@ pub struct Case {
 }
 
 fn case(name: &'static str, mark: &'static str, open: Open) -> Case {
-    Case { name, mark, open, session: demo, ready: |_| {}, roomy: false, slow: false, end: |_| {}, no_enter: None, no_escape: None }
+    let panels = matches!(open, Open::By(_));
+    Case { name, mark, open, session: demo, ready: |_| {}, panels, roomy: false, slow: false, live: false, end: |_| {}, no_enter: None, no_escape: None }
 }
 
 fn menu(name: &'static str, mark: &'static str, command: &'static str) -> Case {
@@ -84,6 +89,11 @@ impl Case {
         self
     }
 
+    fn panels(mut self, needed: bool) -> Self {
+        self.panels = needed;
+        self
+    }
+
     fn roomy(mut self) -> Self {
         self.roomy = true;
         self
@@ -91,6 +101,11 @@ impl Case {
 
     fn slow(mut self) -> Self {
         self.slow = true;
+        self
+    }
+
+    fn live(mut self) -> Self {
+        self.live = true;
         self
     }
 
@@ -123,7 +138,16 @@ impl Case {
         if self.slow {
             b = b.with_step_dt(1.0 / 60.0);
         }
-        Laptop::on(self.session, if drawn { b.wgpu() } else { b }, size)
+        let mut d = Laptop::on(self.session, if drawn { b.wgpu() } else { b }, size);
+        if !self.panels && !drawn {
+            d.clear();
+        }
+        d
+    }
+
+    /// The app on the project the case needs, with the panels of the Editing workspace in the window.
+    pub fn launch_with_panels(&self, size: Size) -> Laptop {
+        self.panels(true).launch(size, false)
     }
 
     /// Opens it in a window of `size`; the reason when it does not open.
@@ -358,6 +382,7 @@ pub fn project() -> Vec<Case> {
             }
             d.click("newProject.create");
         })
+        .panels(false)
         .ready(Laptop::change),
         menu("New Offline File", "offlineFile", "file.newOfflineFile"),
         menu("New Search Bin", "searchBin", "file.newSearchBin"),
@@ -367,7 +392,8 @@ pub fn project() -> Vec<Case> {
                 d.menu("file.newColorMatte");
             }
             d.click("colorMatte.color");
-        }),
+        })
+        .panels(false),
         menu("Color Matte", "matteColor", "project.matteColor")
             .on(|dir| {
                 let mut session = demo(dir);
@@ -383,7 +409,8 @@ pub fn project() -> Vec<Case> {
         menu("Properties", "properties", "file.mediaProperties").ready(pick_footage),
         menu("Metadata Display", "projectDialog", "projectPanel.metadataDisplay"),
         menu("Save View Preset", "projectDialog", "projectPanel.saveViewPresetAs"),
-        menu("Manage View Presets", "projectDialog", "projectPanel.manageViewPresets"),
+        menu("Manage View Presets", "projectDialog", "projectPanel.manageViewPresets")
+            .no_enter("Enter is Rename, for the preset chosen in its list; the demo project has none, and Done only closes it"),
         menu("Freeform Options", "projectDialog", "projectPanel.freeformOptions"),
         with("Save Arrangement", "projectDialog", "projectPanel.saveArrangement", |d| json!({"bin": d.app().session.project.root.id.0, "width": 400.0})),
         menu("Media Browser Columns", "mediaBrowser.columns", "mediaBrowser.menu.editColumns"),
@@ -491,12 +518,14 @@ pub fn text() -> Vec<Case> {
             let (path, warnings) = (d.path("Laptop.srt"), long_warnings());
             d.app().ui.caption_export_warnings = Some(filmcraft_ui_egui::panels::caption_export::ExportWarnings { path, warnings });
             d.frames(3);
-        }),
+        })
+        .panels(false),
         by("Caption Import Warnings", "captionImport.warnings", |d| {
             let (path, warnings) = (d.path("Laptop.srt"), long_warnings());
             d.app().ui.caption_import_warnings = Some(filmcraft_ui_egui::panels::caption_import::ImportWarnings { path, warnings });
             d.frames(3);
-        }),
+        })
+        .panels(false),
         menu("Transcript Export", "transcriptExport", "transcript.export").ready(|d| {
             let item = d.video(0).item.0;
             let tenths = |n: i64| filmcraft_time::TICKS_PER_SECOND / 10 * n;
@@ -601,13 +630,16 @@ pub fn effects() -> Vec<Case> {
         })
         .ready(|d| d.workspace("Effects"))
         .roomy()
-        .no_enter("an editor that floats beside the clip and follows the selection, with nothing to confirm"),
+        .live()
+        .no_enter("an editor that floats beside the clip and follows the selection, with nothing to confirm")
+        .no_escape("Escape is the app's while the editor floats beside it; its Close button closes it"),
         menu("Add Custom Color", "labelColor", "colors.addCustomColor").ready(select_first_clip),
         menu("Manage Project Colors", "palette", "colors.manageColors").ready(select_first_clip),
         by("New Project Color", "palette", |d| {
             d.menu("colors.manageColors");
             d.click("palette.add");
         })
+        .panels(false)
         .ready(select_first_clip)
         // its Cancel goes back to the list of colours
         .end(|d| {
@@ -618,20 +650,22 @@ pub fn effects() -> Vec<Case> {
         by("Show or Hide Tracks", "mixer.showHide", |d| {
             d.menu("mixer.showHideTracks");
         })
-        .ready(|d| d.workspace("Audio")),
+        .ready(|d| d.workspace("Audio"))
+        .live(),
         by("Quick Export", "quickExport", |d| d.click("header.quickExport")).ready(|d| {
             let path = d.path("quick.mp4");
             d.ok("ui.set", json!({"export": {"quickPath": path}}));
         }),
-        by("Timeline Display Settings", "Timeline Display Settings", |d| d.click("timeline.toggle.settings")),
+        by("Timeline Display Settings", "Timeline Display Settings", |d| d.click("timeline.toggle.settings")).live(),
         by("Transition Settings", "timeline.transitionSettings", |d| {
             let id = d.app().session.active_sequence().unwrap().video_tracks[0].transitions[0].id.0;
             let (x, y) = d.middle(&format!("timeline.transition.{id}"));
             d.ok("ui.click", json!({"x": x, "y": y, "button": "right"}));
             d.frames(4);
         })
-        .roomy(),
-        by("Script Settings", "Script settings", |d| d.click("script.settings")).ready(show_script),
+        .roomy()
+        .live(),
+        by("Script Settings", "Script settings", |d| d.click("script.settings")).ready(show_script).live(),
         by("Script Help", "Script help", |d| d.click("script.help")).ready(show_script),
     ]
 }
@@ -665,7 +699,8 @@ pub fn settings() -> Vec<Case> {
                 d.menu("app.settings.labels");
             }
             d.click("settings.labels.colors.rose.color");
-        }),
+        })
+        .panels(false),
         page("Settings Media", "app.settings.media"),
         page("Settings Media Analysis", "app.settings.mediaAnalysis"),
         page("Settings Media Cache", "app.settings.mediaCache"),
@@ -698,7 +733,8 @@ pub fn exports() -> Vec<Case> {
             d.ok("ui.dialog.set", json!({"dialog": "top", "fields": [{"field": "path", "value": folder}, {"field": "name", "value": "Frame"}]}));
             d.frames(2);
             d.click("exportFrame.export");
-        }),
+        })
+        .panels(false),
         menu("Export AAF", "aafExport", "file.exportAaf"),
         menu("Export OMF", "omfExport", "file.exportOmf"),
         by("Export Preset Manager", "presetManager", |d| d.click("export.preset.more")).ready(|d| {
@@ -764,29 +800,32 @@ fn ready_to_export(d: &mut Laptop, folder: &str) {
 
 /// The questions about an unsaved project, and what the app tells by itself.
 pub fn prompts() -> Vec<Case> {
+    let told = |name, mark, open| by(name, mark, open).panels(false);
     vec![
         menu("Close Project", "closeProject", "file.closeProject").ready(Laptop::change),
         menu("Close All Projects", "closeProject", "file.closeAllProjects").ready(Laptop::change),
-        menu("Revert", "revert", "file.revert").ready(Laptop::change),
+        menu("Revert", "revert", "file.revert")
+            .ready(Laptop::change)
+            .no_enter("what it throws away cannot be had back, so only a click, Space or its letter on Revert does it (craft-ui's rule)"),
         menu("Open Demo Project", "openDemoProject", "file.openDemoProject").ready(Laptop::change),
         with("Open Another Project", "openProject", "file.open", |d| json!({"path": d.path("Laptop.fcproj")})).ready(Laptop::change),
-        by("Quit", "quit", close_window).ready(Laptop::change),
+        told("Quit", "quit", close_window).ready(Laptop::change),
         menu("Crash Recovery", "", "file.recover").on(|dir| {
             crate::dialog_buttons_ui::crash_in(dir);
             crate::dialog_buttons_ui::crash_in(dir);
             crate::dialog_buttons_ui::launch_in(dir)
         }),
-        by("Error Message", "error", |d| {
+        told("Error Message", "error", |d| {
             d.app().ui_error = Some("The media cache folder on drive E: cannot be written: there is not enough space on the disk.".into());
             d.frames(3);
         })
         .ready(Laptop::change),
-        by("Link Could Not Open", "failedLink", |d| {
+        told("Link Could Not Open", "failedLink", |d| {
             let url = "https://example.com/help/the-page-of-the-feature-somebody-asked-about?from=the-help-menu".into();
             d.app().ui.failed_link = Some(filmcraft_ui_egui::links::FailedLink { url, error: "no program is set to open web pages".into() });
             d.frames(3);
         }),
-        by("AI Apps Connected", "aiConnect", |d| {
+        told("AI Apps Connected", "aiConnect", |d| {
             let broken = vec![("C:\\Users\\Linh\\AppData\\Roaming\\Example\\config.json".into(), "line 4 is not valid JSON".into())];
             let report = filmcraft_ui_egui::ai_connect::Report {
                 server: "pixel-digital-editor".into(),
@@ -797,12 +836,12 @@ pub fn prompts() -> Vec<Case> {
             d.app().ui.ai_connect = Some(report);
             d.frames(3);
         }),
-        by("Checking for Updates", "", |d| update(d, &json!({"status": "checking"}))),
-        by("Up to Date", "", |d| update(d, &json!({"status": "upToDate"}))),
-        by("Update Check Failed", "", |d| update(d, &json!({"status": "failed", "detail": "the server did not answer within 30 seconds"}))),
-        by("Update Installed", "", |d| update(d, &json!({"status": "updated", "detail": "99.0.0"}))),
-        by("Update Not Installed", "", |d| update(d, &json!({"status": "installFailed", "detail": "the installer stopped with code 1603."}))),
-        by("Update Offered", "", |d| update(d, &json!({"available": {"version": "99.0.0"}}))).no_enter("its default downloads and installs"),
+        told("Checking for Updates", "", |d| update(d, &json!({"status": "checking"}))),
+        told("Up to Date", "", |d| update(d, &json!({"status": "upToDate"}))),
+        told("Update Check Failed", "", |d| update(d, &json!({"status": "failed", "detail": "the server did not answer within 30 seconds"}))),
+        told("Update Installed", "", |d| update(d, &json!({"status": "updated", "detail": "99.0.0"}))),
+        told("Update Not Installed", "", |d| update(d, &json!({"status": "installFailed", "detail": "the installer stopped with code 1603."}))),
+        told("Update Offered", "", |d| update(d, &json!({"available": {"version": "99.0.0"}}))).no_enter("its default downloads and installs"),
     ]
 }
 
@@ -813,7 +852,7 @@ fn update(d: &mut Laptop, updater: &Value) {
 }
 
 /// Menu commands that have a `…` and no dialog of the app's own to check.
-const ELSEWHERE: [&str; 30] = [
+const ELSEWHERE: [&str; 34] = [
     // the system's own file windows
     "file.open",
     "file.saveAs",
@@ -823,6 +862,7 @@ const ELSEWHERE: [&str; 30] = [
     "file.mediaPropertiesFile",
     "file.exportAle",
     "file.exportEdl",
+    "file.exportFcp7Xml",
     "file.exportFcpxml",
     "file.exportOtio",
     "file.exportPremiere",
@@ -834,6 +874,12 @@ const ELSEWHERE: [&str; 30] = [
     "media.reconnectFullRes",
     // the Export page, which `workspaces::pages` looks at
     "file.exportMedia",
+    // the same dialog as `file.exportGraphicsTemplate`
+    "graphics.template.export",
+    // asks the server; what it answers are the cases from "Checking for Updates" on
+    "app.checkForUpdates",
+    // a web page
+    "help.filmcraftHelp",
     // done at once with the settings of the sequence
     "file.newAdjustmentLayer",
     "file.newBarsAndTone",

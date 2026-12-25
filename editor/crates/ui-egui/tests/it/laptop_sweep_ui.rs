@@ -24,11 +24,13 @@ use std::path::Path;
 use std::sync::Arc;
 use std::sync::mpsc::channel;
 
+use craft::behavior::dock::{Layout, Node};
 use craft::host::ScriptedFiles;
 use egui::{Pos2, Vec2, vec2};
 use egui_kittest::HarnessBuilder;
 use filmcraft_engine::Session;
 use filmcraft_ui_egui::FilmcraftApp;
+use filmcraft_ui_egui::dock::PanelKind;
 use filmcraft_ui_egui::framework::{self, HostServices};
 use serde_json::{Value, json};
 
@@ -101,6 +103,12 @@ impl Laptop {
         Self::on(cases::demo, builder(), size)
     }
 
+    /// Leaves one small panel in the window, for a dialog that needs none behind it: a frame takes much less time then.
+    fn clear(&mut self) {
+        self.app().ui.dock = Layout::new(Some(Node::tabs(vec![PanelKind::Info], 0)), Vec::new());
+        self.frames(2);
+    }
+
     fn look(&self) -> Look {
         Look::at(&self.harness)
     }
@@ -124,9 +132,20 @@ impl Laptop {
         self.frames(2);
     }
 
+    /// Taps `key`. A plain one comes with the window's events, as from the keyboard: the app looks through those before
+    /// the channel adds a `ui.key`.
     fn press(&mut self, key: &str) {
-        self.ok("ui.key", json!({"key": key}));
-        self.frames(3);
+        let Some(key) = egui::Key::from_name(key) else {
+            self.ok("ui.key", json!({"key": key}));
+            self.frames(3);
+            return;
+        };
+        for pressed in [true, false] {
+            let modifiers = egui::Modifiers::NONE;
+            self.harness.input_mut().events.push(egui::Event::Key { key, physical_key: None, pressed, repeat: false, modifiers });
+            self.frames(1);
+        }
+        self.frames(2);
     }
 
     fn click_at(&mut self, at: Pos2) {
@@ -253,23 +272,54 @@ fn laptop_keys_on_other_pages_leave_the_timeline_alone() {
 }
 
 #[test]
-fn laptop_panels_of_cutting_workspaces() {
-    report(&workspaces::sweep(&["Editing", "Assembly", "Vertical"]));
+fn laptop_panels_of_the_editing_workspace() {
+    report(&workspaces::sweep("Editing"));
 }
 
 #[test]
-fn laptop_panels_of_colour_and_effect_workspaces() {
-    report(&workspaces::sweep(&["Color", "Effects"]));
+fn laptop_panels_of_the_assembly_workspace() {
+    report(&workspaces::sweep("Assembly"));
 }
 
 #[test]
-fn laptop_panels_of_sound_and_text_workspaces() {
-    report(&workspaces::sweep(&["Audio", "Captions and Graphics", "Lined Script"]));
+fn laptop_panels_of_the_vertical_workspace() {
+    report(&workspaces::sweep("Vertical"));
 }
 
 #[test]
-fn laptop_panels_of_other_workspaces() {
-    report(&workspaces::sweep(&["Learning", "Review", "All Panels"]));
+fn laptop_panels_of_the_color_workspace() {
+    report(&workspaces::sweep("Color"));
+}
+
+#[test]
+fn laptop_panels_of_the_effects_workspace() {
+    report(&workspaces::sweep("Effects"));
+}
+
+#[test]
+fn laptop_panels_of_the_audio_workspace() {
+    report(&workspaces::sweep("Audio"));
+}
+
+#[test]
+fn laptop_panels_of_the_captions_and_graphics_workspace() {
+    report(&workspaces::sweep("Captions and Graphics"));
+}
+
+#[test]
+fn laptop_panels_of_the_lined_script_workspace() {
+    report(&workspaces::sweep("Lined Script"));
+}
+
+#[test]
+fn laptop_panels_of_the_workspace_with_all_panels() {
+    report(&workspaces::sweep("All Panels"));
+}
+
+/// The tests above go through every built-in workspace that is not laid out as another one.
+#[test]
+fn laptop_workspaces_are_all_in_the_sweep() {
+    report(&workspaces::missing());
 }
 
 #[test]
@@ -295,6 +345,16 @@ fn laptop_menus_of_the_menu_bar_at_125_percent() {
 #[test]
 fn laptop_menus_of_the_panels() {
     report(&[menus::of_the_panels(SIZES[0]), menus::of_the_panels(SIZES[1])].concat());
+}
+
+#[test]
+fn laptop_lists_of_the_panels() {
+    report(&workspaces::lists_of_panels());
+}
+
+#[test]
+fn laptop_lists_of_the_pages() {
+    report(&workspaces::lists_of_pages());
 }
 
 #[test]
@@ -330,4 +390,10 @@ fn laptop_pictures_of_export_and_app_dialogs() {
 #[ignore = "draws pictures into $NTM_PICTURES for a person to look at"]
 fn laptop_pictures_of_workspaces() {
     pictures::workspaces();
+}
+
+#[test]
+#[ignore = "draws pictures into $NTM_PICTURES for a person to look at"]
+fn laptop_pictures_of_panels() {
+    pictures::panels();
 }

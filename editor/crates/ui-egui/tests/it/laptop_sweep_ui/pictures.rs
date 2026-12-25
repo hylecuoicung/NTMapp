@@ -6,11 +6,12 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use filmcraft_ui_egui::dock;
+use filmcraft_ui_egui::dock::{self, PanelKind};
 use serde_json::json;
 
 use super::cases::{self, Case};
 use super::look::{crossed_texts, cut_texts, turn_page, written};
+use super::workspaces::fill_panels;
 use super::{Laptop, SIZES, Size, guarded};
 use crate::support::{Drive, builder, save_render};
 
@@ -29,6 +30,30 @@ pub fn note(name: &str, lines: &[String]) {
     let mut file = OpenOptions::new().create(true).append(true).open(dir.join(name)).unwrap();
     // in one piece: other tests write to it at the same time
     file.write_all(format!("{}\n", lines.join("\n")).as_bytes()).unwrap();
+}
+
+/// Draws the dialog `case` that has a fault at `size` into the folder.
+pub fn fault(case: &Case, size: Size) {
+    let Some(dir) = folder() else { return };
+    let missing = guarded(case.name, || {
+        let mut d = case.launch(size, true);
+        let opened = case.open(&mut d, size);
+        draw(&mut d, &dir, size, &format!("fault {}", case.name));
+        opened.err().map(|why| format!("{}: {why}", case.name)).into_iter().collect()
+    });
+    note("not-drawn.txt", &missing);
+}
+
+/// Draws the demo project's window at `size` as `set` leaves it, for a fault in `what`.
+pub fn fault_of(what: &str, size: Size, set: impl FnOnce(&mut Laptop)) {
+    let Some(dir) = folder() else { return };
+    let missing = guarded(what, || {
+        let mut d = Laptop::on(cases::demo, builder().wgpu(), size);
+        set(&mut d);
+        draw(&mut d, &dir, size, &format!("fault {what}"));
+        Vec::new()
+    });
+    note("not-drawn.txt", &missing);
 }
 
 /// Draws each of `cases`, and what is further down in one that scrolls.
@@ -50,10 +75,10 @@ fn dialog(d: &mut Laptop, case: &Case, size: Size, dir: &Path) -> Result<(), Str
         let look = d.look();
         let Some(dialog) = case.find(&look) else { return Err(format!("it closed by itself at {size}")) };
         let frame = look.full(dialog);
-        let px = frame * size.scale;
-        note("places.txt", &[format!("{file} {:.0} {:.0} {:.0} {:.0}", px.min.x, px.min.y, px.max.x, px.max.y)]);
+        note_place(&file, frame, size);
         texts(d, size, case.name, frame);
-        if !turn_page(d, dialog, frame) {
+        note("no-caption.txt", &lines(case.name, size, look.unnamed(dialog, frame, &written(&d.harness, frame))));
+        if !turn_page(d, dialog, frame, -1.0) {
             break;
         }
     }
@@ -82,11 +107,40 @@ pub fn workspaces() {
     }
 }
 
+/// Draws every panel in the workspace that has them all, with those behind the tabs of others.
+pub fn panels() {
+    let Some(dir) = folder() else { return };
+    for size in DRAWN {
+        let mut d = Laptop::on(cases::demo, builder().wgpu(), size);
+        d.workspace("All Panels");
+        fill_panels(&mut d, "All Panels");
+        for panel in PanelKind::ALL {
+            let name = panel.context_name();
+            d.ok("ui.panel.show", json!({"panel": panel.id()}));
+            let file = draw(&mut d, &dir, size, &format!("panel {name}"));
+            let look = d.look();
+            if let Some(frame) = look.keyed(&format!("panel.{}", panel.id())).map(|panel| look.full(panel)) {
+                note_place(&file, frame, size);
+                texts(&d, size, name, frame);
+            }
+        }
+    }
+}
+
+/// Notes where in the picture `file` the thing it is of stands, in pixels.
+fn note_place(file: &str, frame: egui::Rect, size: Size) {
+    let px = frame * size.scale;
+    note("places.txt", &[format!("{file} {:.0} {:.0} {:.0} {:.0}", px.min.x, px.min.y, px.max.x, px.max.y)]);
+}
+
 /// Notes the texts of `what` in `frame` that are cut or lie over each other.
 fn texts(d: &Laptop, size: Size, what: &str, frame: egui::Rect) {
     let written = written(&d.harness, frame);
-    let lines: Vec<String> = cut_texts(&written).into_iter().chain(crossed_texts(&written)).map(|line| format!("{what} at {size}: {line}")).collect();
-    note("texts.txt", &lines);
+    note("texts.txt", &lines(what, size, [cut_texts(&written), crossed_texts(&written)].concat()));
+}
+
+fn lines(what: &str, size: Size, found: Vec<String>) -> Vec<String> {
+    found.into_iter().map(|line| format!("{what} at {size}: {line}")).collect()
 }
 
 /// Lets the pictures behind the interface arrive, then saves the window as `<size> <name>.png`; the file's name.
