@@ -427,6 +427,33 @@ fn a_floated_viewer_comes_forward_with_the_main_window() {
     assert_eq!(stands(), (Some(Normal), Some(false), false));
 }
 
+/// NTMapp: a dialog over the floated Program monitor can end by itself while another program is in
+/// use (an export that is done): on Windows the monitor stays behind that program's windows until the
+/// app is used again.
+#[test]
+fn a_floated_viewer_does_not_come_up_over_another_program() {
+    use egui::WindowLevel::{AlwaysOnBottom, AlwaysOnTop, Normal};
+    let mut d = Driver::new(5);
+    craft::ui::testing::windows::set_os(&d.harness.ctx, craft::host::target::Os::Windows);
+    d.float("Program", [400.0, 200.0, 800.0, 560.0]);
+    let stands = || WINDOW.with(|w| (w.borrow().level, w.borrow().hidden));
+    assert_eq!(stands(), (Some(Normal), false));
+    d.harness.state_mut().ui.failed_link = Some(Default::default());
+    d.frames(5);
+    assert!(stands().1, "hidden under the dialog");
+    d.main_window().focused = Some(false);
+    d.frames(4);
+    d.harness.state_mut().ui.failed_link = None;
+    d.frames(5);
+    assert_eq!(stands(), (Some(AlwaysOnBottom), false), "behind the program in use");
+    WINDOW.with(|w| w.borrow_mut().level_commands.clear());
+    d.main_window().focused = Some(true);
+    d.frames(4);
+    assert_eq!(stands(), (Some(Normal), false));
+    let commands = WINDOW.with(|w| w.borrow().level_commands.clone());
+    assert!(commands.contains(&AlwaysOnTop) && commands.last() == Some(&Normal), "in front of the main window: {commands:?}");
+}
+
 /// Files dropped on a panel in its own OS window import into the bin and place nothing, wherever
 /// the Timeline preference points.
 #[test]

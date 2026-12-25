@@ -343,7 +343,8 @@ impl FilmcraftApp {
     /// one, and comes in front of the main window whenever that takes the focus: a click on it, or
     /// on the app's taskbar button. It goes back to the palette level, where the framework hides
     /// it, while the main window is minimized and while it would cover an open dialog or menu,
-    /// which could not be answered then.
+    /// which could not be answered then. The way back waits while another program is in use: a dialog
+    /// that ends by itself (an export) would otherwise put the window over that program.
     ///
     /// Once as a pass begins: the shell can run its body twice in one, and the first, measuring
     /// run sends no command and reports no window.
@@ -358,6 +359,8 @@ impl FilmcraftApp {
         }
         let minimized = root.is_some_and(|facts| facts.state == WindowState::Minimized);
         let layers = open_layers(ctx, root.as_ref());
+        let left = |viewport| host.facts(viewport).is_some_and(|facts| !facts.focused);
+        let away = left(egui::ViewportId::ROOT) && self.dock_windows.iter().all(|(_, viewport)| left(*viewport));
         for (panel, viewport) in &self.dock_windows {
             let viewer = self.ui.dock.floating.iter().any(|window| window.contains(panel) && VIEWERS.iter().any(|viewer| window.contains(viewer)));
             let covers = |layers: &Vec<Rect>| {
@@ -368,7 +371,8 @@ impl FilmcraftApp {
             let level = if ordinary { WindowLevel::Normal } else { WindowLevel::Palette };
             let known = self.dock_levels.iter().position(|(held, _)| held == viewport);
             let before = known.and_then(|at| self.dock_levels.get(at)).map_or(WindowLevel::Palette, |(_, level)| *level);
-            if before != level && host.act(*viewport, WindowAction::SetLevel(level)) {
+            let waits = away && level == WindowLevel::Normal;
+            if before != level && !waits && host.act(*viewport, WindowAction::SetLevel(level)) {
                 if let Some(at) = known {
                     self.dock_levels.remove(at);
                 }
