@@ -342,8 +342,11 @@ fn a_copy_of_a_flattened_picture_refuses_unreadable_pixels() {
         let clip = (*t.session.clipboard).clone();
         t.damage();
         for _ in 0..2 {
-            if t.session.execute(cmd, json!({})).is_ok() {
-                failures.push(format!("{cmd} took unreadable pixels"));
+            // With every tile missing the flattened picture is blank, and is refused as empty without the check.
+            match t.session.execute(cmd, json!({})) {
+                Ok(_) => failures.push(format!("{cmd} took unreadable pixels")),
+                Err(e) if e.to_string().contains("empty") => failures.push(format!("{cmd} took unreadable pixels for blank ones")),
+                Err(_) => {}
             }
         }
         t.mend();
