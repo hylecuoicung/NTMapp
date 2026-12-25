@@ -283,6 +283,30 @@ impl FilmcraftApp {
         Tick::from_seconds_f64(next)
     }
 
+    /// NTMapp: an output that stalled plays on after all (a device slow to wake): open it again
+    /// where the wall clock got to, or the rest of this playback would stay silent.
+    fn wake_late_audio(&mut self, now: f64) {
+        if let Some(stood_at) = self.playback.audio_late
+            && let Some(audio) = self.audio.as_mut()
+        {
+            audio.recover();
+            match audio.played_frames() {
+                Some(played) if played == stood_at => {}
+                Some(_) => {
+                    self.playback.audio_wakes += 1;
+                    self.playback.anchor_tick = self.session.playhead();
+                    self.playback.anchor_time = now;
+                    self.playback.audio_seen = (0, now);
+                    self.start_audio(now);
+                }
+                None => {
+                    self.playback.audio_late = None;
+                    self.playback.audio_retry_at = now + AUDIO_RETRY_S;
+                }
+            }
+        }
+    }
+
     /// Advance the Program playhead only while playing; owns preroll completion, audio-clock anchoring, output retry and the fallback to wall time when audio
     /// is lost or stalls.
     pub(crate) fn advance_playback(&mut self, ctx: &egui::Context) {
@@ -333,27 +357,7 @@ impl FilmcraftApp {
             self.playback.audio_seen = (0, now);
             self.start_audio(now);
         }
-        // NTMapp: an output that stalled plays on after all (a device slow to wake): open it again
-        // where the wall clock got to, or the rest of this playback would stay silent.
-        if let Some(stood_at) = self.playback.audio_late
-            && let Some(audio) = self.audio.as_mut()
-        {
-            audio.recover();
-            match audio.played_frames() {
-                Some(played) if played == stood_at => {}
-                Some(_) => {
-                    self.playback.audio_wakes += 1;
-                    self.playback.anchor_tick = self.session.playhead();
-                    self.playback.anchor_time = now;
-                    self.playback.audio_seen = (0, now);
-                    self.start_audio(now);
-                }
-                None => {
-                    self.playback.audio_late = None;
-                    self.playback.audio_retry_at = now + AUDIO_RETRY_S;
-                }
-            }
-        }
+        self.wake_late_audio(now);
         let rate = self.session.sequence_rate();
         if self.playback.audio_clock
             && let Some(audio) = self.audio.as_mut()

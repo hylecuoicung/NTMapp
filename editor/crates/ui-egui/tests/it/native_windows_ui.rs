@@ -408,7 +408,7 @@ fn a_floated_viewer_stays_while_a_dialog_is_open() {
 /// (storytold/filmcraft#6552).
 #[test]
 fn a_paused_app_with_a_floated_viewer_rests() {
-    let mut d = Driver::new(1);
+    let mut d = Driver::new(5);
     d.float("Program", [1700.0, 120.0, 640.0, 420.0]);
     let rest = crate::idle_ui::comes_to_rest("a Program monitor in its own window", || {
         d.frame();
