@@ -811,6 +811,9 @@ pub fn render_audio(s: &mut Session, p: &Value) -> Result<Value> {
                     let n = (g.first_sample + g.samples - pos).min(sr) as usize;
                     let buf = filmcraft_render::audio::mix_sequence(&project, q, pos, n, &provider);
                     if let Some(lost) = provider.lost() {
+                        if prog.cancel.load(Ordering::Relaxed) {
+                            return Ok(None);
+                        }
                         return Err(std::io::Error::other(lost));
                     }
                     floats.clear();

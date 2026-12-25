@@ -538,7 +538,9 @@ fn start_job(s: &mut Session, label: String, work: Vec<(ItemId, ReservedOutput, 
             let (src, origin) = match pool.open_copy(&project, item, &services, as_of) {
                 Ok(opened) => opened,
                 Err(e) => {
-                    err = Some(format!("{name}: {e}"));
+                    // NTMapp: or it was cancelled while it waited for the file
+                    let cancelled = prog.cancel.load(std::sync::atomic::Ordering::Relaxed);
+                    err = Some(if cancelled { "cancelled".to_string() } else { format!("{name}: {e}") });
                     break;
                 }
             };

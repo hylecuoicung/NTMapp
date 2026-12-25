@@ -65,8 +65,13 @@ impl Patience {
     }
 
     /// `read`, a read of `item`'s file at `path`, again and again while it fails. The threads of a job
-    /// that wait for one file go on together once it is given up.
+    /// that wait for one file go on together once it is given up, which a cancelled job does at once:
+    /// what it would look for in place of a picture that is missing must not wait once more each.
     fn wait<T>(&self, item: ItemId, path: &str, mut read: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+        // (before what was lost, which may be back by now)
+        if self.over.load(Ordering::Relaxed) {
+            return read();
+        }
         if let Some(why) = self.lost(item) {
             return Err(io::Error::other(why));
         }
@@ -75,13 +80,16 @@ impl Patience {
             Err(e) if e.kind() != io::ErrorKind::WouldBlock => e,
             done => return done,
         };
-        if cfg!(target_arch = "wasm32") || self.over.load(Ordering::Relaxed) {
+        if cfg!(target_arch = "wasm32") {
             return Err(failed);
         }
         let since = Instant::now();
         while since.elapsed() < self.limit {
             std::thread::sleep(PAUSE.min(self.limit));
-            if self.progress.cancel.load(Ordering::Relaxed) || self.lost(item).is_some() {
+            if self.progress.cancel.load(Ordering::Relaxed) {
+                self.lost.lock().unwrap_or_else(PoisonError::into_inner).entry(item).or_insert_with(|| "cancelled".into());
+            }
+            if self.over.load(Ordering::Relaxed) || self.lost(item).is_some() {
                 return Err(failed);
             }
             match read() {

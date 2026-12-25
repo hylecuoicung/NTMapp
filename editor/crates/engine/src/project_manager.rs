@@ -452,7 +452,10 @@ fn execute(mut proj: Project, work: Vec<Work>, previews: Option<(PathBuf, PathBu
                 // NTMapp: a copy that waits for its file: what it could not read would be missing for good
                 let patience = Patience::new(services.read_patience(), prog.clone());
                 let waiting = Waiting { services: services.clone(), patience: patience.clone(), item: w.item };
-                let (src, _) = media.open_copy(&proj, w.item, &waiting, as_of).map_err(|e| format!("{}: {e}", source.name))?;
+                let (src, _) = media.open_copy(&proj, w.item, &waiting, as_of).map_err(|e| {
+                    // cancelled while it waited for the file
+                    if prog.cancel.load(Ordering::Relaxed) { "cancelled".to_string() } else { format!("{}: {e}", source.name) }
+                })?;
                 let rep = crate::proxies::transcode_waited(&source, src, Some(r), &w.out, pr, (prog, Some((&patience, w.item))))?;
                 bytes += rep.bytes;
                 notes.extend(rep.warnings);

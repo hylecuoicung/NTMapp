@@ -11,6 +11,7 @@ use filmcraft_media::reader::ByteReader;
 use serde_json::json;
 
 use crate::export_tools::offline_in_export;
+use crate::job_media::{Patience, Waiting};
 use crate::media_test_util::{make_movie, session_with, tmp_dir};
 use crate::{FsServices, Services, Session};
 
@@ -139,6 +140,69 @@ fn a_drive_that_stays_away_ends_the_job_with_the_name_of_the_file() {
     let result = job.result.lock().unwrap().clone().unwrap();
     assert!(result.as_ref().is_err_and(|e| e.contains("a.mov") && e.contains("not ready")), "{made:?} {result:?}");
     assert!(s.project.item(items[0]).unwrap().as_media().unwrap().proxy.is_none());
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// Each picture looked for in place of one that did not read waited once more: Cancel took minutes, or
+/// the last pictures were taken for damaged ones and the film was put in place.
+#[test]
+fn cancel_ends_an_export_that_waits_for_its_drive() {
+    let root = tmp_dir("cancel-away");
+    let movie = root.join("a.mov");
+    make_movie(&movie, DemoScene::Aurora, 160, 90, 24);
+    let (mut s, items, _) = session_with(&[&movie]);
+    let drive = on_a_drive(&mut s, Duration::from_secs(300));
+    let cancelled = |s: &Session, from: i64, name: &str| {
+        let job = s.jobs.last().unwrap().clone();
+        let until = |what: &str, seconds: u64, done: &dyn Fn() -> bool| {
+            let since = std::time::Instant::now();
+            while !done() {
+                assert!(since.elapsed() < Duration::from_secs(seconds), "{name}: {what}");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
+        until("the drive is away", 60, &|| drive.reads.load(Relaxed) > from + 1);
+        job.progress.cancel.store(true, Relaxed);
+        until("the job ends", 15, &|| job.result.lock().unwrap().is_some());
+        assert_eq!(job.result.lock().unwrap().clone().unwrap().map(|r| r.damaged), Err("cancelled".into()), "{name}");
+        drive.reads.store(0, Relaxed);
+        drive.from.store(i64::MAX, Relaxed);
+    };
+    for name in ["cancelled.gif", "cancelled.wav"] {
+        export(&mut s, &root, name).unwrap();
+        std::fs::remove_file(root.join(name)).unwrap();
+        let from = drive.reads.swap(0, Relaxed) / 2;
+        drive.from.store(from, Relaxed);
+        let format = name.split_once('.').unwrap().1;
+        s.execute("file.exportMedia", json!({"path": root.join(name).to_string_lossy(), "format": format})).unwrap();
+        cancelled(&s, from, name);
+        assert!(!root.join(name).exists(), "{name}: no film is left behind");
+    }
+    // a proxy, while it opens its file
+    drive.from.store(0, Relaxed);
+    s.execute("media.createProxies", json!({"items": [items[0].0]})).unwrap();
+    cancelled(&s, 0, "proxy");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// A source the pool keeps from a job that gave its file up reads on once the file is back.
+#[test]
+fn a_file_given_up_on_reads_again_after_the_job() {
+    let root = tmp_dir("back-again");
+    let file = root.join("a.bin");
+    std::fs::write(&file, b"footage").unwrap();
+    let path = file.to_string_lossy().into_owned();
+    let patience = Patience::new(Duration::from_millis(1), Default::default());
+    let item = filmcraft_project::ItemId(1);
+    let waiting = Waiting { services: Arc::new(FsServices), patience: patience.clone(), item };
+    let reader = waiting.reader(&path).unwrap().unwrap();
+    patience.give_up(item, "the device is not ready".into());
+    let mut buf = [0; 4];
+    assert!(reader.read_at(0, &mut buf).is_err(), "the job is told at once");
+    patience.end();
+    reader.read_at(0, &mut buf).unwrap();
+    assert_eq!(&buf, b"foot");
+    drop(reader);
     let _ = std::fs::remove_dir_all(&root);
 }
 
