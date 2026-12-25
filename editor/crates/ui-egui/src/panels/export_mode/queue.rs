@@ -49,7 +49,13 @@ pub(super) fn queue_column(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
             };
             let file = std::path::Path::new(it["path"].as_str().unwrap_or("")).file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
             let preset = it["preset"].as_str().filter(|s| !s.is_empty()).unwrap_or(CUSTOM);
-            RenderQueueItem::new(RenderItemId::new(id), it["sequenceName"].as_str().unwrap_or(""), file, crate::i18n::t(preset), status)
+            // NTMapp: a row has no text beside "Done", so the preset's says that footage was offline or damaged
+            let notes = [&it["offlineMedia"], &it["result"]["damaged"]].into_iter().filter_map(Value::as_array).map(Vec::len).sum::<usize>();
+            let mut about = crate::i18n::t(preset).to_string();
+            if notes > 0 {
+                about = format!("{about} · {}", tlf!("{n} × footage offline or damaged", n = notes));
+            }
+            RenderQueueItem::new(RenderItemId::new(id), it["sequenceName"].as_str().unwrap_or(""), file, about, status)
         })
         .collect();
     let n = items.len();

@@ -367,6 +367,59 @@ fn an_export_over_an_earlier_file_asks_first() {
     assert!(!d.has("export.failed.ok"));
 }
 
+/// NTMapp: an export that would show the Media offline slate asks first and names the file, not about
+/// a clip outside its range; the finished export says it again, in a message and in the queue's row.
+#[test]
+fn an_export_with_offline_media_asks_first() {
+    let mut d = Driver::new("offline");
+    let (gone, loc) = (d.path("gone.wav"), d.dir.to_string_lossy().to_string());
+    d.exec("file.exportMedia", json!({"path": gone, "format": "wav", "range": "custom", "startSeconds": 0, "endSeconds": 0.5, "wait": true}));
+    let item = d.exec("file.import", json!({"paths": [gone]}))["items"][0].as_u64().unwrap();
+    d.exec("timeline.place", json!({"item": item, "time": 0}));
+    std::fs::remove_file(&gone).unwrap();
+    d.app().session.media.remove(filmcraft_engine::project::ItemId(item));
+    let set = |d: &mut Driver, name: &str, start: f64| {
+        let export = json!({"preset": "Waveform Audio 48 kHz 16-bit", "location": loc, "fileName": name, "range": "custom", "customStart": start, "customEnd": start + 0.25});
+        d.ok("ui.set", json!({"mode": "export"}));
+        d.ok("ui.set", json!({"export": export}));
+        d.frames(2);
+    };
+    let ended = |d: &mut Driver| d.app().session.jobs.iter().all(|j| j.result.lock().unwrap().is_some());
+    let jobs = d.app().session.jobs.len();
+    set(&mut d, "asked", 0.0);
+    d.click("export.button");
+    assert!(d.has("export.offline.ok"), "{}", d.app().ui.status);
+    d.snapshot("export-offline");
+    d.ok("ui.key", json!({"key": "Escape"}));
+    d.frames(3);
+    assert!(!d.has("export.offline.ok") && d.app().session.jobs.len() == jobs, "Escape starts nothing");
+    d.click("export.button");
+    d.ok("ui.key", json!({"key": "Enter"}));
+    d.frames(3);
+    assert_eq!(d.app().session.jobs.len(), jobs + 1, "Enter exports anyway");
+    d.wait_until("the list at the end", |d| d.has("export.notes.ok"));
+    d.snapshot("export-notes");
+    d.ok("ui.key", json!({"key": "Enter"}));
+    d.frames(3);
+    assert!(!d.has("export.notes.ok"));
+    // the clip is not in this range
+    set(&mut d, "without", 1.0);
+    d.click("export.button");
+    assert!(!d.has("export.offline.ok"));
+    d.wait_until("the export", ended);
+    d.frames(3);
+    assert!(!d.has("export.notes.ok") && !d.has("export.failed.ok"));
+    // the queue asks as it takes the export, and tells of it at its end
+    set(&mut d, "queued", 0.0);
+    d.click("export.sendToQueue");
+    d.ok("ui.key", json!({"key": "Enter"}));
+    d.frames(3);
+    assert_eq!(d.queue().len(), 1);
+    d.exec("export.queue.start", json!({}));
+    d.wait_until("the list at the queue's end", |d| d.has("export.notes.ok"));
+    assert_eq!(d.queue()[0]["offlineMedia"][0]["name"], "gone.wav");
+}
+
 /// NTMapp: an export started here that fails or is refused says why until that is answered, not only
 /// in the status line.
 #[test]
