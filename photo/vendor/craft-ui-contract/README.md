@@ -36,6 +36,8 @@ revisions of craft-libs.
 - `src/contract/lazy.rs`, `src/runtime/lazy.rs` and `src/runtime/layout_memory.rs`, from craft-libs
   #10019: merging layers while a program reads the screen through Windows accessibility no longer
   closes the app.
+- `src/runtime/pen.rs` and `src/runtime/egui/input.rs`, from craft-libs #9497: pen pressure no
+  longer goes in steps.
 
 ## When the folder can go
 
