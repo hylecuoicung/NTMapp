@@ -7,6 +7,7 @@
 //! `* FROM CLIP NAME:`, `* TO CLIP NAME:`, `* SOURCE FILE:`, `* EFFECT NAME:` and `* LOC:` markers.
 //!
 //! EDLs carry no frame rate and no media identity beyond reels/comments; see [`ImportOptions`].
+// NTMapp: ours name their rate in a comment, `* FRAME RATE: 25`.
 //! Source timecodes are imported as media time (a file starting at 01:00:00:00 would need
 //! [`crate::rebase_source_timecode`] after probing), so media items start at timecode 0 until
 //! a file is linked.
@@ -54,6 +55,53 @@ fn parse(text: &str, report: &mut Report) -> Parsed {
 
 fn guess_rate(parsed: &Parsed) -> FrameRate {
     shared_edl::guess_rate(parsed)
+}
+
+/// NTMapp: the comment by which a list we wrote says its frame rate; every other reader skips it.
+const RATE_COMMENT: &str = "FRAME RATE:";
+
+/// NTMapp: the rate a list's [`RATE_COMMENT`] names, when its timecodes have only frames of that rate.
+fn stated_rate(text: &str, parsed: &Parsed) -> Option<FrameRate> {
+    let comments = text.lines().filter_map(|l| l.trim().strip_prefix('*')).map(str::trim_start);
+    let value =
+        |c: &str| c.get(..RATE_COMMENT.len()).filter(|k| k.eq_ignore_ascii_case(RATE_COMMENT)).and_then(|_| c.get(RATE_COMMENT.len()..)?.trim().parse().ok());
+    let fps: f64 = comments.filter_map(value).next()?;
+    (1.0..=1000.0).contains(&fps).then(|| FrameRate::from_f64(fps)).filter(|r| counts(*r, parsed))
+}
+
+/// NTMapp: whether the frame fields of a list's timecodes are all those of `rate`.
+fn counts(rate: FrameRate, parsed: &Parsed) -> bool {
+    parsed.max_ff < rate.timecode_base() && (!parsed.any_df || rate.supports_drop_frame())
+}
+
+/// NTMapp: the rate a list is read at when nobody says it, and what the report says of that.
+fn list_rate(text: &str, parsed: &Parsed, opts: &ImportOptions, report: &mut Report) -> FrameRate {
+    if let Some(rate) = stated_rate(text, parsed) {
+        return rate;
+    }
+    let guess = guess_rate(parsed);
+    // Footage of 50 fps and more is mostly cut at half its rate: that is taken when no frame field is
+    // beyond it.
+    let mut media = opts.edl_media_rate;
+    while let Some(rate) = media.filter(|r| r.timecode_base() >= 48 && parsed.max_ff < r.timecode_base() / 2) {
+        media = Some(FrameRate::new(rate.num, rate.den.saturating_mul(2)));
+    }
+    // The rate of the open sequence says less: it is taken where the frame fields say nothing (none
+    // above 23), or agree with it.
+    let agrees = |r: &FrameRate| counts(*r, parsed) && ((parsed.max_ff < 24 && !parsed.any_df) || r.timecode_base() == guess.timecode_base());
+    let (rate, from) = match (media.filter(|r| counts(*r, parsed)), opts.edl_sequence_rate.filter(agrees)) {
+        (Some(rate), _) => (rate, "as its footage"),
+        (None, Some(rate)) => (rate, "as the sequence that was open"),
+        (None, None) => (guess, "the likeliest for its timecodes"),
+    };
+    report.info(format!("the EDL does not say its frame rate; it was read at {rate}, {from}. If the cuts are off, import it again and name its rate (`fps`)"));
+    rate
+}
+
+/// NTMapp: whether a list needs [`ImportOptions::edl_media_rate`] to know its rate.
+pub fn rate_is_unknown(bytes: &[u8]) -> bool {
+    let text = crate::decode_text(bytes);
+    stated_rate(&text, &parse(&text, &mut Report::default())).is_none()
 }
 
 fn marker_color(s: &str) -> Option<Label> {
@@ -194,11 +242,7 @@ pub(crate) fn import(text: &str, opts: &ImportOptions, report: &mut Report) -> R
     }
     let rate = match opts.edl_frame_rate {
         Some(r) => r,
-        None => {
-            let r = guess_rate(&parsed);
-            report.info(format!("EDL has no frame rate; assumed {r} (set ImportOptions::edl_frame_rate to override)"));
-            r
-        }
+        None => list_rate(text, &parsed, opts, report),
     };
     let title = parsed.title.clone().or_else(|| opts.name.clone()).unwrap_or_else(|| "EDL Sequence".into());
     let mut settings = settings_for(rate, 1920, 1080, parsed.any_df);
@@ -847,7 +891,12 @@ pub(crate) fn export(p: &Project, seq_id: ItemId, opts: &ExportOptions, report: 
             locators.push((x.rec_frames(m.start), color_word(m.color).to_string(), m.name.clone()));
             mi += 1;
         }
-        shared_events.push(craft_timeline::edl::OutEvent { lines, m2, comments: ev.comments.clone(), locators });
+        let mut comments = ev.comments.clone();
+        // NTMapp: a list has no field for its rate, and ours opened at 24 fps.
+        if i == 0 && opts.edl.frame_rate {
+            comments.push(format!("{RATE_COMMENT} {}", (rate.as_f64() * 1000.0).round() / 1000.0));
+        }
+        shared_events.push(craft_timeline::edl::OutEvent { lines, m2, comments, locators });
     }
     Ok(shared_edl::write(&craft_timeline::edl::OutHeader { title, rate, drop_frame: df, reel_len: opts.edl.reel_len }, &shared_events))
 }

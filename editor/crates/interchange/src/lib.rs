@@ -338,6 +338,10 @@ pub struct ImportOptions {
     /// EDLs carry no frame rate: the rate to interpret timecode at (default: guessed, 29.97 for
     /// drop-frame lists, else 24 unless frame fields show otherwise).
     pub edl_frame_rate: Option<FrameRate>,
+    /// NTMapp: for an EDL that does not say its rate, the rate of the footage it names.
+    pub edl_media_rate: Option<FrameRate>,
+    /// NTMapp: the same, the rate of the sequence that is open.
+    pub edl_sequence_rate: Option<FrameRate>,
     /// Name for documents without a title (EDL without `TITLE:`).
     pub name: Option<String>,
 }
@@ -541,6 +545,8 @@ pub struct EdlOptions {
     pub effect_names: bool,
     /// Write sequence markers as `* LOC:` comments.
     pub markers: bool,
+    /// NTMapp: write the frame rate as a `* FRAME RATE:` comment, which [`import`] reads.
+    pub frame_rate: bool,
 }
 
 impl Default for EdlOptions {
@@ -554,6 +560,7 @@ impl Default for EdlOptions {
             source_files: true,
             effect_names: true,
             markers: true,
+            frame_rate: true,
         }
     }
 }
