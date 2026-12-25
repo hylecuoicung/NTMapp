@@ -85,6 +85,22 @@ fn native_save_refuses_previews_rendered_from_unreadable_scratch() {
     assert!(spill::check_integrity().is_ok());
     let (bytes, _) = files::save_bytes(&doc, "Scratch.pcraft", None, &on).unwrap();
     assert_eq!(photocraft_format::load_from_bytes(&bytes).unwrap().layers, doc.layers);
+
+    // NTMapp: a failed read that has passed no longer blocks the save, though nothing has read the
+    // tiles since. File > Save of the app comes this way, without a command of the engine.
+    for name in ["Scratch.pcraft", "Scratch.psd"] {
+        spill::settle();
+        assert_eq!(spill::stats().resident_bytes, 0);
+        file.seek(SeekFrom::Start(0)).unwrap();
+        file.write_all(&vec![0; good.len()]).unwrap();
+        file.sync_all().unwrap();
+        assert!(files::save(&doc, &dir.join(name), None, &on, None).is_err());
+        assert!(doc.scratch_health().is_err());
+        file.seek(SeekFrom::Start(0)).unwrap();
+        file.write_all(&good).unwrap();
+        file.sync_all().unwrap();
+        files::save(&doc, &dir.join(name), None, &on, None).unwrap_or_else(|e| panic!("{name} once the disk reads again: {e}"));
+    }
     drop((doc, file));
     spill::configure(None, 0).unwrap();
     let _ = std::fs::remove_dir_all(dir);

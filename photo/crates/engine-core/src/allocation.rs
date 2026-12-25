@@ -74,7 +74,11 @@ pub fn read_region(surface: &photocraft_raster::Surface, area: photocraft_geom::
         .and_then(|n| n.checked_mul(surface.channels()))
         .ok_or_else(|| error(purpose, "requested size overflowed"))?;
     let mut out = filled(len, 0.0, purpose)?;
+    // NTMapp: a tile the scratch disk can't give back reads as zeros; that is an error, not pixels
+    // to copy or keep (as in `Surface::try_read_region`).
+    let generation = photocraft_raster::spill::read_error_generation();
     surface.read_region_into(area, &mut out);
+    photocraft_raster::spill::check_since(generation).and_then(|()| surface.region_health(area)).map_err(EngineError::Other)?;
     Ok(out)
 }
 

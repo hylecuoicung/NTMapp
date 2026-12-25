@@ -1576,7 +1576,10 @@ fn crop_and_straighten(s: &mut Session, _p: &Value) -> Result<Value> {
     let st = s.active().ok_or(EngineError::NoDocument)?;
     let doc = st.doc.clone();
     let fmt = doc.pixel_format();
+    // NTMapp: the new pictures don't show that a tile of this one could not be read.
+    let reads = crate::artboard_cmds::ScratchGuard::new(&doc)?;
     let flat = flattened(&doc, fmt);
+    reads.check()?;
     let canvas = doc.bounds();
     // Like Photoshop, only the selected area is searched when there is a selection.
     let area = doc.selection.as_ref().map_or(canvas, |m| m.content_bounds().intersect(&canvas));

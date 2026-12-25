@@ -1788,6 +1788,31 @@ fn dab_rect_of_a_far_or_non_finite_centre_does_not_overflow() {
     assert!(r.x0 <= r.x1 && r.y0 <= r.y1, "{r:?}");
 }
 
+/// NTMapp (upstream #8666): a fast swipe across a large photo in one step. What it changed comes in
+/// pieces that hold all of its coverage and are far smaller than the box around it; a short step
+/// still comes as that box.
+#[test]
+fn a_fast_swipes_changed_area_is_not_the_box_around_it() {
+    let b = BrushSettings { size: 40.0, ..brush() };
+    let mut whole = StrokeRenderer::new(&b, None, 1.0);
+    whole.push(&[StrokePoint::new(30.0, 40.0, 1.0), StrokePoint::new(3000.0, 2500.0, 1.0)]);
+    let mut pieces = whole.clone();
+    let area = |r: &Rect| u64::from(r.width()) * u64::from(r.height());
+    let (bounds, dense) = whole.dense_coverage();
+    let parts = pieces.take_dirty_rects();
+    assert!(parts.iter().map(area).sum::<u64>() * 10 < area(&bounds), "{} pieces of {bounds:?}", parts.len());
+    for (i, a) in parts.iter().enumerate() {
+        assert!(parts[..i].iter().all(|b| a.intersect(b).is_empty()), "no pixel is redrawn twice");
+    }
+    let covered = |v: &[f32]| v.iter().filter(|c| **c > 0.0).count();
+    assert_eq!(parts.iter().map(|r| covered(&pieces.coverage_in(*r))).sum::<usize>(), covered(&dense), "every painted pixel is in a piece");
+    assert!(pieces.take_dirty_rects().is_empty(), "and the changes are forgotten");
+
+    let mut short = StrokeRenderer::new(&b, None, 1.0);
+    short.push(&line(30.0, 400.0, 90.0));
+    assert_eq!(short.clone().take_dirty_rects(), vec![short.take_dirty_rect()]);
+}
+
 /// Alpha down from a horizontal line at `y = 100.5` on an f32 surface, one value per pixel row.
 fn cross_section(b: &BrushSettings, pts: &[StrokePoint], x: i32) -> Vec<f32> {
     let mut s = Surface::new(PixelFormat::new(ColorMode::Rgb, SampleType::F32, true));
