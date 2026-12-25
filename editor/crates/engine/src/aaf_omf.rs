@@ -171,10 +171,11 @@ fn decode(sources: &PoolProvider, need: &AudioNeed, sample_rate: u32, notes: &mu
     let mut out: Vec<Vec<f32>> = vec![Vec::with_capacity(frames); ch];
     let chunk = sample_rate as usize * 10;
     let mut done = 0usize;
+    let name = sources.project.item(need.item).map_or("?", |i| i.name.as_str());
     filmcraft_media::damage::take();
     while done < frames {
         let n = chunk.min(frames - done);
-        let b = src.audio_stream(need.audio_stream, start + done as i64, n, sample_rate).map_err(|e| failed(sources, e))?;
+        let b = src.audio_stream(need.audio_stream, start + done as i64, n, sample_rate).map_err(|e| failed(sources, format!("{name}: {e}")))?;
         for (c, o) in out.iter_mut().enumerate() {
             match b.channels.get(c).or(b.channels.first()) {
                 Some(x) => o.extend(x.iter().copied().chain(std::iter::repeat(0.0)).take(n)),
@@ -184,7 +185,6 @@ fn decode(sources: &PoolProvider, need: &AudioNeed, sample_rate: u32, notes: &mu
         done += n;
     }
     if filmcraft_media::damage::take() {
-        let name = sources.project.item(need.item).map_or("?", |i| i.name.as_str());
         notes.push(format!("{name}: damaged sound; there may be silence in it"));
     }
     Ok(out)
@@ -437,12 +437,18 @@ fn report_json(r: &filmcraft_interchange::Report) -> Vec<String> {
 /// NTMapp: adds `notes`, what is damaged in the footage, to the `report` of the document `path`, and tells
 /// the user of them. The menus show nothing of the report.
 fn tell(s: &mut Session, path: &str, report: &mut filmcraft_interchange::Report, notes: Vec<String>) {
-    let mut damage = filmcraft_interchange::Report::default();
-    for note in notes {
-        damage.warn(note.clone());
-        report.warn(note);
+    let file = std::path::Path::new(path).file_name().map_or_else(|| path.into(), |n| n.to_string_lossy());
+    match notes.as_slice() {
+        [] => {}
+        [note] => s.toast(format!("{file}: {note}")),
+        _ => {
+            for note in &notes {
+                s.log.push(crate::panels::Level::Info, "app", format!("{file}: {note}"));
+            }
+            s.toast(format!("{file}: damaged footage in {} places; read them in Window > Events", notes.len()));
+        }
     }
-    crate::interchange::tell(s, path, &damage);
+    notes.into_iter().for_each(|note| report.warn(note));
 }
 
 fn split(path: &str) -> (String, String) {

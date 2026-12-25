@@ -1132,3 +1132,42 @@ fn footage_of_an_xml_linked_by_hand_plays_the_chosen_microphone() {
     assert_eq!(clip(&s), (item, 2, vec![]));
     let _ = std::fs::remove_dir_all(&root);
 }
+
+fn open_one_stream(name: &str, bytes: std::sync::Arc<[u8]>) -> Option<filmcraft_media::Result<filmcraft_media::SharedSource>> {
+    let size = bytes.len() as u64;
+    let read = bytes.starts_with(b"one stream of four").then(|| open_microphones(name, b"four microphones".as_slice().into()))??;
+    Some(read.map(|four| {
+        let mut info = four.info().clone();
+        info.audio_streams.truncate(1);
+        (info.audio_streams[0].channels, info.file_size) = (4, Some(size));
+        std::sync::Arc::new(Microphones(info)) as _
+    }))
+}
+
+/// The channels of an XML are those of all streams of its file, but a recording of four channels that was
+/// read is not the same as one with four streams: its clips would play the first of them.
+#[test]
+fn a_recording_does_not_match_one_whose_channels_are_streams() {
+    let root = tmp_dir("relink-streams");
+    let (one, four) = (root.join("one"), root.join("four"));
+    for (folder, text) in [(&one, "one stream of four"), (&four, "four microphones")] {
+        std::fs::create_dir_all(folder).unwrap();
+        std::fs::write(folder.join("take.wav"), text).unwrap();
+    }
+    let mut s = Session::default();
+    s.media.register_opener(open_microphones);
+    s.media.register_opener(open_one_stream);
+    let r = s.execute("file.import", json!({"paths": [one.join("take.wav").to_string_lossy()]})).unwrap();
+    let item = ItemId(r["items"][0].as_u64().unwrap());
+    let o = crate::relink::MatchOptions { clip_id: false, ..Default::default() };
+    let mut check = |read: bool| {
+        if !read {
+            // as an XML has it that was imported while the file was missing
+            std::sync::Arc::make_mut(&mut s.project).item_mut(item).unwrap().as_media_mut().unwrap().info.file_size = None;
+        }
+        crate::relink::check_candidate(&s, item, &four.join("take.wav").to_string_lossy(), &o).unwrap().problems
+    };
+    assert_eq!(check(true), ["audio channels differ (1 vs 4)"]);
+    assert_eq!(check(false), Vec::<String>::new());
+    let _ = std::fs::remove_dir_all(&root);
+}

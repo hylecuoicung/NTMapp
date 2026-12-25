@@ -393,6 +393,19 @@ fn damaged_sound_is_named_in_the_report() {
             let [note] = notes[..] else { panic!("{text}, effects {effects}: {r}") };
             assert!(note.starts_with("interview.wav: damaged sound") && note.contains(" at 00:00:00:00") == effects, "{note}");
         }
+        if text == "torn" {
+            // what does not decode at all ends the export of the plain recording, with its name
+            let path = dir.join("plain.aaf").to_string_lossy().into_owned();
+            let why = s.execute("file.exportAaf", json!({"path": path})).unwrap_err().to_string();
+            assert!(why.contains("interview.wav: "), "{why}");
+            // the message says that footage is damaged when there is more than one place
+            s.execute("timeline.place", json!({"item": r["items"][0], "track": "A1", "seconds": 5})).unwrap();
+            s.drain_events();
+            s.execute("file.exportAaf", json!({"path": path, "renderAudioEffects": true})).unwrap();
+            let told: Vec<_> =
+                s.drain_events().into_iter().filter_map(|e| if let crate::Event::Toast { message, .. } = e { Some(message) } else { None }).collect();
+            assert_eq!(told, ["plain.aaf: damaged footage in 2 places; read them in Window > Events"]);
+        }
     }
     let _ = std::fs::remove_dir_all(dir);
 }

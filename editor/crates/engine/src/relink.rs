@@ -362,8 +362,9 @@ pub fn check_candidate(s: &Session, item: ItemId, path: &str, o: &MatchOptions) 
                     }
                     if let (Some(a), Some(b)) = (info.audio(), m.info.audio())
                         && a.channels != b.channels
-                        // NTMapp: an imported XML knows how many channels the streams of a file have together
-                        && !(m.info.audio_streams.len() == 1 && info.audio_streams.iter().map(|s| u64::from(s.channels)).sum::<u64>() == u64::from(b.channels))
+                        // NTMapp: an imported XML, whose file was never read (no size), knows how many
+                        // channels the streams of the file have together
+                        && !(m.info.file_size.is_none() && m.info.audio_streams.len() == 1 && info.audio_streams.iter().map(|s| u64::from(s.channels)).sum::<u64>() == u64::from(b.channels))
                     {
                         c.problems.push(format!("audio channels differ ({} vs {})", a.channels, b.channels));
                     }
@@ -510,8 +511,8 @@ fn apply(s: &mut Session, plans: Vec<Plan>, align_timecode: bool, confirmed_item
     // that belongs to the old footage.
     let changed: BTreeSet<ItemId> = plans.iter().map(|p| p.item).collect();
     let stabilizers = stabilizer_clips(s, &changed);
-    let parted = s.edit(label, |proj, _| {
-        let mut parted = 0u32;
+    let (parted, parted_in) = s.edit(label, |proj, _| {
+        let (mut parted, mut parted_in) = (0u32, None);
         for (p, (users, identity)) in plans.iter().zip(&script_sources) {
             // NTMapp: from upstream #4079.
             let old_size = proj.source_size(p.item);
@@ -564,7 +565,11 @@ fn apply(s: &mut Session, plans: Vec<Plan>, align_timecode: bool, confirmed_item
                 proj.resolve_placed_auto_points(|_| true, |source| source.id == p.item);
                 // NTMapp: an XML imported while the file was missing counts the channels through all
                 // its sound streams; every such clip played the first microphone
-                parted = parted.saturating_add(filmcraft_interchange::place_channels(proj, p.item, |_| true));
+                let clips = filmcraft_interchange::place_channels(proj, p.item, |_| true);
+                parted = parted.saturating_add(clips);
+                if clips > 0 {
+                    parted_in.get_or_insert(p.cand.path.as_str());
+                }
             }
         }
         for (seq, clip, effect) in &stabilizers {
@@ -575,7 +580,7 @@ fn apply(s: &mut Session, plans: Vec<Plan>, align_timecode: bool, confirmed_item
                 crate::stabilizer::clear_analysis(e);
             }
         }
-        Ok(parted)
+        Ok((parted, parted_in))
     })?;
     // Stop analyses still running for those clips (their result can no longer be stored) and drop
     // the render caches; a failed relink returns before this, leaving them untouched.
@@ -598,8 +603,8 @@ fn apply(s: &mut Session, plans: Vec<Plan>, align_timecode: bool, confirmed_item
     }
     let mut report = filmcraft_interchange::Report::default();
     report.push_n(filmcraft_interchange::Level::Warning, crate::interchange::PARTED, parted);
-    if let Some(first) = plans.first() {
-        crate::interchange::tell(s, &first.cand.path, &report);
+    if let Some(path) = parted_in {
+        crate::interchange::tell(s, path, &report);
     }
     Ok((rows, crate::interchange::report_json(&report)))
 }
