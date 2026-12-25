@@ -340,6 +340,8 @@ impl eframe::App for PhotocraftApp {
         crate::panels::layers_arrows_to_tool(self, ctx, raw_input);
         // NTMapp: arrows move the layer after Alt+wheel and after a click on a panel or list (`canvas_keys`).
         crate::canvas_keys::before_input(self, ctx, raw_input);
+        // NTMapp: the text being edited has the keyboard again after a pick in a bar or a panel (`type_tool::bar_keys`).
+        type_tool::bar_keys::before_input(self, ctx, &raw_input.events);
         shortcuts::clipboard_keys(ctx, ctx.text_edit_focused() || self.ui.text_edit.is_some(), raw_input);
         // NTMapp: the keypad's Enter commits the type being edited (`type_tool::keypad_enter`, upstream #15084).
         if self.ui.text_edit.is_some() && type_tool::editor_has_keys(ctx) {

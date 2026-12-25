@@ -1,7 +1,8 @@
 //! Selected-range font choices, caret typing styles and the commit, through the family field of the options bar
 //! and the Character panel.
 use crate::{PhotocraftApp, Services};
-use egui::{Key, vec2};
+use egui::accesskit::Role;
+use egui::{Key, Modifiers, vec2};
 use egui_kittest::{Harness, kittest::Queryable};
 use photocraft_doc::{Document, LayerContent, LayerId};
 use serde_json::{Value, json};
@@ -498,4 +499,44 @@ fn an_axis_change_at_the_caret_keeps_its_value_with_the_chosen_typing_font() {
         .unwrap();
     assert!(axes.iter().any(|v| v.axis == "wdth" && v.value == 110.0), "the changed axis holds: {axes:?}");
     assert!(axes.iter().any(|v| v.axis == "wght" && v.value == 650.0), "an axis the change left keeps its value: {axes:?}");
+}
+
+/// NTMapp: a pick in the options bar, and Enter in one of its fields, give the keyboard back to the text: what is typed
+/// next goes into the text and Escape ends the edit.
+#[test]
+fn the_text_has_the_keyboard_again_after_a_pick_in_the_bar() {
+    let typed_on = |h: &mut H, id: LayerId, after: &str| {
+        let before = layer(&h.state().session.active().unwrap().doc, id).text.clone();
+        h.event(egui::Event::Text("Z".into()));
+        h.run_steps(3);
+        assert_eq!(layer(&h.state().session.active().unwrap().doc, id).text, format!("{before}Z"), "{after}");
+    };
+    let (mut h, id) = fixture(0, "abc");
+    select(&mut h, [3, 3]);
+    h.run();
+    for accept in ["click", "enter"] {
+        choose(&mut h, FONTS[1], accept);
+        typed_on(&mut h, id, accept);
+    }
+    h.get_by_role_and_label(Role::ComboBox, "Set font style").click();
+    h.run();
+    h.query_all_by_label("Bold").last().expect("the Bold row").click();
+    h.run();
+    assert!(craft::ui::runtime::overlay::open_popups(&h.ctx).is_empty(), "the pick closed the list");
+    typed_on(&mut h, id, "a style picked from the list");
+    h.get_by_role_and_label(Role::SpinButton, "Set font size").click();
+    h.run();
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h.run();
+    h.event(egui::Event::Text("30".into()));
+    h.run();
+    h.key_press(Key::Enter);
+    h.run();
+    typed_on(&mut h, id, "a size entered with Enter");
+    h.query_all_by_label("Center text").next().expect("the bar's button").click();
+    h.run();
+    typed_on(&mut h, id, "an alignment picked");
+    h.key_press(Key::Escape);
+    h.run();
+    assert!(h.state().ui.text_edit.is_none(), "Escape ends the edit");
 }
