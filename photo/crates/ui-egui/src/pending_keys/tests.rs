@@ -86,6 +86,26 @@ fn enter_and_escape_end_a_path_after_a_pick_from_the_options_bar() {
     }
 }
 
+/// The strokes of the Remove tool that wait for one of the keys, with the keyboard on a list of the bar.
+#[test]
+fn enter_and_escape_end_the_strokes_to_remove_from_the_options_bar() {
+    for (key, steps) in [(Key::Enter, 1), (Key::Escape, 0)] {
+        let mut h = app(Tool::Remove);
+        h.state_mut().ui.tool_options.remove_after_each_stroke = false;
+        crate::retouch_ui::remove_pending_add(h.state_mut(), &[[100.0, 100.0, 1.0], [130.0, 100.0, 1.0]]);
+        h.run_steps(4);
+        h.query_all_by_role(Role::ComboBox).find(|list| list.rect().max.y < BAR_END).expect("the bar has a list").focus();
+        h.run_steps(4);
+        assert!(focus::has_any(&h.ctx) && !h.state().remove_pending.is_empty(), "the list has the keyboard, and the strokes wait");
+        let done = |h: &App| h.state().session.active().expect("a document").history.past_len();
+        let before = done(&h);
+        press(&mut h, Modifiers::NONE, key);
+        assert!(overlay::open_popups(&h.ctx).is_empty(), "{key:?} opens no list");
+        assert!(h.state().remove_pending.is_empty(), "{key:?} ends the strokes");
+        assert_eq!(done(&h), before + steps, "Enter alone applies them");
+    }
+}
+
 /// A text of 24 points being edited, with the keyboard in the bar's size field.
 fn text_with_the_size_clicked() -> App {
     let mut h = app(Tool::Type);
