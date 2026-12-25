@@ -29,6 +29,7 @@ mod healing_reset_tip;
 #[allow(dead_code)]
 mod interactive_bench_reporting;
 mod layout_perf;
+mod library_copies;
 mod magnetic_lasso_right_click;
 mod mixer_reset_defaults;
 mod paint_bucket_all_layers;

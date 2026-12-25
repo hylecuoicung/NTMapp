@@ -14,15 +14,61 @@ pub use craft_audio::wav_range::{sniff, write_wav16};
 const BLOCK_FRAMES: usize = 4096;
 const MAX_SPAN_BYTES: u64 = craft_audio::wav_range::MAX_RANGE_BYTES;
 
-struct Reader(SharedReader);
+struct Reader {
+    file: SharedReader,
+    /// NTMapp: a length field of the header to read as another ([`missing_length`]).
+    length: Option<(u64, [u8; 4])>,
+}
 impl craft_media::ByteSource for Reader {
     fn len(&self) -> u64 {
-        self.0.len()
+        self.file.len()
     }
     fn read_at(&self, offset: u64, buf: &mut [u8]) -> std::io::Result<()> {
-        self.0.read_at(offset, buf)
+        self.file.read_at(offset, buf)?;
+        if let Some((at, length)) = self.length {
+            for (n, byte) in (at..).zip(length) {
+                if let Some(read) = n.checked_sub(offset).and_then(|n| buf.get_mut(usize::try_from(n).ok()?)) {
+                    *read = byte;
+                }
+            }
+        }
+        Ok(())
     }
 }
+
+/// NTMapp: a recorder that loses power leaves the length of the sound in the header at 0, with the
+/// whole take behind it. Where that length is, and the one the file's size gives. `None` for a
+/// recording that has a length, or none because there is no sound: nothing after the header, or
+/// another chunk there.
+fn missing_length(file: &SharedReader) -> Option<(u64, [u8; 4])> {
+    let len = file.len();
+    let (mut pos, mut long) = (12u64, false);
+    for _ in 0..1024 {
+        let mut header = [0u8; 8];
+        file.read_at(pos, &mut header).ok()?;
+        let [a, b, c, d, size @ ..] = header;
+        let size = u32::from_le_bytes(size);
+        let body = pos.checked_add(8)?;
+        if [a, b, c, d] == *b"data" {
+            if !matches!(size, 0 | u32::MAX) {
+                return None;
+            }
+            let rest = len.checked_sub(body).filter(|rest| *rest > 0)?;
+            let mut next = [0u8; 4];
+            let read = usize::try_from(rest.min(4)).ok()?;
+            file.read_at(body, next.get_mut(..read)?).ok()?;
+            // u32::MAX is the reader's word for "to the end", but not where a `ds64` chunk has the length
+            let whole = if long { u32::MAX - 1 } else { u32::MAX };
+            return (!CHUNKS.contains(&&next)).then(|| (pos + 4, u32::try_from(rest).unwrap_or(whole).min(whole).to_le_bytes()));
+        }
+        long |= [a, b, c, d] == *b"ds64";
+        pos = body.checked_add(u64::from(size))?.checked_add(u64::from(size & 1))?;
+    }
+    None
+}
+
+/// NTMapp: the chunks that may follow the sound.
+const CHUNKS: [&[u8; 4]; 14] = [b"LIST", b"bext", b"iXML", b"cue ", b"smpl", b"fact", b"id3 ", b"ID3 ", b"axml", b"chna", b"JUNK", b"junk", b"PAD ", b"_PMX"];
 
 /// A WAV file read in place, with sample ranges decoded on demand.
 pub struct WavSource {
@@ -39,8 +85,17 @@ impl WavSource {
     /// Open a WAV file through a random-access reader.
     pub fn open(name: &str, reader: SharedReader) -> Result<Self> {
         let len = reader.len();
-        let wav =
-            craft_audio::wav_range::WavRange::open(Reader(reader), crate::MAX_AUDIO_CHANNELS, crate::MAX_AUDIO_SAMPLE_RATE).map_err(|e| wav_error(name, e))?;
+        let open = |length| {
+            let reader = Reader { file: reader.clone(), length };
+            craft_audio::wav_range::WavRange::open(reader, crate::MAX_AUDIO_CHANNELS, crate::MAX_AUDIO_SAMPLE_RATE).map_err(|e| wav_error(name, e))
+        };
+        let mut wav = open(None)?;
+        // NTMapp: a recording that was cut off holds its sound all the same.
+        if wav.frames == 0
+            && let Some(length) = missing_length(&reader)
+        {
+            wav = open(Some(length))?;
+        }
         let mut info = MediaInfo {
             name: name.into(),
             kind: MediaKind::AudioOnly,
@@ -242,5 +297,32 @@ mod tests {
         let mut wav = write_wav16(&[0.0; 2], 1, 48_000);
         wav[24..28].copy_from_slice(&(crate::MAX_AUDIO_SAMPLE_RATE + 1).to_le_bytes());
         assert!(WavSource::parse("fast.wav", wav.into()).is_err());
+    }
+
+    /// NTMapp: a take whose recorder lost power says 0 for its length and was imported as an empty
+    /// clip. It plays to the end of the file; one that holds no sound stays empty.
+    #[test]
+    fn a_recording_that_was_cut_off_plays_to_the_end_of_the_file() {
+        let whole = write_wav16(&[0.5; 960], 2, 48_000);
+        let seconds = |bytes: Vec<u8>| WavSource::parse("take.wav", bytes.into()).unwrap().info().duration;
+        let mut cut = whole.clone();
+        cut[4..8].fill(0);
+        cut[40..44].fill(0);
+        let src = WavSource::parse("take.wav", cut.clone().into()).unwrap();
+        assert_eq!(src.info().duration, Tick::from_units(480, 48_000));
+        let audio = src.audio(0, 480, 48_000).unwrap();
+        assert!(audio.channels.iter().flatten().all(|s| (s - 0.5).abs() < 0.001), "the sound, to its last sample");
+        assert_eq!(seconds(with_chunk(&cut, b"bext", &[0u8; 602])), Tick::from_units(480, 48_000));
+        // a long recording has its length in a chunk of its own, also 0
+        let mut long = with_chunk(&cut, b"ds64", &[0u8; 28]);
+        long[..4].copy_from_slice(b"RF64");
+        let size = 36 + 8 + 28 + 4;
+        long[size..size + 4].fill(0xFF);
+        assert_eq!(seconds(long), Tick::from_units(480, 48_000));
+
+        let empty = cut[..44].to_vec();
+        assert_eq!(seconds(empty.clone()), Tick::ZERO);
+        let noted = [empty, b"LIST\x04\0\0\0INFO".to_vec()].concat();
+        assert_eq!(seconds(noted), Tick::ZERO);
     }
 }
