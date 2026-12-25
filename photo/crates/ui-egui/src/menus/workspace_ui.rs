@@ -616,6 +616,7 @@ mod tests {
     #[test]
     fn a_pixel_aspect_ratio_without_a_name_is_refused_in_words() {
         let (mut app, ctx) = app();
+        app.run("file.new", json!({"width": 20, "height": 20})).unwrap();
         crate::menus::invoke(&mut app, &ctx, CUSTOM_PAR, Value::Null).unwrap();
         crate::dialogs::testing::show(&mut app);
         let id = app.framework.dialogs.stack().top().expect("the dialog is open");
