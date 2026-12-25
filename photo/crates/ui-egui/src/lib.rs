@@ -67,6 +67,8 @@ pub mod links;
 pub mod memory_warning;
 pub mod menu_catalog;
 pub mod menus;
+// NTMapp: no crash on a mesh without triangles.
+pub(crate) mod mesh_guard;
 mod modifier_keys;
 pub mod monitor_status;
 pub mod notices;
@@ -1160,6 +1162,9 @@ mod blur_pins_tests;
 
 #[cfg(test)]
 mod blur_pins_click_tests;
+
+#[cfg(test)]
+mod blur_pins_move_controls_tests;
 
 #[cfg(test)]
 mod filter_preview_locator_tests;

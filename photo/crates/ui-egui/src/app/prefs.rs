@@ -121,5 +121,7 @@ impl PhotocraftApp {
         craft::ui::runtime::pointer::gate_pointer_moves(ctx);
         // Moving a window changes nothing it shows, so a move runs no frame (#18000).
         ctx.set_window_move_needs_pass(false);
+        // NTMapp: egui keeps the first plugin of a type, so a second setup adds nothing.
+        ctx.add_plugin(crate::mesh_guard::MeshGuard);
     }
 }
