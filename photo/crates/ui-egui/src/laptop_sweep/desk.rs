@@ -103,6 +103,11 @@ type Windows = Rc<RefCell<ViewportIdMap<Framed>>>;
 /// The device the pictures are drawn with, once the app has one.
 type Device = Rc<RefCell<Option<RenderState>>>;
 
+/// Where [`Desk::frame`] notes which window the running frame gives its input.
+fn given_input() -> Id {
+    Id::unique("laptop sweep: the window with the input")
+}
+
 /// The bounds `update` tells the platform, by node.
 fn told(update: &TreeUpdate) -> HashMap<NodeId, Rect> {
     update.nodes.iter().filter_map(|(id, node)| Some((*id, rect(node.bounds()?)))).collect()
@@ -327,6 +332,20 @@ impl Desk {
         desk
     }
 
+    /// From now on a window that gets a key or a click draws that frame twice, as it does when what it shows changes its
+    /// layout in the same frame: a photo was read, its preview came. Only the first of the two passes sees the input.
+    pub(super) fn draw_twice(&self) {
+        let again = |ui: &mut egui::Ui| {
+            let ctx = ui.ctx();
+            // Not by the events a pass has: the framework takes an Escape out of them before the pass.
+            let given = ctx.data(|data| data.get_temp::<ViewportId>(given_input()));
+            if ctx.current_pass_index() == 0 && given == Some(ctx.viewport_id()) {
+                ctx.request_discard("laptop sweep: the window shows something new in the frame of the key");
+            }
+        };
+        self.app.ctx.on_end_pass("laptop sweep: drawn twice", Arc::new(again));
+    }
+
     pub(super) fn ctx(&self) -> egui::Context {
         self.app.ctx.clone()
     }
@@ -369,6 +388,13 @@ impl Desk {
     /// One frame with `events` as the input of the window `to`.
     pub(super) fn frame(&mut self, to: ViewportId, events: Vec<Event>) {
         self.frames += 1;
+        self.app.ctx.data_mut(|data| {
+            if events.is_empty() {
+                data.remove_temp::<ViewportId>(given_input());
+            } else {
+                data.insert_temp(given_input(), to);
+            }
+        });
         let infos = self.infos();
         let alone = self.windows.borrow().is_empty();
         let input = self.app.input_mut();

@@ -5,7 +5,7 @@
 //! - [`dialogs`]: each dialog lies inside the window, the buttons that answer it are in view, and everything else in it
 //!   can be scrolled to.
 //! - [`keys`]: Enter answers each dialog with its default button and Esc cancels it without a trace, untouched and after
-//!   a click into a field, on a slider, on a list.
+//!   a click into a field, on a slider, on a list, and in a frame the dialog's own window draws twice.
 //! - [`raw`]: the same for the windows RAW Develop opens over itself, which are not dialogs of the app's.
 //! - [`tools`]: each tool's options bar and the toolbar can be reached, the Layers panel shows a layer, and what a tool
 //!   leaves pending (a crop, a transform, a path) shows its Apply and Cancel and obeys Enter and Esc.

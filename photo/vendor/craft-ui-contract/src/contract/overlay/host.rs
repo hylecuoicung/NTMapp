@@ -357,11 +357,14 @@ fn host_in_popup(ctx: &Context, layer: &Layer<'_>, popup: PopupRoom, body: &mut 
     let spec = WindowSpec::popup().takes_focus(!tooltip && (scope.is_some() || overlay.rank.takes_keys())).passes_pointer(tooltip);
     let known = measured.map(|size| Rect::from_min_size(unplaced.at, size));
     let open = PopupOpen { id: layer.id, spec: &spec, rect: known.map(|rect| rect.translate(popup.origin.to_vec2())) };
-    let mut shown = None;
+    let mut shown: Option<(Vec2, Option<CloseReason>)> = None;
     windows::show_popup(ctx, &open, |ui| {
         let at = unplaced.at.to_vec2();
         overlay::note_parent_space(ui.ctx(), layer.id, egui::emath::TSTransform::from_translation(-at) * to_parent);
-        shown = Some(show_in_popup(ui, layer, &unplaced, PopupFacts { min_width, scope, adopted }, &mut memory, &mut *body));
+        let (size, dismissed) = show_in_popup(ui, layer, &unplaced, PopupFacts { min_width, scope, adopted }, &mut memory, &mut *body);
+        // NTMapp: every pass of the popup window's frame runs in this one call, and only the first has the Escape: a pass
+        // that repeats it keeps what it decided.
+        shown = Some((size, shown.and_then(|(_, earlier)| earlier).or(dismissed)));
     });
     let (size, dismissed) = shown.unwrap_or((measured.unwrap_or_default(), None));
     let placed = if known.is_some() { unplaced } else { placement(ctx, layer, covers, Some(size), bounds, anchor) };

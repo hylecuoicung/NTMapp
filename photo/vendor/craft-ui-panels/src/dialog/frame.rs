@@ -310,7 +310,7 @@ pub(crate) fn footer_in(
         let across = cx.footer_across();
         // Their row stays on one line, so it measures as wide as it stands and is not taken when it does not fit.
         let bar = if across { bar.one_line() } else { bar };
-        *picked = if column {
+        let now = if column {
             bar.column().show_footer(ui).picked
         } else if content.is_some() && !across {
             // The content stands at the start of the buttons' line.
@@ -324,7 +324,10 @@ pub(crate) fn footer_in(
         } else {
             bar.show_footer(ui).picked
         };
-        if let Some(at) = *picked {
+        // NTMapp: a dialog in a window of its own runs every pass of a frame in one call. Only the first pass has the
+        // click or the Enter, so a pass that repeats it keeps the pick instead of wiping it, and acts on none.
+        *picked = now.or(*picked);
+        if let Some(at) = now {
             if let Some(act) = on_pick.as_mut() {
                 act(&buttons[at], cx);
             }

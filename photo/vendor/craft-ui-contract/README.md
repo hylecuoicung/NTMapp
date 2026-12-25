@@ -47,6 +47,11 @@ revisions of craft-libs.
   for. RAW Develop's own windows (Save Options, Synchronize and Copy Edit Settings, in craft-imaging)
   are made without `close_on_enter(true)`, so Enter ran RAW Develop's Open behind them. Not needed any
   more once they have it: `Holder::Inner` in the app's `dialogs/list_keys.rs` goes with it.
+- `src/contract/mount.rs`, our own: Esc in a dialog with a window of its own (RAW Develop, Vanishing
+  Point, Preferences) counts in a frame the window draws twice. The second pass, which has no input, wiped
+  the Esc of the first. `../craft-ui-panels` has the same fix for the dialog's buttons and Enter.
+- `src/contract/overlay/host.rs`, our own: the same for Esc in a menu opened from a panel that floats in a
+  window of its own. A menu taller than the screen draws every frame twice while it scrolls by itself.
 
 ## When the folder can go
 

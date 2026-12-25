@@ -433,7 +433,9 @@ impl Host for ViewportHost {
                     size: None,
                     region: None,
                 };
-                *dismissed = overlay::host_window(&ctx, &layer, window).dismissed;
+                // NTMapp: every pass of the window's frame runs in this one call, and only the first has the Escape: a
+                // pass that repeats it keeps what it decided.
+                *dismissed = dismissed.or(overlay::host_window(&ctx, &layer, window).dismissed);
             }
             Env::restore(&ctx, installed);
         });

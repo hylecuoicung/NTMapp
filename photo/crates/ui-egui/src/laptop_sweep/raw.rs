@@ -147,3 +147,30 @@ fn raw_develop_s_own_windows_answer() {
     }
     report.finish(desk.frames);
 }
+
+/// Each button of RAW Develop's footer answers a click, also in a frame its window draws twice.
+#[test]
+fn raw_develop_s_buttons_answer_in_a_frame_drawn_twice() {
+    let mut report = Report::new("raw_develop_s_buttons_answer_in_a_frame_drawn_twice");
+    let mut desk = Desk::new(SMALL);
+    desk.draw_twice();
+    for name in ["Open", "Done", "Save Settings\u{2026}", "Load Settings\u{2026}", "Cancel"] {
+        let Some((front, viewport)) = develop(&mut desk, &mut report) else { break };
+        let look = desk.rest(viewport);
+        // The footer comes last.
+        let button = look.parts.iter().rev().find(|part| part.is_control() && part.name == name && part.enabled && part.whole());
+        let Some(button) = button else {
+            report.fault("RAW Develop", &desk.screen, &format!("it has no button {name} to click"));
+            continue;
+        };
+        let before = desk.handed_over();
+        desk.click(viewport, button.shown.center());
+        desk.frames(2);
+        // Open, Done and Cancel put it away; Save Settings and Load Settings ask for a file.
+        if desk.is_open(front) && desk.handed_over() == before {
+            report.fault("RAW Develop", &desk.screen, &format!("a click on {name} does nothing"));
+        }
+        report.checked += 1;
+    }
+    report.finish(desk.frames);
+}

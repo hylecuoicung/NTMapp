@@ -617,7 +617,8 @@ impl Component for FloatingGroup<'_> {
     }
 
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
-        self.chevron = self.chevron_declared && cx.part_activated(CHEVRON).is_some();
+        // NTMapp: in a window of its own a frame's second pass, which has no click, keeps the one the first pass found.
+        self.chevron |= self.chevron_declared && cx.part_activated(CHEVRON).is_some();
         if let Some(mut take) = self.take_drop.take() {
             take(cx);
             self.take_drop = Some(take);

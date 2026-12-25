@@ -30,6 +30,10 @@ const ASKS_LATE: &[(&str, &str)] = &[
     ("layer.smartObjects.editContents", "the contents are open in a tab of their own"),
 ];
 
+/// The dialogs that open a window of their own. The library runs every pass of such a window in one call and answers the
+/// app once, where the main window's dialogs answer in each pass.
+const OWN_WINDOW: [&str; 4] = ["RAW Develop (two raw photos opened)", "edit.preferences.general", "filter.cameraRaw", "filter.vanishingPoint"];
+
 /// What the entries of an open drop-down list are.
 const ENTRIES: &[Role] = &[Role::ListBoxOption, Role::MenuListOption, Role::MenuItem, Role::MenuItemRadio, Role::MenuItemCheckBox];
 
@@ -176,11 +180,13 @@ pub(super) fn able(answers: &[&Part]) -> bool {
     confirming.iter().any(|part| part.enabled && (part.name != "Done" || confirming.len() == 1))
 }
 
-/// Everything the window tells a person in words: where a refusal shows.
+/// Everything the window tells a person in words: where a refusal shows. Without "Preview 40 ms", which RAW Develop says
+/// whenever a preview is done: it is no answer to a key.
 fn told(desk: &mut Desk, viewport: ViewportId) -> HashSet<String> {
     let words = [Role::Label, Role::Heading, Role::Paragraph, Role::Status, Role::Alert];
     let look = desk.look(viewport);
     let mut told: HashSet<String> = look.parts.into_iter().filter(|part| words.contains(&part.role)).map(|part| part.name).collect();
+    told.retain(|text| !(text.starts_with("Preview ") && text.contains(" ms")));
     told.insert(desk.state().ui.status.clone());
     told
 }
@@ -235,10 +241,19 @@ fn enter(desk: &mut Desk, begun: &Begun, touch: Touch, stop: &Stop<'_>, report: 
     }
 }
 
+/// Whether the command `id` opens Preferences: each does at another page, and [`OWN_WINDOW`] names one of them.
+fn opens_preferences(id: &str) -> bool {
+    id.starts_with("edit.preferences.") || id == "file.export.exportPreferences"
+}
+
 /// Presses Esc and Enter in the dialog of `stop`, each after every kind of click there is something for in it.
 pub(super) fn answers(desk: &mut Desk, stop: &Stop<'_>, report: &mut Report) {
     desk.stage(stop.scene, report);
     let Some(begun) = begin(desk, stop, Touch::Nothing, report) else { return };
+    let id = stop.opener.id.as_str();
+    if begun.viewport != ViewportId::ROOT && !OWN_WINDOW.contains(&id) && !opens_preferences(id) {
+        report.fault(&subject(stop.opener), &desk.screen, "it opened a window of its own, and OWN_WINDOW does not name it");
+    }
     let top = desk.part_of(begun.front, &begun.look);
     let touches: Vec<Touch> = Touch::ALL.into_iter().filter(|touch| touch.possible(&begun.look, top)).collect();
     esc(desk, &begun, Touch::Nothing, stop, report);
@@ -251,7 +266,6 @@ pub(super) fn answers(desk: &mut Desk, stop: &Stop<'_>, report: &mut Report) {
             esc(desk, &begun, touch, stop, report);
         }
     }
-    let id = stop.opener.id.as_str();
     if !takes_enter(id) {
         return;
     }
@@ -269,6 +283,29 @@ fn enter_and_esc(part: usize) {
     let openers = share(asking(Desk::new(SMALL).state()), part, PARTS);
     // The dialogs that never open are told by the tests of `dialogs`.
     let (_, frames) = tour(|| Desk::new(SMALL), openers, usize::MAX, &mut report, answers);
+    report.finish(frames);
+}
+
+/// The key counts also in a frame the dialog's own window draws twice, because a photo was read or its preview came.
+#[test]
+fn enter_and_esc_in_a_frame_drawn_twice() {
+    let mut report = Report::new("enter_and_esc_in_a_frame_drawn_twice");
+    let mut openers = asking(Desk::new(SMALL).state());
+    openers.retain(|opener| OWN_WINDOW.contains(&opener.id.as_str()));
+    let desks = || {
+        let desk = Desk::new(SMALL);
+        desk.draw_twice();
+        desk
+    };
+    let (_, frames) = tour(desks, openers, usize::MAX, &mut report, |desk, stop, report| {
+        if desk.window_of(stop.front) == ViewportId::ROOT {
+            report.fault(&subject(stop.opener), &desk.screen, "it opened in the main window");
+        }
+        answers(desk, stop, report);
+    });
+    if report.checked != OWN_WINDOW.len() {
+        report.broken("the dialogs in a window of their own", "one of them did not open");
+    }
     report.finish(frames);
 }
 
