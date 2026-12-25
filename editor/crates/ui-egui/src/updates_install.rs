@@ -1198,4 +1198,198 @@ mod tests {
         assert_eq!(read_result("not json", "0.29.0"), None);
         assert_eq!(read_result(r#"{"kind":"other","ok":true}"#, "0.29.0"), None);
     }
+
+    /// NTMapp: the helper run for real, by the Windows PowerShell of the computer the tests run on.
+    #[cfg(windows)]
+    mod on_windows {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        use std::process::{Child, Stdio};
+        use std::time::{Duration, Instant};
+
+        use super::*;
+
+        const EXE: &str = "pixeldigital-editor.exe";
+        const DATA: &str = DATA_FOLDER;
+
+        fn job(copy: &Portable) -> HelperJob {
+            HelperJob {
+                pid: ended(),
+                kind: Kind::Portable,
+                package: copy.zip.clone(),
+                install_dir: copy.dest.clone(),
+                exe: copy.dest.join(EXE),
+                scope: None,
+                work: copy.work.clone(),
+                version: "0.30.0".into(),
+            }
+        }
+
+        /// Waits for `child`; a helper that hangs (a window nobody answers) is ended and fails the test.
+        fn finish(mut child: Child) -> bool {
+            let started = Instant::now();
+            loop {
+                if let Some(status) = child.try_wait().unwrap() {
+                    return status.success();
+                }
+                if started.elapsed() > Duration::from_secs(150) {
+                    let _ = child.kill();
+                    panic!("the helper hangs");
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        }
+
+        /// A process that has ended, for the app that closed.
+        fn ended() -> u32 {
+            let mut app = craft::update::process::command("cmd.exe").args(["/c", "exit"]).spawn().unwrap();
+            app.wait().unwrap();
+            assert!(!process_runs(app.id()));
+            app.id()
+        }
+
+        fn system(file: &str) -> PathBuf {
+            PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32").join(file)
+        }
+
+        /// A portable copy in a folder with `[ ]`, Vietnamese letters and an apostrophe, a program running from it, and
+        /// the update's zip beside it.
+        struct Portable {
+            _root: tempfile::TempDir,
+            dest: PathBuf,
+            work: PathBuf,
+            zip: PathBuf,
+            cli: PathBuf,
+            running: Child,
+        }
+
+        impl Drop for Portable {
+            fn drop(&mut self) {
+                let _ = self.running.kill();
+                let _ = self.running.wait();
+            }
+        }
+
+        fn portable() -> Portable {
+            let root = tempfile::tempdir().unwrap();
+            let work = root.path().join("work");
+            // Windows' own long name: programs are found by the path they run from.
+            let long = std::fs::canonicalize(root.path()).unwrap();
+            let long = PathBuf::from(long.to_str().unwrap().trim_start_matches(r"\\?\"));
+            let (dest, new) = (long.join("[KH ABC] TVC Tết's").join("Photo app"), root.path().join("new"));
+            for dir in [&work, &dest.join(DATA), &new.join(DATA), &new.join("docs")] {
+                std::fs::create_dir_all(dir).unwrap();
+            }
+            let cli_name = EXE.replace(".exe", "-cli.exe");
+            // the app itself ends at once when it is opened again
+            for dir in [&dest, &new] {
+                std::fs::copy(system("whoami.exe"), dir.join(EXE)).unwrap();
+            }
+            std::fs::write(dest.join("a.txt"), "old").unwrap();
+            std::fs::write(dest.join(DATA).join("settings.txt"), "mine").unwrap();
+            std::fs::write(dest.join("z.txt"), "old").unwrap();
+            let cli = dest.join(&cli_name);
+            std::fs::copy(system("cmd.exe"), &cli).unwrap();
+            std::fs::write(new.join("a.txt"), "new").unwrap();
+            std::fs::write(new.join(&cli_name), "new").unwrap();
+            std::fs::write(new.join("docs").join("b.txt"), "new").unwrap();
+            std::fs::write(new.join(DATA).join("settings.txt"), "theirs").unwrap();
+            std::fs::write(new.join("z.txt"), "new").unwrap();
+            let zip = work.join("update.zip");
+            let pack = format!("Compress-Archive -Path '{}\\*' -DestinationPath '{}'", new.display(), zip.display());
+            assert!(finish(powershell(&["-NoProfile".to_owned(), "-Command".to_owned(), pack]).spawn().unwrap()), "the zip");
+            // it reads commands from a pipe that stays open: it runs until it is ended
+            let running = craft::update::process::command(&cli).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+            assert!(process_runs(running.id()));
+            Portable { _root: root, dest, work, zip, cli, running }
+        }
+
+        fn read(file: &Path) -> String {
+            String::from_utf8_lossy(&std::fs::read(file).unwrap()).into_owned()
+        }
+
+        #[test]
+        fn a_portable_copy_updates_while_its_command_line_program_runs() {
+            let mut copy = portable();
+            assert!(run(&job(&copy)), "the helper ends well: the app was opened again");
+            assert_eq!(read_result(&read(&result_file(&copy.work)), "0.30.0"), Some(Outcome::Updated { version: "0.30.0".into(), restart: false }));
+            for file in ["a.txt", "docs/b.txt", "z.txt"] {
+                assert_eq!(read(&copy.dest.join(file)), "new", "{file}");
+            }
+            assert_eq!(read(&copy.cli), "new", "the program that runs is replaced too");
+            assert_eq!(read(&copy.dest.join(DATA).join("settings.txt")), "mine");
+            assert!(copy.running.try_wait().unwrap().is_none(), "and goes on running");
+
+            // its old file stays while it runs, and goes at a later start
+            let aside = copy.dest.join(REPLACED_FOLDER);
+            assert_eq!(std::fs::read_dir(&aside).unwrap().count(), 1);
+            remove_replaced(&copy.dest);
+            assert!(aside.exists());
+            copy.running.kill().unwrap();
+            copy.running.wait().unwrap();
+            // Windows lets go of an ended program's file a moment later
+            for _ in 0..50 {
+                remove_replaced(&copy.dest);
+                if !aside.exists() {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            panic!("the old file is still there");
+        }
+
+        #[test]
+        fn a_portable_copy_that_cannot_be_updated_is_put_back_and_names_what_runs() {
+            let copy = portable();
+            // open in a program that lets nobody write or rename it (FILE_SHARE_READ only)
+            let held = std::fs::OpenOptions::new().read(true).share_mode(1).open(copy.dest.join("z.txt")).unwrap();
+            run(&job(&copy));
+            drop(held);
+            let Some(Outcome::Failed { error: why, .. }) = read_result(&read(&result_file(&copy.work)), "0.29.0") else {
+                panic!("a failure: {}", read(&result_file(&copy.work)))
+            };
+            assert!(why.contains(copy.cli.file_name().unwrap().to_str().unwrap()), "{why}");
+            for file in ["a.txt", "z.txt"] {
+                assert_eq!(read(&copy.dest.join(file)), "old", "{file}");
+            }
+            assert_eq!(std::fs::metadata(&copy.cli).unwrap().len(), std::fs::metadata(system("cmd.exe")).unwrap().len(), "the old program is back");
+        }
+
+        #[test]
+        fn the_installers_own_answer_reaches_the_next_start() {
+            let root = tempfile::tempdir().unwrap();
+            let work = root.path().join("work [1]");
+            std::fs::create_dir_all(&work).unwrap();
+            let exe = root.path().join(EXE);
+            std::fs::copy(system("whoami.exe"), &exe).unwrap();
+            let package = work.join("missing.msi");
+            assert!(run(&HelperJob {
+                pid: ended(),
+                kind: Kind::Msi,
+                package,
+                install_dir: root.path().into(),
+                exe,
+                scope: Some(MsiScope::PerUser),
+                work: work.clone(),
+                version: "0.30.0".into()
+            }));
+            // 1619: the package can't be opened. msiexec did run, and said so.
+            assert!(
+                matches!(read_result(&read(&result_file(&work)), "0.29.0"), Some(Outcome::InstallerFailed { code: 1619, .. })),
+                "{}",
+                read(&result_file(&work))
+            );
+        }
+
+        /// Runs the helper for `job`; whether it ended without an error.
+        fn run(job: &HelperJob) -> bool {
+            finish(
+                powershell(&powershell_arguments(&helper_script(job, EXE).unwrap()))
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .spawn()
+                    .unwrap(),
+            )
+        }
+    }
 }
