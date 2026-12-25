@@ -25,6 +25,7 @@ pub mod export_tools;
 pub mod graphic_templates;
 pub mod graphics;
 pub mod interchange;
+mod job_media;
 pub mod keyboard;
 mod keyframe_move;
 pub mod marker_color_commands;
@@ -255,6 +256,11 @@ pub trait Services: Send + Sync {
     fn file_loader(&self) -> Option<filmcraft_media::sequence::FrameLoader> {
         None
     }
+    /// NTMapp: how long an export, a preview render or a proxy waits for a file it can't read (a drive
+    /// or the network that dropped out) before it stops. Monitors don't wait.
+    fn read_patience(&self) -> std::time::Duration {
+        std::time::Duration::from_secs(10)
+    }
     /// Exports are encoded in memory and handed to [`Services::write_file`] (hosts without a
     /// filesystem, e.g. the web: the file is then offered as a download). Otherwise they stream
     /// to the output path.
@@ -380,8 +386,9 @@ impl PartialEq for DisplayPeer {
     }
 }
 
-/// Label, project snapshot, originating command, and the matching other snapshot for a display-only step.
-pub type HistoryStep = (String, Arc<Project>, Option<String>, Option<DisplayPeer>);
+/// Label, project snapshot, originating command, the matching other snapshot for a display-only step,
+/// and (NTMapp) the sequence that was active when that snapshot was left.
+pub type HistoryStep = (String, Arc<Project>, Option<String>, Option<DisplayPeer>, Option<ItemId>);
 
 /// What [`Session::roll_back`] returns to.
 struct Checkpoint {
@@ -514,6 +521,10 @@ pub struct EditorState {
     /// from: their Position is in its pixels.
     #[serde(skip)]
     pub clipboard_frame: (u32, u32),
+    /// NTMapp: frame rate of the sequence the clips or captions on the clipboard come from: their cuts are
+    /// on its frames.
+    #[serde(skip)]
+    pub clipboard_rate: FrameRate,
     pub default_video_transition: String,
     pub default_audio_transition: String,
     /// Selected edit points (trim mode).
@@ -755,6 +766,9 @@ pub enum JobKind {
     Preview,
     /// An audio preview render.
     AudioPreview,
+    /// NTMapp: copies made of the project's media: proxies, transcodes, the Project Manager's. Listed as
+    /// "other", as before.
+    Media,
     /// Any other job.
     #[default]
     Other,
@@ -789,7 +803,7 @@ impl Job {
                 JobKind::Queue => "queue",
                 JobKind::Preview => "preview",
                 JobKind::AudioPreview => "audioPreview",
-                JobKind::Other => "other",
+                JobKind::Media | JobKind::Other => "other",
             },
             "progress": self.progress.fraction(),
             // seconds left at the job's recent speed; null until it can tell
@@ -1313,7 +1327,8 @@ impl Session {
         self.note_transcript_changes(&old);
         // in `one_undo_step`, only the project from before its first edit is kept
         if self.history.one_step_from.is_none_or(|n| self.history.undo.len() <= n) {
-            self.history.undo.push((label.to_string(), old, self.command_origin.clone(), display_only.then(|| DisplayPeer(Arc::downgrade(&self.project)))));
+            let peer = display_only.then(|| DisplayPeer(Arc::downgrade(&self.project)));
+            self.history.undo.push((label.to_string(), old, self.command_origin.clone(), peer, self.state.active_sequence));
             if self.history.undo.len() > self.history.limit {
                 self.history.undo.remove(0);
             }
@@ -1360,11 +1375,11 @@ impl Session {
         // a panic inside the group must not leave the history unlimited: restore, then let it go on
         let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(self)));
         self.history.limit = limit;
-        let first = self.history.undo.get(undo).map(|e| (e.1.clone(), e.2.clone()));
+        let first = self.history.undo.get(undo).map(|e| (e.1.clone(), e.2.clone(), e.4));
         match (r, first) {
-            (Ok(Ok(v)), Some((first, origin))) => {
+            (Ok(Ok(v)), Some((first, origin, active))) => {
                 self.history.undo.truncate(undo);
-                self.history.undo.push((label.to_string(), first, origin, None));
+                self.history.undo.push((label.to_string(), first, origin, None, active));
                 if self.history.undo.len() > limit {
                     self.history.undo.remove(0);
                 }
@@ -1454,17 +1469,17 @@ impl Session {
         let mut earliest = None;
         let mut n = 0;
         while self.undo_mark() != mark {
-            let Some((_, prev, _, _)) = self.history.undo.pop() else { break };
-            earliest = Some(prev);
+            let Some((_, prev, _, _, active)) = self.history.undo.pop() else { break };
+            earliest = Some((prev, active));
             n += 1;
         }
-        if let Some(prev) = earliest {
+        if let Some((prev, active)) = earliest {
             let cur = std::mem::replace(&mut self.project, prev);
             self.note_transcript_changes(&cur);
             self.take_latest_reads();
             self.fix_media_after_history_change(None, &cur);
             self.history.merge_key = None;
-            self.fix_state();
+            self.fix_state_from(active);
             self.bump();
         }
         n
@@ -1538,8 +1553,9 @@ impl Session {
         Some(label)
     }
 
-    fn restore_history_step(&mut self, (label, snapshot, origin, display_peer): HistoryStep) -> HistoryStep {
+    fn restore_history_step(&mut self, (label, snapshot, origin, display_peer, active): HistoryStep) -> HistoryStep {
         self.history.merge_key = None;
+        let left = self.state.active_sequence;
         let cur = std::mem::replace(&mut self.project, snapshot);
         self.note_transcript_changes(&cur);
         // A display-only step can reuse frames while both snapshots still match. A newer media
@@ -1548,9 +1564,9 @@ impl Session {
         self.take_latest_reads();
         self.fix_media_after_history_change(origin.as_deref(), &cur);
         let restored = restored.filter(|peer| peer.0.as_ptr() == Arc::as_ptr(&self.project));
-        self.fix_state();
+        self.fix_state_from(active);
         self.bump_edit(restored.is_some());
-        (label, cur, origin, restored)
+        (label, cur, origin, restored, left)
     }
 
     /// Count a change for every item whose transcript differs between `before` and the current
@@ -1592,6 +1608,12 @@ impl Session {
 
     /// Drop dangling references after undo/redo/delete.
     pub fn fix_state(&mut self) {
+        self.fix_state_from(None);
+    }
+
+    /// [`Session::fix_state`]. NTMapp: when the active sequence is gone (New Sequence undone), `active`, the
+    /// one that was edited in the project as it is now, opens again; without it the last tab does.
+    fn fix_state_from(&mut self, active: Option<ItemId>) {
         let p = self.project.clone();
         if let Some(m) = self.state.selected_mask {
             let ok =
@@ -1608,7 +1630,8 @@ impl Session {
         if let Some(s) = self.state.active_sequence
             && p.sequence(s).is_none()
         {
-            self.state.active_sequence = p.sequences().next().map(|i| i.id);
+            let mut open = active.into_iter().chain(self.state.open_sequences.iter().rev().copied());
+            self.state.active_sequence = open.find(|s| p.sequence(*s).is_some()).or_else(|| p.sequences().next().map(|i| i.id));
         }
         self.state.open_sequences.retain(|s| p.sequence(*s).is_some());
         self.state.timeline_views.retain(|s, _| p.sequence(*s).is_some());
@@ -1848,11 +1871,15 @@ mod dolby_vision_tests;
 #[cfg(test)]
 mod essential_sound_tests;
 #[cfg(test)]
+mod exchange_tests;
+#[cfg(test)]
 mod explicit_targets_tests;
 #[cfg(test)]
 mod export_tests;
 #[cfg(test)]
 mod file_tests;
+#[cfg(test)]
+mod frame_grid_tests;
 #[cfg(test)]
 mod gap_selection_tests;
 #[cfg(test)]
@@ -1879,6 +1906,9 @@ mod masks_tests;
 mod media_browser_tests;
 #[cfg(test)]
 mod media_test_util;
+
+#[cfg(test)]
+mod job_media_tests;
 #[cfg(test)]
 mod media_watch_tests;
 #[cfg(test)]

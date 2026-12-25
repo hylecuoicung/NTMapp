@@ -62,10 +62,17 @@ pub(crate) fn placement_store(settings: Option<&std::path::Path>) -> Option<Arc<
 }
 
 /// Installs the runtime on `ctx` with `fonts`, the root window's decided `frame` (`None` where
-/// the platform decides none) and the window placement store of the settings folder `settings`
-/// ([`placement_store`]), unless it is there already (`setup_window` again for the same context).
+/// the platform decides none), the window placement store of the settings folder `settings`
+/// ([`placement_store`]) and the window system `windows` (`None`: the platform's own, which lists
+/// no monitors), unless it is there already (`setup_window` again for the same context).
 /// Only `theme::install_runtime` calls it.
-pub(crate) fn install(ctx: &egui::Context, fonts: &UiFonts<'_>, frame: Option<Decision>, settings: Option<&std::path::Path>) {
+pub(crate) fn install(
+    ctx: &egui::Context,
+    fonts: &UiFonts<'_>,
+    frame: Option<Decision>,
+    settings: Option<&std::path::Path>,
+    windows: Option<Arc<dyn WindowSystem>>,
+) {
     // The wheel zooms with the canvas's own keys and scrolls sideways with Shift or Command, as
     // PhotoCraft's input always has.
     let wheel = WheelModifiers::new(egui::Modifiers::NONE, egui::Modifiers::SHIFT | egui::Modifiers::COMMAND);
@@ -73,7 +80,8 @@ pub(crate) fn install(ctx: &egui::Context, fonts: &UiFonts<'_>, frame: Option<De
     // Only a window the platform decided a frame for has a desktop behind it. A headless context (integration tests,
     // benches, the web) gets none: otherwise the held buttons Windows reports (no real button is down) end every
     // scripted press as a lost release.
-    let desktop: Arc<dyn WindowSystem> = if frame.is_some() { Arc::new(Desktop) } else { Arc::new(NoWindows) };
+    // NTMapp: from upstream #24954. A window system the caller gives (the desktop app's lists the connected monitors, #13599) is used as given.
+    let desktop: Arc<dyn WindowSystem> = windows.unwrap_or_else(|| if frame.is_some() { Arc::new(Desktop) } else { Arc::new(NoWindows) });
     // The same goes for the OS's appearance: a headless context starts no desktop watcher. Each watcher has a worker
     // thread, and a test binary that runs every test in one process (plain `cargo test` on FreeBSD and Windows) would
     // otherwise keep one per context until it can spawn no more threads.
@@ -157,6 +165,9 @@ pub struct Framework {
     /// The brush-tip step key held down, so the runtime keeps key repeats on through the idle passes
     /// before the OS repeat starts ([`brush_shortcut_repeats`](crate::shortcut_dispatch::brush_shortcut_repeats)).
     pub(crate) brush_step_held: Option<egui::Key>,
+    /// NTMapp: this frame's Escape is for a field outside a dialog, which gives the keyboard up with it
+    /// ([`escape_leaves`](crate::field_keys::escape_leaves)).
+    pub(crate) escape_leaves_fields: bool,
     /// The suite's theme selection, shared with the other Craft apps.
     suite: SuiteClient,
     /// The theme slots and mode as PhotoCraft's preferences and the suite last agreed on them.
@@ -323,7 +334,7 @@ impl Default for Framework {
 
 fn build_host(sections: &Arc<PrefSections>, lang: &str, files: Option<&Arc<dyn Files>>) -> Host {
     let i18n = i18n::framework_i18n();
-    let mut builder = Host::builder(AppInfo { id: "photocraft", name: "PhotoCraft", version: env!("CARGO_PKG_VERSION") })
+    let mut builder = Host::builder(AppInfo { id: "photocraft", name: ntm_brand::photo::PRODUCT, version: env!("CARGO_PKG_VERSION") })
         .i18n(Arc::clone(i18n))
         .settings(Arc::clone(sections) as Arc<dyn SectionStore>)
         .jobs(craft::host::default_jobs());
@@ -373,6 +384,7 @@ impl Framework {
             refused: false,
             delivered: Vec::new(),
             brush_step_held: None,
+            escape_leaves_fields: false,
             suite: SuiteClient::memory(),
             synced: None,
             synced_rev: None,
@@ -426,6 +438,7 @@ impl Framework {
         // Read each frame, so a preference change shows at once.
         root.canvas_pattern = session.prefs().interface.show_canvas_dots;
         root.shortcuts_repeat = shortcuts_repeat;
+        root.escape_leaves_fields = self.escape_leaves_fields;
         // Framework tooltips do not consult the egui style delay used by legacy controls.
         root.tooltips = session.prefs().interface.show_tooltips && session.prefs().tools.show_tooltips;
         root.values.set(craft::ui::canvas::ShowReadouts(session.prefs().tools.show_transformation_values));
@@ -905,8 +918,11 @@ impl SectionStore for PrefSections {
 #[cfg(test)]
 pub(crate) fn close_path_frame(app: &mut PhotocraftApp, input: egui::RawInput) -> egui::FullOutput {
     let ctx = app.ctx().clone();
-    install(&ctx, &UiFonts::new(&craft::ui::fonts::I18nScripts), None, None);
-    ctx.run_ui(input, |ui| embed::logic(ui.ctx(), || crate::discard_ui::close_decision(app)))
+    install(&ctx, &UiFonts::new(&craft::ui::fonts::I18nScripts), None, None, None);
+    ctx.run_ui(input, |ui| {
+        embed::logic(ui.ctx(), || crate::discard_ui::close_decision(app));
+        crate::discard_ui::lapse_permission(app);
+    })
 }
 
 /// Builds a kittest harness over the app whose every pass runs the app's frame hooks (`raw_input_hook` before it,

@@ -33,9 +33,10 @@ Không tự cắt tiếng hô bằng `transcript.extract` hay bằng thời gian
 
 1. **Chạy thử:** `transcript.trimTakes` với `{"dryRun": true}`. Chưa có gì bị cắt. Đọc kết quả:
    - `clips[].kept`: các đoạn sẽ giữ của từng clip (`text`, và chỉ số chữ `from`, `to`). `removed`: phần sẽ bỏ.
-   - `unsure`: tiếng "cắt", "dừng", "cut"… nằm giữa cảnh, có thể là lời thoại. Lệnh không cắt ở đó.
+   - `unsure`: chữ còn để lại vì chưa chắc là lời thoại hay tiếng của ê-kíp: tiếng "cắt", "dừng", "chuẩn bị"… dính với câu, hoặc chữ đầu của một đoạn không nằm giữa hai tiếng hô. Lệnh không cắt ở đó. Đọc `context` của từng chữ; nếu đúng là tiếng hô thì cắt bằng `keep`.
    - `untouched`: clip không nhận ra tiếng hô nào. Đọc chữ của clip đó bằng `transcript.inspect`: Whisper có thể đã viết tiếng hô theo kiểu khác (ví dụ "ắc xừn", "ách sừn", "kắt").
    - `calls`: các từ lệnh đang coi là tiếng hô (`start` bắt đầu, `ready` chuẩn bị, `end` kết thúc).
+   - `warnings`: track đang khóa đứng yên khi các track khác khép lại. Nếu track khóa có tiếng thoại hoặc hình của chính các take thì lệnh báo lỗi và không cắt gì: hỏi người dùng rồi mở khóa track đó.
    - `note`: clip có tiếng hô nhưng không có chữ nào ở giữa (take không lời, hoặc take bỏ dở). Lệnh để nguyên clip đó.
 2. **Sửa rồi chạy thử lại** cho tới khi `kept` và `removed` đúng:
    - Whisper viết tiếng hô kiểu khác: truyền `"start"`, `"ready"` hoặc `"end"` gồm các từ trong `calls` cộng thêm kiểu viết mới. Danh sách truyền vào thay cho danh sách có sẵn.
@@ -103,8 +104,10 @@ Chỉ áp dụng cho phỏng vấn, vlog… Với cảnh diễn, khoảng lặng
 
 Bản dựng này sẽ sang Premiere Pro để editor hoàn thiện.
 
-- **Premiere XML mang theo được:** cắt ghép, track, marker, nhãn màu clip, chuyển cảnh kiểu Cross Dissolve, Scale/Position/Rotation (Motion), Opacity, tốc độ (Time Remap), Audio Levels, Pan.
-- **Bị mất hoặc không dùng được trong Premiere:** chỉnh màu (Lumetri), title và các hiệu ứng khác.
+- **Premiere XML mang theo được:** cắt ghép, track, marker, nhãn màu clip, chuyển cảnh kiểu Cross Dissolve, Scale/Position/Rotation (Motion), Scale to Frame Size (ghi thành số Scale), Opacity, tốc độ và phát ngược cho cả hình lẫn tiếng (Time Remap), sequence lồng nhau, Audio Levels và Pan của clip, Mute của track, âm lượng track (cộng vào Audio Levels của các clip).
+- **Bị mất hoặc không dùng được trong Premiere:** chỉnh màu (Lumetri), title và các hiệu ứng khác; tốc độ thay đổi bằng keyframe; Pan, hiệu ứng và automation của track và của Mix; Solo; tùy chọn Maintain Audio Pitch; các kênh ngoài trái và phải của file 5.1.
+- **Caption (phụ đề)** không nằm trong XML: lệnh xuất ghi thêm file `.srt` cạnh XML. Báo cho người dùng để họ import cả file đó vào Premiere.
+- Sau khi xuất, đọc mục `report` trong kết quả: nó liệt kê những gì XML không mang theo. Nói lại cho người dùng.
 
 Cách làm:
 
@@ -117,7 +120,7 @@ Cách làm:
 - Lưu project (`file.save`, hoặc `file.saveAs` nếu chưa có tên) vào thư mục người dùng chỉ định.
 - Xuất Premiere XML (`file.exportPremiere`) cùng thư mục, cùng tên với project.
 - Báo cáo ngắn cho người dùng:
-  - đường dẫn hai file;
+  - đường dẫn hai file, và file `.srt` nếu có caption;
   - đã cắt những gì;
   - đã chọn take nào và vì sao;
   - danh sách marker Yellow cần người kiểm tra, gồm các điểm cắt không có khoảng lặng giữa tiếng hô và lời thoại.

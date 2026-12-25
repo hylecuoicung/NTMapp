@@ -7,8 +7,9 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::Sender;
 
-use egui::{Rect, ViewportCommand, ViewportEvent, ViewportId, pos2};
+use egui::{Event, Key, Modifiers, Rect, ViewportCommand, ViewportEvent, ViewportId, pos2};
 use egui_kittest::Harness;
+use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use filmcraft_engine::export_tools::{QueueItem, QueueStatus};
 use filmcraft_engine::{Job, JobKind, Session};
 use filmcraft_export::Progress;
@@ -67,6 +68,13 @@ impl Driver {
         let r = self.call("ui.key", json!({"key": key}));
         assert_eq!(r["ok"], true, "{r}");
         self.frames(3);
+    }
+
+    /// A key of the window itself going down (`pressed`) or up. Those are the keys a job holds back; the ones of
+    /// `ui.key` join the input behind that place.
+    fn window_key(&mut self, key: Key, pressed: bool) {
+        self.harness.input_mut().events.push(Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE });
+        self.frames(2);
     }
 
     fn click(&mut self, id: &str) {
@@ -225,6 +233,74 @@ fn cancel_stops_the_queued_exports_too() {
     assert_eq!(q.items.iter().map(|i| i.status).collect::<Vec<_>>(), [QueueStatus::Encoding, QueueStatus::Cancelled, QueueStatus::Cancelled]);
 }
 
+/// NTMapp: a preview render or a proxy that failed closed its dialog as a finished one does. A job the
+/// user cancelled needs no message, and one whose footage was damaged lists the places.
+#[test]
+fn a_job_that_fails_says_why() {
+    let mut d = Driver::new();
+    let mut id = 909;
+    let mut end = |kind: JobKind, result: Result<filmcraft_export::Report, String>| {
+        id += 1;
+        let progress = d.start_job(id, "Rendering 1 preview segment", 60, kind);
+        *d.app().session.jobs.last().unwrap().result.lock().unwrap() = Some(result);
+        progress.finished.store(true, Ordering::Relaxed);
+        d.frames(4);
+        let (left, shown) = (d.ids("jobDialog."), d.ids("export."));
+        assert!(left.is_empty(), "{kind:?}: {left:?} {shown:?}");
+        if !shown.is_empty() {
+            d.key("Enter");
+            assert!(d.ids("export.failed").is_empty() && d.ids("export.notes").is_empty(), "Enter closes the message");
+            // Enter is Render Effects In to Out too
+            assert_eq!(d.app().session.jobs.last().unwrap().id, id, "{kind:?}: Enter does nothing behind the message");
+        }
+        shown.into_iter().filter(|id| id.ends_with(".ok")).collect::<Vec<_>>()
+    };
+    for kind in [JobKind::Preview, JobKind::AudioPreview, JobKind::Media] {
+        assert_eq!(end(kind, Err("a.mov could not be read at 00:00:02:00".into())), ["export.failed.ok"], "{kind:?}");
+        assert!(end(kind, Err("cancelled".into())).is_empty(), "{kind:?}");
+        assert!(end(kind, Ok(Default::default())).is_empty(), "{kind:?}");
+        let place = filmcraft_export::Damage {
+            item: 1,
+            name: "a.mov".into(),
+            path: "/a.mov".into(),
+            kind: "video",
+            start: "00:00:01:00".into(),
+            end: "00:00:01:12".into(),
+            start_seconds: 1.0,
+            end_seconds: 1.5,
+        };
+        let report = filmcraft_export::Report { damaged: vec![place], ..Default::default() };
+        assert_eq!(end(kind, Ok(report)), ["export.notes.ok"], "{kind:?}");
+    }
+}
+
+/// NTMapp: a queue left to run by itself tells of all that failed in one message, at its end.
+#[test]
+fn a_queue_tells_of_its_failed_exports_once() {
+    let mut d = Driver::new();
+    let s = &mut d.app_mut().session;
+    let (sequence, project) = (s.state.active_sequence.unwrap(), s.project.clone());
+    let item = |id, status| QueueItem {
+        id,
+        sequence,
+        sequence_name: "Main".into(),
+        preset: String::new(),
+        settings: filmcraft_export::ExportSettings { path: format!("/{id}.mp4"), ..Default::default() },
+        status,
+        job: None,
+        error: (status == QueueStatus::Failed).then(|| "disk full".into()),
+        reached: None,
+        project: project.clone(),
+    };
+    s.export_queue.items = vec![item(1, QueueStatus::Failed), item(2, QueueStatus::Cancelled), item(3, QueueStatus::Failed)];
+    d.frames(4);
+    assert_eq!(d.ids("export.failed.ok"), ["export.failed.ok"]);
+    d.snapshot("failed");
+    d.key("Enter");
+    d.frames(4);
+    assert!(d.ids("export.failed").is_empty(), "one message for both");
+}
+
 #[test]
 fn other_jobs_keep_to_the_status_bar() {
     let mut d = Driver::new();
@@ -264,6 +340,67 @@ fn closing_the_window_during_a_job_asks_first() {
     // that close goes through
     d.close_window();
     assert!(!d.sent(&ViewportCommand::CancelClose), "{:?}", d.window);
+}
+
+/// The question a quit asks is answered with the keys of any dialog: Enter takes its default answer, and Tab with
+/// Space the other one.
+#[test]
+fn the_quit_question_is_answered_from_the_keyboard() {
+    let mut d = Driver::new();
+    let progress = d.start_job(909, "Export cut.mp4", 60, JobKind::Export);
+    let press = |d: &mut Driver, key: Key| {
+        d.window_key(key, true);
+        d.window_key(key, false);
+    };
+    // without the question Enter answers nothing
+    press(&mut d, Key::Enter);
+    assert!(!progress.cancel.load(Ordering::Relaxed));
+    d.close_window();
+    assert_eq!(d.ids("jobDialog.quit"), ["jobDialog.quit"]);
+    press(&mut d, Key::Enter);
+    assert!(d.ids("jobDialog.quit").is_empty(), "Enter is Keep Working");
+    assert!(!progress.cancel.load(Ordering::Relaxed), "the export goes on");
+    d.close_window();
+    let on_quit = |d: &Driver| d.harness.query_all_by_label("Quit").any(|node| node.accesskit_node().is_focused());
+    for _ in 0..6 {
+        if on_quit(&d) {
+            break;
+        }
+        press(&mut d, Key::Tab);
+    }
+    assert!(on_quit(&d), "Tab reaches Quit");
+    press(&mut d, Key::Space);
+    assert!(progress.cancel.load(Ordering::Relaxed), "Space presses it");
+}
+
+/// Enter starts a render (Render Effects In to Out) and is let go while the render runs. It must not count as held
+/// from then on: its next press would be a repeat, which confirms no dialog. Alt let go during a job must not either:
+/// the wheel would zoom the Timeline without it.
+#[test]
+fn a_key_let_go_during_a_job_is_not_held_after_it() {
+    let mut d = Driver::new();
+    // the job stands for the render that Enter would start
+    d.app_mut().session.shortcuts.clear("sequence.renderEffectsInToOut", None, None).unwrap();
+    d.frames(2);
+    let hold_through_a_job = |d: &mut Driver, id: u64, key: Key| {
+        d.window_key(key, true);
+        let progress = d.start_job(id, "Rendering 1 preview segment", 60, JobKind::Preview);
+        d.window_key(key, false);
+        progress.finished.store(true, Ordering::Relaxed);
+        d.frames(3);
+        assert!(d.ids("jobDialog.").is_empty());
+        assert!(!d.harness.ctx.input(|i| i.key_down(key)), "{key:?} still counts as held");
+    };
+    hold_through_a_job(&mut d, 910, Key::Enter);
+    let clip = d.app().session.active_sequence().unwrap().video_tracks[0].items[0].id.0;
+    d.call("engine.execute", json!({"command": "timeline.select", "params": {"clips": [clip]}}));
+    d.call("ui.menu.invoke", json!({"id": "clip.speedDuration"}));
+    d.frames(3);
+    assert_eq!(d.ids("speedDuration.ok"), ["speedDuration.ok"]);
+    d.window_key(Key::Enter, true);
+    assert!(d.ids("speedDuration.ok").is_empty(), "the first Enter after the render confirms a dialog");
+    d.window_key(Key::Enter, false);
+    hold_through_a_job(&mut d, 911, Key::AltLeft);
 }
 
 #[test]

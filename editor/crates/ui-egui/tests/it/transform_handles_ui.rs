@@ -582,6 +582,39 @@ fn clear_in_effect_controls_removes_a_shown_transition() {
     assert!(clips > 1, "the clips stay");
 }
 
+/// NTMapp: after a click on the box of the Transform effect or of Corner Pin the arrows move the box; after one on the
+/// Motion box they step frames, as in Premiere.
+#[test]
+fn arrows_move_the_transform_and_corner_pin_boxes_and_step_frames_after_the_motion_box() {
+    let mut d = Driver::demo();
+    let (clip, _) = d.first_clip();
+    d.exec("effects.setParam", json!({"clip": clip, "effect": "motion", "param": "scale", "value": 50.0}));
+    d.exec("effects.apply", json!({"clips": [clip], "effect": "transform"}));
+    d.exec("effects.apply", json!({"clips": [clip], "effect": "corner_pin"}));
+    d.exec("effects.setParam", json!({"clip": clip, "effect": "corner_pin", "param": "upper_left", "value": [10.0, 10.0]}));
+    let step = d.app().session.sequence_rate().frame_duration();
+    for (effect, param, control) in
+        [("transform", "position", "program.transform"), ("corner_pin", "upper_left", "program.cornerPin"), ("motion", "position", "program.transform")]
+    {
+        d.exec("effects.select", json!({"clip": clip, "effect": effect}));
+        d.frames(3);
+        // with the mouse: a click by a script picks the corner as a key would, and the arrows then move the corner alone
+        let (x, y) = d.center(&format!("{control}.handle.0"));
+        d.ok("ui.click", json!({"x": x, "y": y}));
+        d.frames(2);
+        let (at, playhead) = (d.point(clip, effect, param), d.app().session.playhead());
+        d.ok("ui.key", json!({"key": "Right"}));
+        d.frames(3);
+        let (now, then) = (d.point(clip, effect, param), d.app().session.playhead());
+        if effect == "motion" {
+            assert_eq!((now, then), (at, playhead + step), "Motion: Right steps a frame and moves nothing");
+        } else {
+            assert_eq!(then, playhead, "{effect}: the playhead stays");
+            assert!(now.0 > at.0 && (now.1 - at.1).abs() < 1e-6, "{effect}: Right moves the box: {at:?} → {now:?}");
+        }
+    }
+}
+
 /// Corner Pin gets a handle on each corner while it is the selected effect, on the corners of the
 /// picture; dragging one moves only that corner, and dragging inside the outline moves all four,
 /// each drag in one undo step (#776).

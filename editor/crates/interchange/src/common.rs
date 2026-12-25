@@ -393,6 +393,24 @@ pub(crate) fn base_item(p: &Project, id: ItemId) -> ItemId {
     cur
 }
 
+/// NTMapp: every item an export of `sequence` writes: itself, what its clips play, and what that is
+/// made of in turn.
+pub(crate) fn used_items(p: &Project, sequence: ItemId) -> std::collections::BTreeSet<ItemId> {
+    let mut used = std::collections::BTreeSet::new();
+    let mut pending = vec![sequence];
+    while let Some(id) = pending.pop() {
+        if !used.insert(id) {
+            continue;
+        }
+        match p.item(id).map(|i| &i.kind) {
+            Some(ItemKind::Sequence(seq)) => pending.extend(seq.all_tracks().flat_map(|t| &t.items).map(|c| c.item)),
+            Some(ItemKind::Subclip { parent, .. }) => pending.push(*parent),
+            _ => {}
+        }
+    }
+    used
+}
+
 /// How an export report names a clip whose source is a graphic (title) or an adjustment layer,
 /// which most interchange formats cannot carry: `graphic clip "Title" at frame 48`. `None` for
 /// every other clip. A lost title must be named, not folded into a count.
@@ -533,7 +551,8 @@ impl Builder {
             effects: match kind {
                 TrackKind::Video => effect::intrinsic_video(),
                 TrackKind::Audio => effect::intrinsic_audio(),
-            },
+            }
+            .into(),
             markers: Vec::new(),
             gain_db: 0.0,
             frame_hold: None,

@@ -30,6 +30,25 @@ fn temp_dir(name: &str) -> std::path::PathBuf {
     dir
 }
 
+/// NTMapp: undoing New Sequence opened the first sequence of the project, not the one that was edited.
+#[test]
+fn undoing_a_new_sequence_goes_back_to_the_one_that_was_open() {
+    let (mut s, [main, b, c]) = three_tabs();
+    for (command, open) in [("file.newSequence", b), ("file.newSequence", main), ("sequence.simplify", main)] {
+        s.execute("sequence.open", json!({"item": open.0})).unwrap();
+        s.execute(command, json!({"name": "Mistake"})).unwrap();
+        let new = s.state.active_sequence.unwrap();
+        assert!(![main, b, c].contains(&new), "{command} opens the new sequence");
+        s.execute("edit.undo", json!({})).unwrap();
+        assert_eq!(s.state.active_sequence, Some(open), "undo of {command}");
+        // an undo that takes no sequence away leaves the one that is open now
+        s.execute("edit.redo", json!({})).unwrap();
+        s.execute("sequence.open", json!({"item": c.0})).unwrap();
+        s.execute("edit.undo", json!({})).unwrap();
+        assert_eq!(s.state.active_sequence, Some(c), "{command}");
+    }
+}
+
 #[test]
 fn close_others_keeps_one_tab_and_shows_it() {
     let (mut s, [main, b, c]) = three_tabs();

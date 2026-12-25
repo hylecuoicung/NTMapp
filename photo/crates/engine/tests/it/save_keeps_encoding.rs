@@ -50,6 +50,29 @@ fn a_jpeg_saves_at_its_own_quality() {
     assert_eq!(jpeg_quality(&saved), Some(100));
 }
 
+/// NTMapp: a JPEG with full colour keeps it at any quality, and every document has it above half quality (Quality 6).
+#[test]
+fn a_jpeg_saves_with_its_own_or_better_colour() {
+    let encoded = |format, jpeg_quality, jpeg_chroma_subsampling| {
+        photocraft_codecs::encode(&photo(), format, &EncodeOptions { jpeg_quality, jpeg_chroma_subsampling, ..Default::default() }).unwrap()
+    };
+    let png = encoded(Format::Png, 90, true);
+    for (name, bytes, params, full) in [
+        ("full.jpg", encoded(Format::Jpeg, 40, false), json!({}), true),
+        ("full.jpg", encoded(Format::Jpeg, 95, false), json!({"quality": 1}), true),
+        ("half.jpg", encoded(Format::Jpeg, 40, true), json!({}), false),
+        ("half.jpg", encoded(Format::Jpeg, 90, true), json!({}), true),
+        ("half.jpg", encoded(Format::Jpeg, 90, true), json!({"quality": 5}), false),
+        ("new.png", png.clone(), json!({}), true),
+        ("new.png", png.clone(), json!({"quality": 12}), true),
+        ("new.png", png.clone(), json!({"quality": 6}), true),
+        ("new.png", png, json!({"quality": 5}), false),
+    ] {
+        let (_, saved) = open_and_save(name, &bytes, "colour.jpg", params.clone());
+        assert_eq!(photocraft_io::file_encoding(&saved).jpeg_full_chroma, Some(full), "{name} saved with {params}");
+    }
+}
+
 #[test]
 fn a_webp_stays_lossy_or_lossless() {
     let lossy = photocraft_codecs::encode(&photo(), Format::WebP, &EncodeOptions { webp_lossless: false, webp_quality: 60, ..Default::default() }).unwrap();

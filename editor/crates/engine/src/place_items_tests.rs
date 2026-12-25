@@ -164,3 +164,53 @@ fn a_panic_in_a_group_rolls_back_and_keeps_the_history_limit() {
     assert_eq!(s.history.undo.len(), steps);
     assert_eq!(s.project.to_json(), before);
 }
+
+/// NTMapp: the most copies of the project there were at any time while `f` ran, seen from another
+/// thread: each of them holds the sequence `held`, which `f` leaves alone.
+fn most_copies(held: &std::sync::Arc<filmcraft_project::Sequence>, f: impl FnOnce()) -> usize {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+    let before = Arc::strong_count(held);
+    let done = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        let watch = scope.spawn(|| {
+            let mut most = 0;
+            while !done.load(Relaxed) {
+                most = most.max(Arc::strong_count(held));
+                std::hint::spin_loop();
+            }
+            most
+        });
+        f();
+        done.store(true, Relaxed);
+        watch.join().unwrap().saturating_sub(before)
+    })
+}
+
+/// NTMapp: 300 clips dropped on the timeline, or made into a sequence, were 300 undo steps until the
+/// last one was in, each with the whole timeline: 5 GB for 1000 clips.
+#[test]
+fn many_items_never_need_a_copy_of_the_project_each() {
+    let (mut s, items) = three();
+    let demo = s.project.items.values().find_map(|i| match &i.kind {
+        filmcraft_project::ItemKind::Sequence(q) if Some(i.id) != s.state.active_sequence => Some(q.clone()),
+        _ => None,
+    });
+    let demo = demo.expect("the demo project's own sequence");
+    let list: Vec<u64> = items.iter().cycle().take(300).map(|i| i.0).collect();
+    for (command, params) in [("timeline.place", json!({"items": list, "time": 0})), ("file.newSequence", json!({"fromItems": list}))] {
+        let (steps, before) = (s.history.undo.len(), s.project.clone());
+        let most = most_copies(&demo, || {
+            s.execute(command, params).unwrap();
+        });
+        assert_eq!(ends(&s).len(), 300, "{command}");
+        assert_eq!(s.history.undo.len(), steps + 1, "{command}");
+        assert!(most < 20, "{command}: {most} copies of the project at once");
+        // the step is exact: Undo and Redo give the project from before and after it
+        let after = s.project.clone();
+        s.undo();
+        assert_eq!(*s.project, *before, "{command}");
+        s.redo();
+        assert_eq!(*s.project, *after, "{command}");
+    }
+}

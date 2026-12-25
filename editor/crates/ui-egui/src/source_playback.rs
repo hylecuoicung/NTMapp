@@ -9,6 +9,7 @@ use filmcraft_render::SourceProvider;
 use filmcraft_time::Tick;
 use serde_json::json;
 
+use crate::audio::AUDIO_WAKES;
 use crate::{AUDIO_RETRY_S, AUDIO_STALL_S, FilmcraftApp, Playback, shuttle};
 
 #[derive(Default)]
@@ -186,6 +187,18 @@ impl FilmcraftApp {
     }
 
     fn start_source_audio(&mut self, now: f64) {
+        let format = |app: &Self| app.audio.as_ref().map(|a| (a.sample_rate(), a.channels()));
+        let mixed_for = format(self);
+        self.open_source_audio(now);
+        // NTMapp: the output was changed to one of another rate: mix again for it, as
+        // `FilmcraftApp::start_audio` does.
+        if !self.source_playback.clock.audio_clock && format(self) != mixed_for {
+            self.open_source_audio(now);
+        }
+    }
+
+    fn open_source_audio(&mut self, now: f64) {
+        self.source_playback.clock.audio_late = None;
         self.source_playback.clock.audio_clock = false;
         if (self.source_playback.clock.speed - 1.0).abs() > 1e-9 {
             if let Some(audio) = self.audio.as_mut() {
@@ -317,6 +330,25 @@ impl FilmcraftApp {
             self.source_playback.clock.audio_seen = (0, now);
             self.start_source_audio(now);
         }
+        // NTMapp: an output that stalled plays on after all, as in `advance_playback`.
+        if let Some(stood_at) = self.source_playback.clock.audio_late
+            && let Some(audio) = self.audio.as_mut()
+        {
+            audio.recover();
+            match audio.played_frames() {
+                Some(played) if played == stood_at => {}
+                Some(_) => {
+                    let clock = &mut self.source_playback.clock;
+                    clock.audio_wakes += 1;
+                    (clock.anchor_tick, clock.anchor_time, clock.audio_seen) = (time, now, (0, now));
+                    self.start_source_audio(now);
+                }
+                None => {
+                    self.source_playback.clock.audio_late = None;
+                    self.source_playback.clock.audio_retry_at = now + AUDIO_RETRY_S;
+                }
+            }
+        }
         if self.source_playback.clock.audio_clock
             && let Some(audio) = self.audio.as_mut()
         {
@@ -337,12 +369,18 @@ impl FilmcraftApp {
             clock.anchor_tick = time;
             clock.anchor_time = now;
             clock.audio_clock = false;
-            // A dead stream is reopened on a timer; a stalled one keeps the wall clock (#136).
-            if reading.is_none() {
-                clock.audio_retry_at = now + AUDIO_RETRY_S;
-            }
-            if let Some(audio) = self.audio.as_mut() {
-                audio.stop();
+            // A dead stream is reopened on a timer; a stalled one keeps the wall clock (#136) and,
+            // NTMapp, stays open for a while in case it wakes.
+            match reading {
+                Some((frames, _)) if clock.audio_wakes < AUDIO_WAKES => clock.audio_late = Some(frames),
+                _ => {
+                    if reading.is_none() {
+                        clock.audio_retry_at = now + AUDIO_RETRY_S;
+                    }
+                    if let Some(audio) = self.audio.as_mut() {
+                        audio.stop();
+                    }
+                }
             }
             self.ui.status = "Source audio output stopped responding: playing without sound (check Settings > Audio Hardware)".into();
         }

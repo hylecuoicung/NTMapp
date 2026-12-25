@@ -174,6 +174,64 @@ fn mask_handles_follow_the_clip_selection() {
     assert!(d.has("program.mask.vertex.0"), "handles return when the playhead returns to the clip");
 }
 
+/// NTMapp: the arrows move the mask point or handle that was clicked last, one undo step a press, and not the playhead.
+/// After a click on the monitor's scrub bar they step frames again, though the point is still selected.
+#[test]
+fn arrows_move_the_clicked_mask_point_and_not_the_playhead() {
+    let mut d = Driver::demo();
+    let seq = d.exec("sequence.inspect", json!({}));
+    let clip = &seq["video"][0]["items"][0];
+    let (id, start, dur) = (clip["clip"].as_u64().unwrap(), clip["start"].as_i64().unwrap(), clip["duration"].as_i64().unwrap());
+    d.exec("playhead.set", json!({"time": start + dur / 2}));
+    d.exec("timeline.select", json!({"clips": [id]}));
+    d.exec("masks.add", json!({"clip": id, "effect": "opacity", "shape": "ellipse", "center": [960, 540], "size": [600, 400]}));
+    d.frames(3);
+    let playhead = d.app().session.playhead();
+    let undo = |d: &mut Driver| d.exec("history.list", json!({}))["undo"].as_array().unwrap().len();
+    let press = |d: &mut Driver, key: &str| {
+        d.ok("ui.key", json!({"key": key}));
+        d.frames(2);
+        d.masks()[0].clone()
+    };
+
+    // with the mouse: a click by a script focuses the part as a key would
+    let click = |d: &mut Driver, id: &str| {
+        let [x, y, w, h] = d.expect_rect(id);
+        d.ok("ui.click", json!({"x": x + w / 2.0, "y": y + h / 2.0}));
+        d.frames(2);
+    };
+
+    // the right point of the ellipse, away from the feather and expansion handles
+    click(&mut d, "program.mask.vertex.1");
+    let (before, steps) = (d.masks()[0].clone(), undo(&mut d));
+    let one = press(&mut d, "Right");
+    let ten = press(&mut d, "Shift+Down");
+    assert!(v0(&one, 1).0 > v0(&before, 1).0 && (v0(&one, 1).1 - v0(&before, 1).1).abs() < 1e-6, "Right moves the point right: {:?}", v0(&one, 1));
+    let (small, big) = (v0(&one, 1).0 - v0(&before, 1).0, v0(&ten, 1).1 - v0(&one, 1).1);
+    assert!((big - 10.0 * small).abs() < 1e-3, "Shift moves it ten times as far: {small}, {big}");
+    assert_eq!(v0(&ten, 0), v0(&before, 0), "the other points stay");
+    assert_eq!(undo(&mut d), steps + 2, "one undo step a press");
+
+    click(&mut d, "program.mask.out.1");
+    let handle = d.masks()[0]["path"]["vertices"][1].clone();
+    let moved = press(&mut d, "Down")["path"]["vertices"][1].clone();
+    assert_ne!(moved["out"], handle["out"], "Down moves the clicked handle");
+    assert_eq!(moved["p"], handle["p"], "and not its point");
+
+    click(&mut d, "program.mask.offset.0");
+    let feather = d.masks()[0]["feather"].as_f64().unwrap();
+    assert!(press(&mut d, "Up")["feather"].as_f64().unwrap() > feather, "Up widens the feather");
+    assert_eq!(d.app().session.playhead(), playhead, "and the playhead never moved");
+
+    let path = d.masks()[0]["path"].clone();
+    click(&mut d, "program.scrubBar");
+    let playhead = d.app().session.playhead();
+    let step = d.app().session.sequence_rate().frame_duration();
+    let after = press(&mut d, "Right");
+    assert_eq!(d.app().session.playhead(), playhead + step, "after the scrub bar Right steps a frame");
+    assert_eq!(after["path"], path, "and leaves the mask alone");
+}
+
 /// A vertex deletion, by the overlay or by a command while other vertices are selected, must not
 /// leave a selection whose indices name different vertices (#3150).
 #[test]

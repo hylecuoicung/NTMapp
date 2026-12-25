@@ -17,6 +17,10 @@ on:
         description: 'Also build and run the tests on Windows.'
         type: boolean
         default: false
+      quiet:
+        description: 'A job that fails does not make the run fail (GitHub mails about failed runs).'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -45,6 +49,7 @@ jobs:
     name: lint
     runs-on: ubuntu-24.04
     timeout-minutes: 90
+    continue-on-error: ${{ inputs.quiet }}
     defaults:
       run:
         working-directory: ${{ inputs.app }}
@@ -56,6 +61,10 @@ jobs:
         run: rustup toolchain install && rustup show active-toolchain
       - run: cargo fmt --check
       - run: cargo clippy --locked --workspace --all-targets --keep-going -- -D warnings
+      - name: The brands
+        if: ${{ !cancelled() }}
+        working-directory: brand
+        run: cargo fmt --check && NTM_BRAND=ntm cargo test -q && NTM_BRAND=pixel cargo test -q
       - name: Layers and assets
         if: ${{ !cancelled() && inputs.app == 'editor' }}
         run: cargo xtask layers && cargo xtask assets
@@ -64,6 +73,7 @@ jobs:
     name: build the tests
     runs-on: ubuntu-24.04
     timeout-minutes: 120
+    continue-on-error: ${{ inputs.quiet }}
     defaults:
       run:
         working-directory: ${{ inputs.app }}
@@ -120,6 +130,7 @@ jobs:
     name: test ${{ matrix.shard }}
     runs-on: ubuntu-24.04
     timeout-minutes: 90
+    continue-on-error: ${{ inputs.quiet }}
     defaults:
       run:
         working-directory: ${{ inputs.app }}
@@ -149,6 +160,7 @@ jobs:
     name: windows
     runs-on: windows-latest
     timeout-minutes: 240
+    continue-on-error: ${{ inputs.quiet }}
     defaults:
       run:
         working-directory: ${{ inputs.app }}
@@ -193,3 +205,9 @@ jobs:
           printf '[profile.default]\nslow-timeout = { period = "60s", terminate-after = 10 }\n' > "$RUNNER_TEMP/limits.toml"
           cargo nextest run --locked --workspace "${skip[@]}" --lib --bins --tests \
             --tool-config-file "ntm:$(cygpath -m "$RUNNER_TEMP")/limits.toml" --no-fail-fast --status-level fail --final-status-level fail
+      # NTMapp: the copies of the libraries in vendor/ are in no workspace; these are the tests of their fixes.
+      - name: Test the copies of the libraries
+        if: ${{ !cancelled() }}
+        run: |
+          cargo test --locked -p winit --lib drop_handler
+          cargo test --locked -p epaint --test patches

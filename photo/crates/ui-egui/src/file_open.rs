@@ -392,6 +392,11 @@ impl PhotocraftApp {
                 continue;
             }
             let order = crate::jobs_ui::OpenOrder { batch, seq };
+            // NTMapp: a large set leaves job slots free (`OPENS_AT_ONCE`).
+            if self.jobs.opens.len() >= crate::jobs_ui::OPENS_AT_ONCE {
+                self.jobs.pending_opens.push_back(crate::jobs_ui::PendingOpen { path: abs.clone(), slot: None, order: Some(order) });
+                continue;
+            }
             // The order travels with the open: a background tab, an inline document, or a memory
             // prompt that is answered later all place the file at its place in the set.
             match self.open_path_placed(abs, None, Some(order)) {
@@ -487,7 +492,9 @@ impl PhotocraftApp {
             return;
         }
         let id = crate::jobs_ui::open_failure_id(self);
-        self.framework.dialogs.open(OpenFailureAlert { id, alert: HostedAlert::new(Alert::new("PhotoCraft", failures.join("\n"))) });
+        self.framework
+            .dialogs
+            .open(OpenFailureAlert { id, alert: HostedAlert::new(Alert::new(tl!("PhotoCraft"), crate::i18n::named(&failures.join("\n")).into_owned())) });
     }
 
     /// Start queued opens while job slots are free, in the order given: a refusal at the
@@ -498,7 +505,7 @@ impl PhotocraftApp {
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn drain_pending_opens(&mut self) {
         while let Some(next) = self.jobs.pending_opens.front().cloned() {
-            if !self.session.job_slot_free() {
+            if self.jobs.opens.len() >= crate::jobs_ui::OPENS_AT_ONCE || !self.session.job_slot_free() {
                 break;
             }
             match self.open_path_placed(&next.path, next.slot, next.order) {
@@ -573,6 +580,12 @@ impl PhotocraftApp {
                 if let Some(doc) = self.session.active().map(|st| st.doc.id) {
                     self.queue_drop(doc, DropPlace::At { source: Box::new(DropPlace::File(f)), frame });
                 }
+                continue;
+            }
+            // NTMapp: a large drop leaves job slots free (`OPENS_AT_ONCE`).
+            if self.jobs.opens.len() >= crate::jobs_ui::OPENS_AT_ONCE && f.path.as_deref().is_some_and(std::path::Path::is_absolute) {
+                self.jobs.pending_opens.push_back(crate::jobs_ui::PendingOpen { path: source, slot, order: None });
+                slot = slot.map(|s| s + 1);
                 continue;
             }
             match self.open_dropped_file(&f, &name, slot) {

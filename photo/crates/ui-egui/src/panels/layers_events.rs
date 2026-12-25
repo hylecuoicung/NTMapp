@@ -793,6 +793,10 @@ pub(crate) fn run_actions(app: &mut PhotocraftApp, ctx: &egui::Context, actions:
             crate::type_tool::commit_before_selecting(app, &select_param_ids(&p));
         }
         if id == LOAD_BLANK_VIDEO_SELECTION {
+            // NTMapp: see below.
+            if crate::distort_ui::open_warp::holds_panel(app, "select.loadSelection") {
+                continue;
+            }
             if app.run("select.loadSelection", p).is_ok_and(|result| result["selected"] == false) {
                 let _ = crate::dialogs::alerts::alert_once(app, tl!("No pixels are selected."), "layer.blankVideo.noPixelsSelected");
             }
@@ -805,6 +809,12 @@ pub(crate) fn run_actions(app: &mut PhotocraftApp, ctx: &egui::Context, actions:
             app.ui.filter_mask_target = None;
             if app.ui.mask_target {
                 app.target_mask_over_colour_rows();
+            } else if let Some(st) = app.session.active_mut()
+                && st.channel_view.target == photocraft_engine::channel_cmds::ChannelTarget::LayerMask
+            {
+                // NTMapp: from upstream #22266. A mask the engine targeted (Remove Background) is the channel target too; the sync
+                // below would target it again from there (#22233).
+                st.channel_view.target = photocraft_engine::channel_cmds::ChannelTarget::Composite;
             }
             app.sync_mask_targets();
             continue;
@@ -851,6 +861,10 @@ pub(crate) fn run_actions(app: &mut PhotocraftApp, ctx: &egui::Context, actions:
                 app.ui.status = e;
                 app.ui.status_error = true;
             }
+            continue;
+        }
+        // NTMapp: an open Puppet or Perspective Warp hides what changes behind it and takes Ctrl+Z, so the change waits.
+        if crate::distort_ui::open_warp::holds_panel(app, &id) {
             continue;
         }
         let field = p

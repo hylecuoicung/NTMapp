@@ -30,6 +30,13 @@ pub(crate) struct Runtime {
     /// The desktop app turns the check at start on; tests and the web build leave it off.
     #[cfg(not(target_arch = "wasm32"))]
     startup_check: bool,
+    /// NTMapp: where each check that GitHub answered is noted (`release_feed::note_check`), shared with the
+    /// check's thread; set at the first pass, from the session's data folder.
+    #[cfg(not(target_arch = "wasm32"))]
+    check_note: std::sync::Arc<std::sync::OnceLock<std::path::PathBuf>>,
+    /// NTMapp: whether the check at start waits because one was answered lately; found once.
+    #[cfg(not(target_arch = "wasm32"))]
+    checked_lately: Option<bool>,
     /// The Nightly channel is updated by ArtCraft Launcher, never by this app's updater.
     #[cfg(not(target_arch = "wasm32"))]
     disabled: bool,
@@ -67,7 +74,8 @@ pub(crate) struct Runtime {
 enum Install {
     /// The package downloads; Cancel stops it.
     Downloading(Box<Download>),
-    /// It couldn't be downloaded or checked: why, and the package's link for the browser.
+    /// It couldn't be downloaded or checked, or the last one didn't install (told at the next start): why, and
+    /// the package's link for the browser.
     Failed { reason: String, fallback: String },
     /// Unsaved work holds the update back.
     SaveFirst,
@@ -107,7 +115,7 @@ pub(crate) fn check_status(v: &Value) -> Result<crate::control_holds::Apply, Str
             let release = craft::update::Release {
                 tag: text(available, "tag").unwrap_or_else(|| format!("v{version}")),
                 version: craft::update::parse_version(&version),
-                name: text(available, "name").unwrap_or_else(|| format!("FilmCraft {version}")),
+                name: text(available, "name").unwrap_or_else(|| format!("{} {version}", ntm_brand::editor::PRODUCT)),
                 html_url: text(available, "url").unwrap_or_default(),
                 ..Default::default()
             };
@@ -137,13 +145,21 @@ pub(crate) fn check_status(v: &Value) -> Result<crate::control_holds::Apply, Str
 
 impl Default for Runtime {
     fn default() -> Self {
+        #[cfg(not(target_arch = "wasm32"))]
+        let check_note = std::sync::Arc::default();
         Self {
             #[cfg(not(target_arch = "wasm32"))]
-            updater: Updater::new(&crate::UPDATE_APP, env!("CARGO_PKG_VERSION")).with_source(fork_source()).with_translator(translate),
+            updater: Updater::new(&crate::UPDATE_APP, env!("CARGO_PKG_VERSION"))
+                .with_source(fork_source(std::sync::Arc::clone(&check_note)))
+                .with_translator(translate),
             #[cfg(not(target_arch = "wasm32"))]
             dialogs: DialogHost::new(),
             #[cfg(not(target_arch = "wasm32"))]
             startup_check: false,
+            #[cfg(not(target_arch = "wasm32"))]
+            check_note,
+            #[cfg(not(target_arch = "wasm32"))]
+            checked_lately: None,
             #[cfg(not(target_arch = "wasm32"))]
             disabled: false,
             #[cfg(not(target_arch = "wasm32"))]
@@ -167,12 +183,18 @@ impl Default for Runtime {
     }
 }
 
-/// This fork's newest release of this app and brand, from its own repository (`release_feed`).
+/// This fork's newest release of this app and brand, from its own repository (`release_feed`). Each answer is
+/// noted in the file `note` names, once it is known.
 #[cfg(not(target_arch = "wasm32"))]
-fn fork_source() -> CheckSource {
-    std::sync::Arc::new(|| {
+fn fork_source(note: std::sync::Arc<std::sync::OnceLock<std::path::PathBuf>>) -> CheckSource {
+    std::sync::Arc::new(move || {
+        let running = env!("CARGO_PKG_VERSION");
         let http = craft::update::Http::new(&format!("{}/Update", crate::UPDATE_APP.name))?;
-        Ok(crate::release_feed::check_for_update(&http, env!("CARGO_PKG_VERSION"))?)
+        let found = crate::release_feed::check_for_update(&http, running)?;
+        if let Some(file) = note.get() {
+            crate::release_feed::note_check(file, found.as_ref(), running, craft::update::now());
+        }
+        Ok(found)
     })
 }
 
@@ -204,12 +226,13 @@ fn translate(text: &str, args: &[(&str, &str)]) -> String {
 fn update_words() -> UpdateWords {
     use craft::i18n::{WordSet, Words};
     fn own(key: &str) -> Option<&str> {
-        Some(crate::i18n::t(key)).filter(|text| *text != key)
+        // NTMapp: a text that only had the product's name put in is not a translation
+        Some(crate::i18n::t(key)).filter(|text| *text != key && *text != crate::i18n::named(key))
     }
     UpdateWords::english().localized_in(&Words::new(|word| match word.english {
         "Check for Updates" => own("Check for Updates…").map(|text| text.trim_end_matches('…').to_owned()),
         "{app} {running} is the newest version." => own("FilmCraft {version} is currently the newest version available.")
-            .map(|text| text.replace("FilmCraft", "{app}").replace("{version}", "{running}")),
+            .map(|text| text.replace(ntm_brand::upstream::EDITOR, "{app}").replace(ntm_brand::editor::PRODUCT, "{app}").replace("{version}", "{running}")),
         english => Some(crate::i18n::t(english).to_owned()),
     }))
 }
@@ -284,10 +307,24 @@ pub(crate) fn tick(app: &mut FilmcraftApp, ctx: &egui::Context) {
         if std::mem::take(&mut rt.result_due) {
             read_install_result(rt);
         }
+        if rt.check_note.get().is_none()
+            && let Some(data) = app.session.prefs_path.as_deref().and_then(std::path::Path::parent)
+        {
+            let _ = rt.check_note.set(crate::release_feed::check_note(data));
+        }
         if std::mem::take(&mut rt.check_requested) {
             rt.updater.check_now();
         } else if rt.startup_check {
-            rt.updater.check_at_start();
+            // NTMapp: everyone in an office shares GitHub's limit, so a start soon after an answer doesn't ask.
+            let note = rt.check_note.get();
+            let lately = *rt
+                .checked_lately
+                .get_or_insert_with(|| note.is_some_and(|file| crate::release_feed::checked_lately(file, env!("CARGO_PKG_VERSION"), craft::update::now())));
+            if lately {
+                rt.updater.read_last_update();
+            } else {
+                rt.updater.check_at_start();
+            }
         }
         rt.updater.tick(ctx);
     }
@@ -305,7 +342,8 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
         // The restart helper is scheduled before the app closes, so no update starts over unsaved work.
         let clean = !app.session.is_dirty();
         let rt = &mut app.updates_rt;
-        let action = rt.updater.run(&mut rt.dialogs, clean);
+        // NTMapp: why the last update failed is read first; the prompt that offers it again waits for that window.
+        let action = if matches!(rt.install, Some(Install::Failed { .. })) { Action::None } else { rt.updater.run(&mut rt.dialogs, clean) };
         let status = rt.status_override.as_ref().unwrap_or_else(|| rt.updater.status());
         rt.manual_window_open = result_window_open(rt.manual_window_open, status, rt.check_requested);
         sync_check_dialog(rt);
@@ -524,13 +562,15 @@ fn install_dialog(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
         },
         Install::Failed { reason, fallback } => {
             let shown = Prompt::new(tl!("The update couldn't be installed"), reason.clone())
-                .paragraph(tl!("Nothing was installed. You can download the update in your browser instead."))
+                .paragraph(tl!("You can download the update in your browser instead."))
                 .automation_key("updateInstall")
                 .opened(Bind::bound(&mut open))
                 .answers([
                     FooterButton::new(tl!("Download in Browser"), DialogRole::Other).key("browser"),
                     FooterButton::new(tl!("OK"), DialogRole::Accept).key("ok"),
                 ])
+                // NTMapp: Escape and the close box only close it; without this they would answer Download in Browser.
+                .escape(DialogRole::Accept)
                 .show(ui);
             match shown.picked {
                 Some(0) => {
@@ -562,46 +602,56 @@ fn install_dialog(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     app.updates_rt.install = next;
 }
 
-/// At the desktop app's start: what the last Download and Install came to, from its helper's result
-/// file, shown in the check result dialog. The file is read once and removed. A failure names the log.
+/// At the desktop app's start: what the last Download and Install came to, from the files its helper left,
+/// which are read once and removed. A success shows in the check result dialog. A failure shows in the window of
+/// a failed download, with the way to the browser; it names the log.
+///
+/// NTMapp: a failure doesn't go to the check result dialog, which closes as soon as the check at start finds
+/// the release again: the reason was gone before it could be read.
 #[cfg(not(target_arch = "wasm32"))]
 fn read_install_result(rt: &mut Runtime) {
     use crate::updates_install::Outcome;
     let work = crate::updates_install::work_dir();
-    let file = crate::updates_install::result_file(&work);
-    let Ok(text) = std::fs::read_to_string(&file) else { return };
-    let _ = std::fs::remove_file(&file);
-    let Some(outcome) = crate::updates_install::read_result(&text, env!("CARGO_PKG_VERSION")) else {
-        log::warn!("the last update left a result this version can't read");
+    if crate::updates_install::helper_works(&work, craft::update::now(), crate::updates_install::process_runs) {
+        log::info!("the update helper is still at work");
         return;
-    };
+    }
+    if let Some(dir) = std::env::current_exe().ok().as_deref().and_then(std::path::Path::parent) {
+        crate::updates_install::remove_replaced(dir);
+    }
+    let Some((outcome, fallback)) = crate::updates_install::take_last_update(&work, env!("CARGO_PKG_VERSION")) else { return };
     let app = ntm_brand::editor::PRODUCT;
     let with_log = |text: String, log: &str| if log.is_empty() { text } else { format!("{text} {}", tlf!("The log is at {log}", log)) };
-    let status = match outcome {
+    let reason = match outcome {
         Outcome::Updated { version, restart } => {
             log::info!("the last update installed {version}");
             // Nothing is left to look at: the package, the unpacked files and the logs go.
             let _ = std::fs::remove_dir_all(&work);
-            Status::Updated(if restart { tlf!("{version} (restart Windows to finish)", version) } else { version })
+            rt.status_override = Some(Status::Updated(if restart { tlf!("{version} (restart Windows to finish)", version) } else { version }));
+            return;
         }
         Outcome::InstallerFailed { code, log } => {
             log::warn!("the last update failed: msiexec ended with {code}");
-            Status::InstallFailed(with_log(tlf!("the installer stopped with code {code}.", code), &log))
+            with_log(tlf!("The installer stopped with code {code}.", code), &log)
         }
         Outcome::Failed { error, log } => {
             log::warn!("the last update failed in its helper");
-            Status::InstallFailed(with_log(error, &log))
+            with_log(error, &log)
         }
         Outcome::NotClosed => {
             log::warn!("the last update didn't run: the app didn't close in time");
-            Status::InstallFailed(tlf!("{app} didn't close in time, so nothing was installed.", app))
+            tlf!("{app} didn't close in time, so nothing was installed.", app)
         }
         Outcome::StillOld { version, running, log } => {
             log::warn!("the last update reported success but {running} still runs");
-            Status::InstallFailed(with_log(tlf!("the installer finished, but this copy is still {running}, not {version}.", running, version), &log))
+            with_log(tlf!("The installer finished, but this copy is still {running}, not {version}.", running, version), &log)
+        }
+        Outcome::Stopped { version } => {
+            log::warn!("the last update's helper was stopped before it finished");
+            tlf!("The update to {version} was stopped before it finished, probably by security software on this computer.", version)
         }
     };
-    rt.status_override = Some(status);
+    rt.install = Some(Install::Failed { reason, fallback });
 }
 
 /// Whether the check result dialog shows this frame. It answers Help ▸ Check for Updates until the
@@ -700,12 +750,9 @@ mod tests {
         assert!(update_texts().contains(&"Check for Updates…"));
     }
 
-    /// The check result dialog's title and its up-to-date message in French come from the rows the
-    /// catalog already has under other keys, with the dialog's own values filled in.
-    #[test]
+    /// The texts the check result dialog paints for an installed 1.2.3 that is up to date, in the language set.
     #[cfg(not(target_arch = "wasm32"))]
-    fn up_to_date_dialog_is_french() {
-        let _english = crate::i18n::English::hold();
+    fn up_to_date_texts() -> Vec<String> {
         fn texts(shape: &egui::Shape, out: &mut Vec<String>) {
             match shape {
                 egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| texts(shape, out)),
@@ -713,7 +760,6 @@ mod tests {
                 _ => {}
             }
         }
-        crate::i18n::set_lang(&egui::Context::default(), crate::i18n::code_lang("fr").unwrap());
         let ctx = egui::Context::default();
         let mut app = FilmcraftApp::new(filmcraft_engine::Session::default(), &ctx);
         let mut dialog = UpdateCheckDialog::new("1.2.3").words(update_words());
@@ -729,12 +775,44 @@ mod tests {
             shown = Vec::new();
             output.shapes.iter().for_each(|clipped| texts(&clipped.shape, &mut shown));
         }
+        shown
+    }
+
+    /// The check result dialog's title and its up-to-date message in French come from the rows the
+    /// catalog already has under other keys, with the dialog's own values filled in.
+    #[test]
+    #[cfg(not(target_arch = "wasm32"))]
+    fn up_to_date_dialog_is_french() {
+        let _english = crate::i18n::English::hold();
+        crate::i18n::set_lang(&egui::Context::default(), crate::i18n::code_lang("fr").unwrap());
+        let shown = up_to_date_texts();
         assert!(shown.iter().any(|text| text == "Rechercher les mises à jour"), "title in French: {shown:?}");
         assert!(
             shown.iter().any(|text| text.contains("est actuellement la version la plus récente disponible") && text.contains("1.2.3")),
             "message in French: {shown:?}"
         );
         assert!(!shown.iter().any(|text| text.contains("is the newest version")), "no English left: {shown:?}");
+    }
+
+    /// NTMapp: with this build's product names on, as in the running app, the English message keeps the dialog's own
+    /// wording (a row that only had the name put in is no translation), and the French one names the product too.
+    #[test]
+    #[cfg(not(target_arch = "wasm32"))]
+    fn up_to_date_dialog_names_the_product() {
+        // the switch holds for the whole process, which this test has to itself under cargo nextest
+        if std::env::var_os("NEXTEST").is_none() {
+            eprintln!("skipped: run with cargo nextest");
+            return;
+        }
+        crate::i18n::show_product_names();
+        let _english = crate::i18n::English::hold();
+        let product = ntm_brand::editor::PRODUCT;
+        let english = up_to_date_texts();
+        assert!(english.iter().any(|text| *text == format!("{product} 1.2.3 is the newest version.")), "{english:?}");
+        crate::i18n::set_lang(&egui::Context::default(), crate::i18n::code_lang("fr").unwrap());
+        let french = up_to_date_texts();
+        assert!(french.iter().any(|text| text.contains(product) && text.contains("la plus récente") && text.contains("1.2.3")), "{french:?}");
+        assert!(!english.iter().chain(&french).any(|text| text.contains(ntm_brand::upstream::EDITOR)), "{english:?} {french:?}");
     }
 
     /// A language change while the check dialog is open gives it the new language's words and keeps its status.
@@ -864,6 +942,38 @@ mod tests {
         assert!(matches!(app.updates_rt.install, Some(Install::SaveFirst)), "no download starts over unsaved work");
         assert!(shown.iter().any(|(text, _)| text.contains("Save or close your open work first")), "{shown:?}");
         assert!(app.updates_rt.helper.is_none());
+    }
+
+    /// NTMapp: Escape on a failed update closes the window. It answered Download in Browser before.
+    #[test]
+    #[cfg(not(target_arch = "wasm32"))]
+    fn escape_closes_a_failed_update_without_the_browser() {
+        let _english = crate::i18n::English::hold();
+        let ctx = egui::Context::default();
+        let mut app = FilmcraftApp::new(filmcraft_engine::Session::default(), &ctx);
+        app.updates_rt.install = Some(Install::Failed { reason: "disk full".into(), fallback: "https://github.com/".into() });
+        crate::framework::install_headless(&ctx);
+        ctx.global_style_mut(|style| style.animation_time = 0.0);
+        let frame = |app: &mut FilmcraftApp, events| {
+            crate::framework::before_input(&ctx, app);
+            let mut output = ctx.run_ui(
+                egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 700.0))), events, ..Default::default() },
+                |ui| show(app, ui),
+            );
+            output.textures_delta.clear();
+        };
+        for _ in 0..3 {
+            frame(&mut app, vec![]);
+        }
+        assert!(app.updates_rt.install.is_some(), "the window waits for an answer");
+        let escape = |pressed| egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed, repeat: false, modifiers: egui::Modifiers::NONE };
+        frame(&mut app, vec![escape(true)]);
+        // The answer's own frame is the last one that runs: a link it asked for is still unread here, and is not opened.
+        if app.updates_rt.install.is_some() {
+            frame(&mut app, vec![escape(false)]);
+        }
+        assert!(app.updates_rt.install.is_none(), "Escape closes it");
+        assert!(craft::ui::runtime::frame::take_output(&ctx).opened.is_empty(), "and opens no link");
     }
 
     /// Every status but Idle opens the result dialog by itself; Idle keeps it open only while a

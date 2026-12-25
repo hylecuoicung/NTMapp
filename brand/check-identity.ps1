@@ -2,7 +2,9 @@
 .SYNOPSIS
   Check that an installer still has the identity of the newest release of the same app and brand.
 .DESCRIPTION
-  What makes an installer the same product as the one people have: the UpgradeCode, the component
+  First that the programs in the installer carry its own version: see below.
+
+  Then what makes an installer the same product as the one people have: the UpgradeCode, the component
   GUIDs, the install folders, the registry keys it writes, the file names, the shortcuts. If any of
   them changes, the new installer no longer updates the installed copy: it installs beside it. This
   compares the tables of the new MSI with those of the newest published release of the brand's app
@@ -27,6 +29,47 @@ Set-StrictMode -Version Latest
 $b = Get-Brand $Brand
 if (-not $Repository) { $Repository = $b['REPO'] }
 
+function Read-Rows($Database, [string] $Sql, [int] $Columns) {
+  $view = $Database.OpenView($Sql)
+  try {
+    [void]$view.Execute()
+    while ($null -ne ($record = $view.Fetch())) {
+      try {
+        $values = @(for ($i = 1; $i -le $Columns; $i++) {
+          $record.GetType().InvokeMember('StringData', 'GetProperty', $null, $record, @($i))
+        })
+        , ($values -join ' | ')
+      } finally { [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($record) }
+    }
+  } finally {
+    [void]$view.Close()
+    [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($view)
+  }
+}
+
+# ---- the programs carry the package's version. Windows Installer leaves a program out when the installed one has a
+# higher version, and the installed one goes with its package: such an update would take the app away.
+$installer = New-Object -ComObject WindowsInstaller.Installer
+$database = $installer.OpenDatabase((Resolve-Path -LiteralPath $Msi).Path, 0)
+try {
+  $package = @(Read-Rows $database 'SELECT `Value` FROM `Property` WHERE `Property`=''ProductVersion''' 1)[0]
+  $programs = @(Read-Rows $database 'SELECT `FileName`, `Version` FROM `File`' 2 | ForEach-Object {
+      $name, $version = $_ -split ' \| '
+      [pscustomobject]@{ Name = ($name -split '\|')[-1]; Version = "$version".Trim() }
+    } | Where-Object { $_.Name -like '*.exe' -and $_.Version })
+} finally {
+  [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($database)
+  [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($installer)
+}
+$main = "$($b["$($App.ToUpper())_EXE"]).exe"
+if (-not @($programs | Where-Object { $_.Name -eq $main })) { throw "$main has no version in $Msi." }
+foreach ($program in $programs) {
+  if (([version]$program.Version).ToString(3) -ne ([version]$package).ToString(3)) {
+    throw "$($program.Name) is version $($program.Version) in a package of version ${package}: an update to it would remove the app. Set the version with 'cargo xtask version set' before the build."
+  }
+}
+Write-Output "PASS: the programs carry the package's version $package."
+
 # ---- the newest release of this app under this brand
 $prefix = $b["$($App.ToUpper())_TAG_PREFIX"] + 'v'
 $tags = @(gh release list --repo $Repository --limit 1000 --json tagName --jq '.[].tagName')
@@ -46,24 +89,6 @@ try {
   if ($LASTEXITCODE -ne 0) { throw "gh release download $tag failed." }
   $old = @(Get-ChildItem -LiteralPath $temp -Filter '*.msi')
   if ($old.Count -ne 1) { throw "expected one .msi in $tag, found $($old.Count)." }
-
-  function Read-Rows($Database, [string] $Sql, [int] $Columns) {
-    $view = $Database.OpenView($Sql)
-    try {
-      [void]$view.Execute()
-      while ($null -ne ($record = $view.Fetch())) {
-        try {
-          $values = @(for ($i = 1; $i -le $Columns; $i++) {
-            $record.GetType().InvokeMember('StringData', 'GetProperty', $null, $record, @($i))
-          })
-          , ($values -join ' | ')
-        } finally { [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($record) }
-      }
-    } finally {
-      [void]$view.Close()
-      [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($view)
-    }
-  }
 
   # (table, columns, filter): what is read from each. File names are compared by their long form.
   $queries = [ordered]@{

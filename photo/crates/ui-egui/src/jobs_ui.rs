@@ -93,6 +93,11 @@ pub(crate) struct PendingOpen {
     pub(crate) order: Option<OpenOrder>,
 }
 
+/// How many files open at a time; more wait in [`JobsUi::pending_opens`].
+// NTMapp: below the engine's limit of 16 jobs, so that a save, a filter or a high-memory file the user approves still
+// starts while a large set opens.
+pub(crate) const OPENS_AT_ONCE: usize = 12;
+
 /// The engine's refusal when every background job slot is taken (`engine-core` jobs): the marker
 /// a queued batch open waits on instead of failing (#23908).
 const TOO_MANY_JOBS: &str = "too many background jobs";
@@ -579,16 +584,25 @@ fn finish_save(app: &mut PhotocraftApp, ctx: &egui::Context, save: SaveJob, labe
         }
         JobOutcome::Failed(err) => {
             // Don't close the window over the error.
-            app.jobs.close_after_saves = false;
+            stay_open(app);
             notices::error(app, crate::i18n::fmt(tl!("Save failed: {error}"), &[("error", &err)]));
         }
         JobOutcome::Cancelled => {
-            app.jobs.close_after_saves = false;
+            stay_open(app);
             app.ui.status = crate::i18n::fmt(tl!("Canceled {label}"), &[("label", label)]);
             app.ui.status_error = false;
         }
     }
     close_after_saves(app, ctx);
+}
+
+// NTMapp:
+/// Gives up a close held back for a save or print that then failed or was cancelled. The permission
+/// a control client's `app.quit` gave it goes too, so the next close asks about unsaved work; only a
+/// lost window keeps it, which can't ask.
+fn stay_open(app: &mut PhotocraftApp) {
+    app.jobs.close_after_saves = false;
+    app.allow_close &= app.window_lost;
 }
 
 /// Forget saves whose job ended and whose worker has returned; repeat a held window close once
@@ -754,6 +768,7 @@ fn on_event(app: &mut PhotocraftApp, ctx: &egui::Context, e: JobEvent) {
     crate::transform_tool::on_job_event(app, &e);
     crate::caf_ui::on_job_event(app, &e);
     crate::liquify_ui::on_job_event(app, &e);
+    crate::distort_ui::open_warp::on_job_event(app, &e); // NTMapp
     if crate::prefs_ui::on_recovery_event(app, &e) {
         return;
     }
@@ -865,7 +880,7 @@ fn on_event(app: &mut PhotocraftApp, ctx: &egui::Context, e: JobEvent) {
         }
         JobOutcome::Failed(err) => {
             if matches!(e.command.as_str(), "file.print" | "file.printOneCopy") {
-                app.jobs.close_after_saves = false;
+                stay_open(app);
             }
             app.sync_views();
             notices::error(app, format!("{}: {err}", e.label));

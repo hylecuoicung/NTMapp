@@ -71,11 +71,16 @@ fn discarded(app: &PhotocraftApp, id: &str, params: &Value) -> (Option<DocId>, V
     let docs = app.session.documents();
     let target = params.get("document").and_then(Value::as_u64).map(|i| i as usize).or(app.session.active_index());
     // NTMapp: from upstream #13499.
-    let transform = crate::transform_tool::unsaved_transform(app);
+    let transform = open_change(app);
     let mut dirty: Vec<_> =
         affected(app, id, target).into_iter().filter_map(|i| docs.get(i)).filter(|d| d.is_dirty() || Some(d.doc.id) == transform).map(|d| d.doc.id).collect();
     dirty.sort_by_key(|id| Some(*id) != transform);
     (target.and_then(|i| docs.get(i)).map(|d| d.doc.id), dirty)
+}
+
+/// NTMapp: the document whose open Free Transform, Puppet Warp or Perspective Warp a close would lose.
+fn open_change(app: &PhotocraftApp) -> Option<DocId> {
+    crate::transform_tool::unsaved_transform(app).or_else(|| crate::distort_ui::open_warp::unsaved(app))
 }
 
 // NTMapp: from upstream #15287.
@@ -165,12 +170,45 @@ pub fn intercept(app: &mut PhotocraftApp, id: &str, params: &Value) -> bool {
 }
 
 /// Puts up `prompt`. One over several documents shows the document it asks about first; each
-/// later one is shown as it comes up (see [`advance`]).
-fn ask(app: &mut PhotocraftApp, prompt: Prompt) {
+/// later one is shown as it comes up (see [`advance`]). NTMapp: while a changed warp is open on a document that is not
+/// asked about first there is no question, and the status line says that the warp waits.
+fn ask(app: &mut PhotocraftApp, mut prompt: Prompt) {
+    contents_first(app, &mut prompt);
     if !matches!(reach(&prompt.id), Some(Reach::Target)) {
+        // NTMapp: another tab at the front drops an open Puppet or Perspective Warp without a word.
+        if crate::distort_ui::open_warp::unsaved(app).is_some_and(|doc| prompt.docs.first() != Some(&doc)) {
+            app.ui.status = crate::distort_ui::open_warp::wait();
+            app.ui.status_error = true;
+            return;
+        }
         show_tab(app, prompt.docs.first().copied());
     }
     app.discard = Some(prompt);
+}
+
+// NTMapp: from upstream #29044 (still open there).
+/// Asks about the unsaved Edit Contents documents of the document at the front before that one, the
+/// innermost first: Save puts them into its smart object, which is no longer there to take them once
+/// the document was saved and closed.
+fn contents_first(app: &PhotocraftApp, prompt: &mut Prompt) {
+    let kept = match reach(&prompt.id) {
+        Some(Reach::All) => None,
+        Some(Reach::AllButTarget) => prompt.target,
+        Some(Reach::Target) | None => return,
+    };
+    let holder = |doc: DocId| app.session.smart_links.iter().find(|l| l.child == doc).map(|l| l.parent);
+    while let Some(&front) = prompt.docs.first() {
+        let mut unsaved = app.session.documents().iter().filter(|d| d.is_dirty()).map(|d| d.doc.id);
+        let contents = unsaved.find(|&doc| Some(doc) != kept && std::iter::successors(holder(doc), |&d| holder(d)).any(|d| d == front));
+        let Some(contents) = contents else { return };
+        // One the prompt did not cover yet was changed by saving its own contents. NTMapp: Save for all goes on over
+        // it; any other answer is asked for afresh.
+        if !prompt.docs.contains(&contents) && !matches!(prompt.auto, Some(Answer::Save)) {
+            (prompt.auto, prompt.auto_answered, prompt.auto_control) = (None, None, false);
+        }
+        prompt.docs.retain(|&doc| doc != contents);
+        prompt.docs.insert(0, contents);
+    }
 }
 
 /// Makes `doc` the active tab, if it is still open.
@@ -185,8 +223,17 @@ impl PhotocraftApp {
     /// confirmed. The web build has the browser ask before leaving the page while this holds (#1380).
     pub fn has_unsaved_work(&self) -> bool {
         // NTMapp: from upstream #13499.
-        !self.allow_close && (self.session.documents().iter().any(|d| d.is_dirty()) || crate::transform_tool::unsaved_transform(self).is_some())
+        !self.allow_close && (self.session.documents().iter().any(|d| d.is_dirty()) || open_change(self).is_some())
     }
+}
+
+// NTMapp:
+/// Runs after the runtime's close path, every frame. The permission to close covers the work it was
+/// given for, so it lapses once nothing is unsaved: kept after a close that did not happen (a print
+/// held it back, an open alert refused it), it would let later work go without a question. A control
+/// client's `app.quit` and a lost window leave their documents unsaved, and keep it.
+pub(crate) fn lapse_permission(app: &mut PhotocraftApp) {
+    app.allow_close = std::mem::take(&mut app.allow_close) && app.has_unsaved_work();
 }
 
 /// The close decision for the craft runtime's close path (`embed::logic`), asked when the window
@@ -219,7 +266,7 @@ fn advance(app: &mut PhotocraftApp, ctx: &egui::Context) {
     let Some(p) = app.discard.as_mut() else { return };
     let original_active = p.original_active;
     let answered = (!p.docs.is_empty()).then(|| p.docs.remove(0));
-    let (next, one_by_one) = (p.docs.first().copied(), !matches!(reach(&p.id), Some(Reach::Target)));
+    let (mut next, one_by_one) = (p.docs.first().copied(), !matches!(reach(&p.id), Some(Reach::Target)));
     // Close All, Close Others and quitting close each document once it is answered, as Photoshop
     // does, and show the next one asked about: otherwise the tab just answered stays up and it
     // looks like it is being asked about again (#2547). Cancel then keeps only the unanswered ones.
@@ -229,6 +276,12 @@ fn advance(app: &mut PhotocraftApp, ctx: &egui::Context) {
         {
             app.ui.status = e;
             app.ui.status_error = true;
+        }
+        // NTMapp: from upstream #29044. Saving contents changed the document that holds them.
+        if let Some(mut p) = app.discard.take() {
+            contents_first(app, &mut p);
+            next = p.docs.first().copied();
+            app.discard = Some(p);
         }
         show_tab(app, next);
     }
@@ -247,11 +300,12 @@ fn advance(app: &mut PhotocraftApp, ctx: &egui::Context) {
             .map(|d| d.doc.id)
             .collect();
         if !rest.is_empty() {
-            show_tab(app, rest.first().copied());
-            if let Some(p) = app.discard.as_mut() {
+            // NTMapp: from upstream #29044.
+            if let Some(mut p) = app.discard.take() {
                 p.docs = rest;
                 // Apply to All covered the documents asked about; these are asked about afresh.
                 (p.auto, p.auto_answered, p.auto_control) = (None, None, false);
+                ask(app, p);
             }
             return;
         }
@@ -384,8 +438,10 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
     // Save can ask for a path and then TIFF or Targa Options, and then write in the background.
     // Wait for all three; cancellation or a failed save brings us back. The question is closed
     // meanwhile: the answer that started the save closed it.
+    // NTMapp: and for the question whether to replace a file another app changed, or this one would
+    // open on top of it again and again.
     // NTMapp: from upstream #13499.
-    if app.file_dialog_open() || app.save_options_open() || app.saving() || waiting_for_transform(app) {
+    if app.file_dialog_open() || app.save_options_open() || app.saving() || crate::disk_change_prompt::is_open(app) || waiting_for_transform(app) {
         return;
     }
     close_stale_question(app, ctx);

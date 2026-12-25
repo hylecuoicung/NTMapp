@@ -1,5 +1,5 @@
 use super::*;
-use crate::smart_map::{UNSUPPORTED_FILTER, filter_from_item, item_for_filter};
+use crate::smart_map::{UNSUPPORTED_FILTER, filter_from_item, item_for_filter, unsaid};
 use photocraft_color::BlendMode;
 
 // Parameter values observed in the supplied 18.4 PSD. No source pixels or private
@@ -422,7 +422,7 @@ fn unsupported_or_malformed_exports_report_errors() {
 }
 
 /// NTMapp: the command notes the transfer curve of a ProPhoto or Adobe RGB document beside the
-/// settings. Nothing develops with it, so the filter is written as it is without the note.
+/// settings. The item is as without the note, which `own_filters` keeps.
 #[test]
 fn the_documents_transfer_curve_does_not_leave_the_filter_out() {
     let filter = |params| SmartFilter { command: COMMAND.into(), params, blend: BlendMode::Normal, opacity: 1.0, visible: true };
@@ -431,14 +431,23 @@ fn the_documents_transfer_curve_does_not_leave_the_filter_out() {
     assert_eq!(written, item_for_filter(&filter(json!({"shadows": 40}))));
 }
 
-/// Local adjustments have no verified PSD mapping: a filter that carries active masks must be
-/// refused (so the export warns and leaves it out) instead of being written as if the masks were
-/// default settings. Neutral masks and an empty list are the defaults.
+/// NTMapp: local adjustments have no verified PSD mapping. The item has the normal settings for Photoshop, and the
+/// masks are said to be missing from it, so that `own_filters` keeps them: also switched off or unreadable ones.
 #[test]
-fn masks_have_no_verified_mapping_and_an_empty_list_is_the_default() {
-    let active = json!({"masks": [{"shape": "linear", "exposure": 1.0}]});
-    let error = export_item(&active).expect_err("active masks cannot be written");
-    assert!(error.contains("masks"), "{error}");
-    assert!(export_item(&json!({"masks": []})).is_ok());
-    assert!(export_item(&json!({})).is_ok());
+fn masks_are_left_out_of_the_item_and_said_to_be() {
+    let filter = |params| SmartFilter { command: COMMAND.into(), params, blend: BlendMode::Normal, opacity: 1.0, visible: true };
+    let plain = filter(json!({"exposure": 0.5}));
+    assert!(unsaid(&plain).is_none());
+    for (masks, missing) in [
+        (json!([{"shape": "linear", "exposure": 1.0}]), true),
+        (json!([{"shape": "linear", "enabled": false}]), true),
+        (json!("broken"), true),
+        (json!([]), false),
+        (json!(null), false),
+    ] {
+        let masked = filter(json!({"exposure": 0.5, "masks": masks}));
+        assert_eq!(item_for_filter(&masked), item_for_filter(&plain), "{masks}");
+        assert_eq!(unsaid(&masked).is_some_and(|part| part.contains("masks")), missing, "{masks}");
+    }
+    assert!(item_for_filter(&plain).is_ok());
 }

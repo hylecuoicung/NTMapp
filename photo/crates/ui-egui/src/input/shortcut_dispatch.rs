@@ -650,14 +650,24 @@ pub fn disabled_reason(app: &PhotocraftApp, id: &str) -> String {
     {
         return reason;
     }
-    photocraft_engine::commands::find(id).and_then(|_| app.session.disabled_reason_with(id, &app.with_mask_target(id, serde_json::Value::Null))).unwrap_or_else(
-        || match id {
+    // NTMapp: an open Puppet or Perspective Warp greys it.
+    if let Some(reason) = crate::distort_ui::open_warp::disabled_reason(app, id) {
+        return reason;
+    }
+    // NTMapp: first for a filter: a shown type layer would not grey it but ask to be rasterized (`rasterize_prompt`).
+    let hidden = crate::enable_rules::hidden_layer(app, id, &serde_json::Value::Null);
+    if let Some(why) = hidden.filter(|_| id.starts_with("filter.")) {
+        return why.into();
+    }
+    photocraft_engine::commands::find(id)
+        .and_then(|_| app.session.disabled_reason_with(id, &app.with_mask_target(id, serde_json::Value::Null)))
+        .or_else(|| hidden.map(str::to_owned))
+        .unwrap_or_else(|| match id {
             _ if locked_filter(app, id) => LAYER_LOCKED.into(),
             "tools.decreaseBrushHardness" | "tools.increaseBrushHardness" => "the current tool has no brush tip".into(),
             _ if app.session.active().is_none() => "no document open".into(),
             _ => "not available in the current state".into(),
-        },
-    )
+        })
 }
 
 /// The reason a filter greyed on a locked layer gives; the status bar shows it translated
@@ -752,7 +762,7 @@ pub(crate) fn run_fired(app: &mut PhotocraftApp, ctx: &egui::Context, fired: &[F
         ctx.request_repaint();
     }
     for f in fired {
-        if f.target.is_some() || held_by_perspective_crop(app, f) {
+        if f.target.is_some() || held_by_perspective_crop(app, f) || held_by_warp(app, f) {
             continue;
         }
         // The chrome toggles come back as the framework's command; the canvas runs its view commands itself.
@@ -906,6 +916,14 @@ fn held_by_perspective_crop(app: &PhotocraftApp, f: &Fired) -> bool {
     crate::tool_shortcuts::tool(id).or(keyed).is_some_and(|tool| crate::tool_shortcuts::uses_default(app, tool))
 }
 
+/// NTMapp: an open Puppet or Perspective Warp runs nothing for the keys the menus' gate does not judge either: a tool's
+/// letter, an opacity digit, a blend mode step. Delete is the warp's ([`run_pressed`]), and a release ends what its
+/// press began.
+fn held_by_warp(app: &PhotocraftApp, f: &Fired) -> bool {
+    let id = bridge_of(&f.command).map_or(f.command.id.as_str(), |(id, _)| id);
+    f.source == FireSource::Key && f.phase != FirePhase::Release && id != EditCommands::Delete.id() && crate::distort_ui::open_warp::holds_key(app, id)
+}
+
 /// Selects the tool the key `letter` picks. The group is the tools of that letter the user has not remapped, in the
 /// toolbar layout's order across slots (Edit › Toolbar); the rail's last-used memory is `app.ui.group_tools`, with the group's index among the letters as
 /// the slot. `plain` is a letter press with no Shift step: only those spring (#2672). `at` is the press's input time.
@@ -939,6 +957,10 @@ fn pick_tool(app: &mut PhotocraftApp, letter: char, step: PickStep, plain: bool,
 fn run_pressed(app: &mut PhotocraftApp, ctx: &egui::Context, f: &Fired) {
     let id = f.command.id.as_str();
     let delete = id == EditCommands::Delete.id();
+    // NTMapp: with a warp open Delete removes its picked pins, never the layer behind it.
+    if delete && crate::distort_ui::open_warp::delete_key(app) {
+        return;
+    }
     // A held primary stroke takes the brush size and hardness keys without modifying the stored tip.
     if f.source == FireSource::Key
         && brush_tip_step(id)

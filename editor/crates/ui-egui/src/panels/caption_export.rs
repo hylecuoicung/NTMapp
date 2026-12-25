@@ -147,10 +147,11 @@ pub fn show_warnings(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     let name = std::path::Path::new(&shown.path).file_name().map_or_else(|| shown.path.clone(), |n| n.to_string_lossy().into_owned());
     let mut still_open = true;
     let prompt = Prompt::new(tl!("Not every caption fits this format"), tlf!("{name} was exported with these changes:", name))
-        .lines(shown.warnings.iter().map(|w| w.clone().into()))
+        .lines(shown.warnings.iter().map(|w| crate::i18n::named(w).into_owned().into()))
         .automation_key("captionExport.warnings")
         .opened(craft::ui::contract::Bind::bound(&mut still_open))
-        .answers([FooterButton::new(tl!("Close"), DialogRole::Cancel).key("close")]);
+        // NTMapp: the default answer, so Enter closes the window as Escape does.
+        .answers([FooterButton::new(tl!("Close"), DialogRole::Accept).key("close")]);
     let answer = craft::ui::runtime::env::with_env(ui, crate::panels::dialogs::small_window, |ui| prompt.show(ui));
     if answer.picked.is_some() || answer.closed.is_some() || !still_open {
         app.ui.caption_export_warnings = None;

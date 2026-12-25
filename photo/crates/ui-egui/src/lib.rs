@@ -38,11 +38,13 @@ mod brush_mode_menu;
 pub mod canvas;
 mod canvas_keys;
 mod channel_titles;
+mod confirm_keys;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod control;
 pub mod dialogs;
 pub mod dock;
 pub(crate) mod edit_session;
+mod field_keys;
 pub mod file_dialog;
 mod file_info_ui;
 pub mod file_open;
@@ -66,6 +68,8 @@ pub mod links;
 pub mod memory_warning;
 pub mod menu_catalog;
 pub mod menus;
+// NTMapp: no crash on a mesh without triangles.
+pub(crate) mod mesh_guard;
 mod modifier_keys;
 pub mod monitor_status;
 pub mod notices;
@@ -77,6 +81,7 @@ pub mod proxy;
 pub mod release_feed;
 pub mod render_path;
 pub(crate) mod scratch_reads;
+mod session_end;
 pub mod state;
 pub mod texel_guard;
 pub mod theme;
@@ -213,6 +218,7 @@ use input::blend_keys;
 pub use input::hold_keys;
 pub use input::nudge_bundle;
 use input::opacity_keys;
+pub use input::pen_barrel;
 pub use input::shortcut_dispatch;
 pub use input::shortcuts;
 pub use input::spring_tools;
@@ -272,9 +278,9 @@ pub use services::{
     AdoptAutosaveFn, AppendTextFn, AutomationAuthorizeFn, AutomationCommandFn, AutomationLocateFn, AutomationOpenPcraftFn, AutomationReadFn,
     AutomationServices, AutomationWriteFn, AutosaveFn, AutosaveResultsFn, CapsLockFn, ClipboardGetFn, ClipboardGetSvgFn, ClipboardSetFn, ClipboardUnreadableFn,
     CursorPosFn, DiscardAutosaveFn, DiscardRecoveryEntryFn, ExportFn, ExportSettings, ExternalSvgEditor, ExternalSvgSession, ExternalVectorSave,
-    ExternalVectorSource, FileStamp, FileStampFn, FormatChoices, ImportFn, Inbox, LoadTextFn, OpenExternalSvgFn, OpenUrlFn, OsEventsFn, PenEndFn,
+    ExternalVectorSource, FileStamp, FileStampFn, FormatChoices, ImportFn, Inbox, LoadTextFn, OpenExternalSvgFn, OpenUrlFn, OsEventsFn, PenBarrelFn, PenEndFn,
     PhotoshopShortcutsFn, PlaceInbox, PrimaryDownFn, RecoverFn, Recoverable, RightButtonDownFn, SameFileFn, SaveFileFn, SaveTextFn, SaveWindowFn, Services,
-    SystemThemeFn, TabletPollFn, TrashFn, WindowFrameFn, WriteFn,
+    SessionEndFn, SystemThemeFn, TabletPollFn, TrashFn, WindowFrameFn, WriteFn,
 };
 pub(crate) use services::{opaque_layer, saves_flat_in_place};
 pub use text::cjk_fonts;
@@ -881,6 +887,8 @@ mod pattern_stamp_bar_controls_tests;
 #[cfg(test)]
 mod pencil_pressure_toggles_tests;
 #[cfg(test)]
+mod product_names_tests;
+#[cfg(test)]
 mod smart_objects_edit_contents_hint_tests;
 #[cfg(test)]
 mod smudge_alt_finger_tests;
@@ -1157,6 +1165,9 @@ mod blur_pins_tests;
 
 #[cfg(test)]
 mod blur_pins_click_tests;
+
+#[cfg(test)]
+mod blur_pins_move_controls_tests;
 
 #[cfg(test)]
 mod filter_preview_locator_tests;

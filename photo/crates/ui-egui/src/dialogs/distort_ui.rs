@@ -18,6 +18,8 @@ use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
 
+pub(crate) mod open_warp;
+
 /// The key of RAW Develop's workspace; the filmstrip switches the active document itself, so it is the one workspace
 /// not bound to the document it opened on.
 const RAW_DEVELOP: &str = "filter.cameraRaw";
@@ -42,6 +44,8 @@ pub struct Distort {
     pub perspective: Option<crate::perspective_ui::PerspSession>,
     /// The document the open sessions belong to, noted by [`drop_foreign`] on the first frame they are open.
     owner: Option<photocraft_doc::DocId>,
+    /// NTMapp: the committed warps whose jobs still run.
+    applying: Vec<open_warp::Applying>,
 }
 
 impl Distort {
@@ -368,6 +372,9 @@ pub fn drop_foreign(app: &mut PhotocraftApp, ctx: &egui::Context) {
         app.distort.owner = None;
     }
 }
+
+#[cfg(test)]
+mod open_warp_tests;
 
 #[cfg(test)]
 mod tests {

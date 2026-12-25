@@ -29,6 +29,9 @@ pub fn decode_json() -> Value {
         // decoded animated GIF / APNG frames all sources hold, and the budget they are evicted down to
         "animatedCacheMB": filmcraft_media::animated::cached_bytes() as f64 / 1e6,
         "animatedBudgetMB": filmcraft_media::animated::ANIMATED_BUDGET as f64 / 1e6,
+        // NTMapp: decoded photos and other stills in memory, and what they may hold together
+        "stillCacheMB": filmcraft_media::still::cached_bytes() as f64 / 1e6,
+        "stillBudgetMB": filmcraft_media::still::budget_bytes() as f64 / 1e6,
         // plane buffers of evicted frames waiting for the next decoded pictures, and how many
         // planes were decoded into a recycled buffer
         "planePoolMB": filmcraft_frame::pool::stats().idle_bytes as f64 / 1e6,
@@ -103,6 +106,8 @@ mod tests {
             "cacheBudgetMB",
             "animatedCacheMB",
             "animatedBudgetMB",
+            "stillCacheMB",
+            "stillBudgetMB",
             "planePoolMB",
             "planesReused",
         ] {

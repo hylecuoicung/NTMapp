@@ -671,7 +671,6 @@ fn canvas_controls(
     reported: &mut tools::BodyShown,
 ) -> Option<(photocraft_doc::LayerId, photocraft_doc::Fill)> {
     let pointer = ui.input(|i| i.pointer.hover_pos());
-    let now = ui.input(|i| i.time);
     let primary = host.is_primary(app);
     crate::distort_ui::show_in_canvas(app, ui, rect);
     if primary && app.session.active_index() == Some(host.idx) {
@@ -679,6 +678,75 @@ fn canvas_controls(
         // NTMapp: the Local Adjustments window's mask handles.
         crate::local_adjust::overlay::overlay(app, ui, rect);
     }
+    let doc = app.session.documents()[host.idx].doc.id;
+    // NTMapp: an open Puppet or Perspective Warp has the canvas; the tools' own controls would change the document
+    // behind it.
+    let warped = crate::distort_ui::open_warp::on(app, doc);
+    let live = if warped { None } else { tool_controls(app, ui, rect, host, space, reported) };
+    // The scroll bars (Standard Screen Mode only) and the rotation compass change the view they are bound to. They are
+    // window chrome that works with every tool, so they are shown after the tools' controls: a control shown later is
+    // above the earlier ones, and the Crop frame covers the whole canvas (its outside turns the frame; #16231). They
+    // declare parts only over the bars and the compass, so a press elsewhere still reaches the controls below.
+    let mut shown = space.view;
+    // The task bars float above everything, so they stay inside the canvas short of the scroll bars: a bar that slides
+    // over a crop frame larger than the view would otherwise sit on the horizontal bar and take its presses (#16231).
+    let mut bar_area = rect;
+    if !app.ui.view.hides_chrome() {
+        let thickness = scroll_bar_thickness(app, ui);
+        bar_area.max -= egui::vec2(thickness, thickness);
+        let size = app.session.documents()[host.idx].doc.size;
+        let bounds = Rect64::from_origin_size(Point::ZERO, Size::new(f64::from(size.width), f64::from(size.height)));
+        CanvasScrollbars::new("Scroll bars", Bind::bound(&mut shown), bounds)
+            .overscroll(app.session.prefs().tools.overscroll)
+            .covered(CoveredEdges::new(0.0, 0.0, thickness, thickness))
+            .document_chrome()
+            .show_at(ui, rect);
+    }
+    if RotateView::visible(shown.rotation) {
+        let mut rotation = shown.rotation;
+        RotateView::new("Rotate View", Bind::bound(&mut rotation), shown.flip_x).show_at(ui, RotateView::compass_rect(ui, rect));
+        shown.rotation = rotation;
+    }
+    // One contextual task bar per window: the active document's tile carries it, not the tile drawn last.
+    if !warped && app.session.active_index() == Some(host.idx) {
+        let mut drawn = crate::crop_task_bar::show(app, ui, bar_area);
+        if primary {
+            drawn |= crate::transform_task_bar::show(app, ui, bar_area);
+            drawn |= crate::shape_task_bar::show(app, ui, bar_area);
+            drawn |= crate::tools::type_tool::task_bar::show(app, ui, bar_area);
+            drawn |= crate::tools::adjustment_brush::task_bar(app, ui, bar_area);
+        }
+        drawn |= crate::frame_tool::task_bar::show(ui, app, bar_area);
+        // The image bar is the fallback: a pass where another bar drew (one that ended in it, say) shows none.
+        if !drawn {
+            crate::tools::place_action_bar::draw(app, ui, bar_area);
+        }
+    }
+    crate::vector_ui::shapes::show_preview(app, ui, rect, &space.view);
+    let active = app.session.active_index() == Some(host.idx);
+    crate::tools::brush_feedback::show(ui, app, rect, pointer, active);
+    // A press belongs to the active document, so only its tile shows the "Choose an object" rectangle.
+    if app.session.active_index() == Some(host.idx) {
+        crate::adjustment_brush::show_choose_rect(app, ui, rect);
+    }
+    if shown != space.view {
+        *turned = Some(shown);
+    }
+    live
+}
+
+/// The controls of the tools themselves, in the order of [`canvas_controls`], which shows them.
+fn tool_controls(
+    app: &mut PhotocraftApp,
+    ui: &mut egui::Ui,
+    rect: Rect,
+    host: CanvasHost,
+    space: &CanvasSpace,
+    reported: &mut tools::BodyShown,
+) -> Option<(photocraft_doc::LayerId, photocraft_doc::Fill)> {
+    let pointer = ui.input(|i| i.pointer.hover_pos());
+    let now = ui.input(|i| i.time);
+    let primary = host.is_primary(app);
     let doc = app.session.documents()[host.idx].doc.id;
     if let Some(shown) = crate::vector_ui::overlay::show_paths(app, ui, rect, doc) {
         let frame = craft::ui::runtime::pointer::frame(ui.ctx());
@@ -712,55 +780,6 @@ fn canvas_controls(
     // The frame is the active document's: another document on screen shows none (#18368).
     if primary && app.session.active_index() == Some(host.idx) {
         reported.crop = super::tools::crop::show_frame(app, ui, rect);
-    }
-    // The scroll bars (Standard Screen Mode only) and the rotation compass change the view they are bound to. They are
-    // window chrome that works with every tool, so they are shown after the tools' controls: a control shown later is
-    // above the earlier ones, and the Crop frame covers the whole canvas (its outside turns the frame; #16231). They
-    // declare parts only over the bars and the compass, so a press elsewhere still reaches the controls below.
-    let mut shown = space.view;
-    // The task bars float above everything, so they stay inside the canvas short of the scroll bars: a bar that slides
-    // over a crop frame larger than the view would otherwise sit on the horizontal bar and take its presses (#16231).
-    let mut bar_area = rect;
-    if !app.ui.view.hides_chrome() {
-        let thickness = scroll_bar_thickness(app, ui);
-        bar_area.max -= egui::vec2(thickness, thickness);
-        let size = app.session.documents()[host.idx].doc.size;
-        let bounds = Rect64::from_origin_size(Point::ZERO, Size::new(f64::from(size.width), f64::from(size.height)));
-        CanvasScrollbars::new("Scroll bars", Bind::bound(&mut shown), bounds)
-            .overscroll(app.session.prefs().tools.overscroll)
-            .covered(CoveredEdges::new(0.0, 0.0, thickness, thickness))
-            .document_chrome()
-            .show_at(ui, rect);
-    }
-    if RotateView::visible(shown.rotation) {
-        let mut rotation = shown.rotation;
-        RotateView::new("Rotate View", Bind::bound(&mut rotation), shown.flip_x).show_at(ui, RotateView::compass_rect(ui, rect));
-        shown.rotation = rotation;
-    }
-    // One contextual task bar per window: the active document's tile carries it, not the tile drawn last.
-    if app.session.active_index() == Some(host.idx) {
-        let mut drawn = crate::crop_task_bar::show(app, ui, bar_area);
-        if primary {
-            drawn |= crate::transform_task_bar::show(app, ui, bar_area);
-            drawn |= crate::shape_task_bar::show(app, ui, bar_area);
-            drawn |= crate::tools::type_tool::task_bar::show(app, ui, bar_area);
-            drawn |= crate::tools::adjustment_brush::task_bar(app, ui, bar_area);
-        }
-        drawn |= crate::frame_tool::task_bar::show(ui, app, bar_area);
-        // The image bar is the fallback: a pass where another bar drew (one that ended in it, say) shows none.
-        if !drawn {
-            crate::tools::place_action_bar::draw(app, ui, bar_area);
-        }
-    }
-    crate::vector_ui::shapes::show_preview(app, ui, rect, &space.view);
-    let active = app.session.active_index() == Some(host.idx);
-    crate::tools::brush_feedback::show(ui, app, rect, pointer, active);
-    // A press belongs to the active document, so only its tile shows the "Choose an object" rectangle.
-    if app.session.active_index() == Some(host.idx) {
-        crate::adjustment_brush::show_choose_rect(app, ui, rect);
-    }
-    if shown != space.view {
-        *turned = Some(shown);
     }
     live
 }

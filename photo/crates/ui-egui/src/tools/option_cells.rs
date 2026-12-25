@@ -4,7 +4,7 @@
 use std::ops::RangeInclusive;
 use std::sync::Arc;
 
-use craft::behavior::{DocKey, EditEvent, EditEvents, IconId, Mixed, NumberCodec};
+use craft::behavior::{CancelReason, DocKey, EditEvent, EditEvents, IconId, Mixed, NumberCodec};
 use craft::ui::buttons::{Button, ButtonOutput, IconButton};
 use craft::ui::contract::{Bind, FieldLayout, Props as _, Show as _, ShowContainer as _, SideLabel, Sizing};
 use craft::ui::dialog::Alert;
@@ -180,6 +180,21 @@ pub(crate) struct NumberCellOutput {
     pub rounded: bool,
     /// The focus asked for with [`NumberCell::take_focus`] moved to the field in this pass.
     pub focused: bool,
+}
+
+/// NTMapp: what `event` leaves in a field shown over a given value: the value it carries, and after Escape the one from
+/// before the edit, as a typed number applies as it is typed. Another cancel leaves nothing to write: the app changed the
+/// value meanwhile, or it is the same.
+pub(crate) fn left_by<T>(event: &EditEvent<T>) -> Option<&T> {
+    match event {
+        EditEvent::Cancel { reason: CancelReason::Escape, .. } => event.landed(),
+        event => event.value(),
+    }
+}
+
+/// NTMapp: what a pass's `events` leave in the field ([`left_by`]).
+pub(crate) fn left<T>(events: &EditEvents<T>) -> Option<&T> {
+    events.iter().rev().find_map(left_by)
 }
 
 /// Opens the out-of-range alert for `alert`; `ui` supplies the env that words its range. One alert

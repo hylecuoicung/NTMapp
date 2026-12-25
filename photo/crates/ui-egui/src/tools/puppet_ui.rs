@@ -13,12 +13,13 @@
 
 use std::sync::Arc;
 
-use craft::behavior::kurbo::{Point, Rect as DocRect};
+use craft::behavior::kurbo::{Point, Rect as DocRect, Vec2};
 use craft::imaging::ui::transform_preview::{PreviewPixels, PreviewTextures};
 use craft::imaging::ui::warp::pin::{
     Pin, PinDensity, PinEdit, PinMeshView, PinMode, PinSolver, PinWarp, PinWarpBar, PinWarpOptions, PinWarpOutput, PinWarpSession, PinWarpSettings,
 };
 use craft::imaging::ui::{PreviewMap, TransformPreview};
+use craft::ui::canvas::{NUDGE, NUDGE_FAR};
 use craft::ui::contract::overlay::{Anchor, Trigger};
 use craft::ui::contract::{Bind, Entry, Outcome as _, Show as _};
 use craft::ui::menu::Menu;
@@ -453,6 +454,33 @@ pub fn redo(app: &mut PhotocraftApp) -> bool {
     update(app, |s| s.warp.redo(&mut s.solver)).unwrap_or(false)
 }
 
+/// Removes the selected pins, as one session step.
+pub(crate) fn delete_selected(app: &mut PhotocraftApp) -> Result<(), String> {
+    let s = app.distort.puppet.as_ref().ok_or(tl!("Puppet Warp is not active"))?;
+    let before = s.warp.pins().to_vec();
+    let selected = s.warp.selected();
+    let after: Vec<Pin> = before.iter().enumerate().filter(|(i, _)| !selected.contains(i)).map(|(_, p)| *p).collect();
+    if after.len() == before.len() {
+        return Ok(());
+    }
+    apply_edit(app, PinEdit::replace(&before, after, "Delete Pin"))
+}
+
+/// NTMapp: moves the selected pins toward `toward` (a direction in document units), as one session step, by the steps
+/// an arrow key moves a focused pin by. A pin placed with a click is selected but has no focus.
+pub(crate) fn nudge_selected(app: &mut PhotocraftApp, toward: Vec2, far: bool) {
+    let Some(s) = app.distort.puppet.as_ref().filter(|s| !s.warp.selected().is_empty() && toward.hypot() > 0.0) else { return };
+    let by = toward / toward.hypot() * if far { NUDGE_FAR } else { NUDGE };
+    let before = s.warp.pins().to_vec();
+    let mut after = before.clone();
+    for &i in s.warp.selected() {
+        if let Some(pin) = after.get_mut(i) {
+            pin.at += by;
+        }
+    }
+    let _ = apply_edit(app, PinEdit::replace(&before, after, "Move Pin"));
+}
+
 /// Starts Puppet Warp on the active layer.
 pub fn begin(app: &mut PhotocraftApp, ctx: &egui::Context, command: &str) -> Result<(), String> {
     if let Some(why) = app.session.disabled_reason(command) {
@@ -498,13 +526,15 @@ pub fn begin(app: &mut PhotocraftApp, ctx: &egui::Context, command: &str) -> Res
     Ok(())
 }
 
-/// Commits the session: one `edit.puppetWarp` step. Pins that all sit where they attached run no command.
+/// Commits the session: one `edit.puppetWarp` step. Pins that all sit where they attached run no command. NTMapp: a
+/// refused warp (the layer is locked) stays open with its pins, and the status line says why.
 pub fn commit(app: &mut PhotocraftApp) {
     let Some(s) = app.distort.puppet.take() else { return };
     let Some(pins) = s.warp.result() else { return };
     let mut params = serde_json::to_value(warp_of(pins, s.warp.options())).unwrap_or_default();
     params["layer"] = json!(s.layer.0);
-    let _ = app.run(&s.command, params);
+    let reply = app.run(&s.command, params);
+    crate::distort_ui::open_warp::committed(app, &reply, s.document, Some(s), None);
 }
 
 /// Control channel: `edit.puppetWarp {"ui": {...}}` while the mode is active.
@@ -512,7 +542,8 @@ pub fn control(app: &mut PhotocraftApp, ui: &Value) -> Result<Value, String> {
     let flag = |key: &str| ui.get(key).and_then(Value::as_bool) == Some(true);
     if flag("commit") {
         commit(app);
-        return Ok(json!({"committed": true}));
+        // NTMapp: still open, it was refused.
+        return if app.distort.puppet.is_some() { Err(app.ui.status.clone()) } else { Ok(json!({"committed": true})) };
     }
     if flag("cancel") {
         app.distort.puppet = None;
@@ -527,12 +558,7 @@ pub fn control(app: &mut PhotocraftApp, ui: &Value) -> Result<Value, String> {
     } else if flag("redo") {
         redo(app);
     } else if flag("deleteSelectedPin") {
-        let before = s.warp.pins().to_vec();
-        let selected = s.warp.selected().to_vec();
-        let after: Vec<Pin> = before.iter().enumerate().filter(|(i, _)| !selected.contains(i)).map(|(_, p)| *p).collect();
-        if after.len() != before.len() {
-            apply_edit(app, PinEdit::replace(&before, after, "Delete Pin"))?;
-        }
+        delete_selected(app)?;
     } else {
         let mut options = *s.warp.options();
         if let Some(m) = ui.get("mode").and_then(Value::as_str) {

@@ -203,6 +203,8 @@ fn reject_nightly_cli_overrides(nightly: bool, launch: &Launch) {
 }
 
 fn main() -> eframe::Result {
+    // NTMapp: every text says this build's product name, not the original project's.
+    filmcraft_ui_egui::i18n::show_product_names();
     let Some(arguments) = prepare_launch() else { return Ok(()) };
     let nightly = launch_profile::current().is_nightly();
     // Windows: the update helper is a copy of this program started with `--finish-update`. A
@@ -340,6 +342,8 @@ fn main() -> eframe::Result {
     let os_requests = OsRequests::new();
     #[cfg(target_os = "macos")]
     let _apple_events = craft::platform::open::apple_events::install(os_requests.intake.sender());
+    // NTMapp: right after an install or an update, for the app's picture on the Windows taskbar.
+    std::thread::sleep(ntm_brand::shortcut::wait(ntm_brand::editor::PRODUCT));
     // A panic in a FilmCraft started again for it saved the next mode for the next launch.
     let mut next_saved = false;
     let started = loop {

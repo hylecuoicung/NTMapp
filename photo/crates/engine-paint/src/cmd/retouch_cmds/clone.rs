@@ -2,9 +2,9 @@ use super::clone_sampling::{self, CloneFrom};
 use super::heal::history_source;
 use super::sampling::{SampleLayers, sample_layers};
 use super::{
-    BlendMode, BrushSettings, Document, EngineError, LayerId, PixelFormat, Rect, Region, Result, SampleType, Session, Stroke, StrokePoint, Surface, Value,
-    alpha_index, apply_coverage, bad, coverage, damage_json, flag, has_pixel_layer, json, parse_blend, parse_brush, pattern_stamp, periodic, point,
-    reject_huge_stroke, restore_coverage, run_stroke, to_rgba,
+    BlendMode, BrushSettings, Document, EngineError, LayerId, MAX_STROKE_PIXELS, PixelFormat, PointBounds, Rect, Region, Result, SampleType, Session, Stroke,
+    StrokePoint, Surface, Value, alpha_index, apply_coverage, bad, coverage, damage_json, flag, has_pixel_layer, json, parse_blend, parse_brush, pattern_stamp,
+    periodic, point, reject_huge_stroke, restore_coverage, run_stroke, to_rgba,
 };
 
 /// Where a clone stroke samples: `offset` / `source` params, else the active Clone Source slot,
@@ -310,11 +310,16 @@ pub struct LiveRetouch {
     /// Where the doc shows what finishing the stroke now would add (a lone first dab, the
     /// smoothing catch-up), redrawn on every step as the Brush's live stroke does.
     tail: Rect,
+    /// The rectangles drawn for it (`StrokeRenderer::take_dirty_rects`).
+    tail_parts: Vec<Rect>,
     /// The document and revision the stroke started on.
     base: (photocraft_doc::DocId, u64),
     brush: Box<BrushSettings>,
     /// Every point rendered so far, in order.
     points: Vec<StrokePoint>,
+    point_bounds: PointBounds,
+    /// See [`LiveCommit::reads`](crate::brush_cmds::LiveCommit::reads).
+    reads: u64,
 }
 
 impl LiveRetouch {
@@ -322,6 +327,14 @@ impl LiveRetouch {
     /// `paint.historyBrush` or an aligned, non-Impressionist `paint.patternStamp`) from its
     /// params; their `points` are rendered.
     pub fn begin(s: &Session, cmd: &str, p: &Value) -> Result<Self> {
+        // Before the source is read: a history state in another format is converted here.
+        let reads = photocraft_raster::spill::read_error_generation();
+        let mut live = Self::begin_painting(s, cmd, p)?;
+        live.reads = reads;
+        Ok(live)
+    }
+
+    fn begin_painting(s: &Session, cmd: &str, p: &Value) -> Result<Self> {
         has_pixel_layer(s).map_err(EngineError::Other)?;
         if cmd == "paint.patternStamp" {
             let st = pattern_stamp::Setup::parse(s, p)?;
@@ -386,9 +399,12 @@ impl LiveRetouch {
             sel,
             lock,
             tail: Rect::EMPTY,
+            tail_parts: Vec::new(),
             base,
             brush,
             points: Vec::new(),
+            point_bounds: PointBounds::EMPTY,
+            reads: photocraft_raster::spill::read_error_generation(),
         };
         live.push(&stroke.points)?;
         Ok(live)
@@ -433,7 +449,17 @@ impl LiveRetouch {
         let bounds = self.bounds();
         let (surf, _) = crate::channel_cmds::target_surface(std::sync::Arc::make_mut(&mut self.doc), self.id, &self.params)?;
         let surface = surf.clone();
-        Ok(crate::brush_cmds::LiveCommit { mixer: None, cmd: self.cmd, base: self.base, params: self.params, seed: None, points: self.points, surface, bounds })
+        Ok(crate::brush_cmds::LiveCommit {
+            mixer: None,
+            cmd: self.cmd,
+            base: self.base,
+            params: self.params,
+            seed: None,
+            points: self.points,
+            surface,
+            bounds,
+            reads: self.reads,
+        })
     }
 
     /// Render more points; returns the rectangle that changed. Each changed area is redrawn from
@@ -455,27 +481,41 @@ impl LiveRetouch {
     fn push_inner(&mut self, pts: &[StrokePoint]) -> Result<Rect> {
         crate::brush_cmds::check_coords(pts, &self.cmd)?;
         let pts: Vec<_> = pts.iter().map(|q| StrokePoint::new(q.x, q.y, q.pressure)).collect();
+        // NTMapp: from upstream #9644.
+        // A live stroke grows after it starts: admit the grown box before anything is mutated (#8666).
+        if !pts.is_empty() {
+            let mut grown = self.point_bounds;
+            grown.add(&pts);
+            grown.reject_huge(&self.cmd, &self.brush, MAX_STROKE_PIXELS)?;
+            self.point_bounds = grown;
+        }
         self.points.extend_from_slice(&pts);
         self.renderer.push(&pts);
         if self.wraps() {
             return self.push_periodic();
         }
-        let old = std::mem::replace(&mut self.tail, Rect::EMPTY);
+        self.tail = Rect::EMPTY;
         let mut dmg = Rect::EMPTY;
-        if !old.is_empty() {
+        // NTMapp: in pieces, so a fast swipe over a large photo doesn't copy the box around it, which
+        // may be most of the picture, several times over (upstream #8666).
+        for old in std::mem::take(&mut self.tail_parts) {
             // Back to the stroke without the previous tail.
             let (surf, _) = crate::channel_cmds::target_surface(std::sync::Arc::make_mut(&mut self.doc), self.id, &self.params)?;
             surf.write_region(old, &self.pre_surf.read_region(old));
             self.renderer.mark_dirty(old);
-            dmg = old;
+            dmg = dmg.union(&old);
         }
-        let r = self.renderer.take_dirty_rect();
-        let cov = self.renderer.coverage_in(r);
-        dmg = dmg.union(&self.composite(r, &cov)?);
+        for r in self.renderer.take_dirty_rects() {
+            let cov = self.renderer.coverage_in(r);
+            dmg = dmg.union(&self.composite(r, &cov)?);
+        }
         if let Some(mut tail) = self.renderer.tail_preview() {
-            let r = tail.take_dirty_rect();
-            let cov = tail.coverage_in(r);
-            self.tail = self.composite(r, &cov)?;
+            for r in tail.take_dirty_rects() {
+                let cov = tail.coverage_in(r);
+                let drawn = self.composite(r, &cov)?;
+                self.tail = self.tail.union(&drawn);
+                self.tail_parts.push(drawn);
+            }
             dmg = dmg.union(&self.tail);
         }
         Ok(dmg)

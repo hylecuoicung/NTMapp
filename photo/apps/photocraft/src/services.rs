@@ -12,6 +12,8 @@ use std::sync::Arc;
 
 #[cfg(test)]
 mod recovery_tests;
+#[cfg(any(target_os = "windows", test))]
+mod windows_dib;
 
 /// Runs `future` to completion on this thread, sleeping until it is woken.
 pub(crate) fn block_on<T>(future: impl Future<Output = T>) -> T {
@@ -493,6 +495,17 @@ fn clipboard_read<T>(read: Result<T, arboard::Error>) -> Result<Option<T>, Strin
     }
 }
 
+/// NTMapp: from upstream #23754. The picture arboard's BMP decoder rejects: the clipboard's V5 bitmap where its pixels
+/// follow the header directly, as PureRef gives it (`windows_dib`).
+#[cfg(target_os = "windows")]
+fn packed_windows_bitmap() -> Option<(u32, u32, Vec<u8>)> {
+    use winsafe::prelude::Handle as _;
+    let clipboard = winsafe::HWND::NULL.OpenClipboard().ok()?;
+    let dib = clipboard.GetClipboardData(winsafe::co::CF::DIBV5).ok()?;
+    drop(clipboard);
+    windows_dib::decode(dib)
+}
+
 /// Clipboard text as [`clipboard_image`] takes it: like [`clipboard_read`], except that text that
 /// isn't UTF-8 is `None`, like other text that isn't SVG markup.
 fn clipboard_text(read: Result<String, arboard::Error>) -> Result<Option<String>, String> {
@@ -665,6 +678,12 @@ pub fn native(
                     |cb| match cb.get_image() {
                         Ok(img) => Ok(Some((img.width as u32, img.height as u32, img.bytes.into_owned()))),
                         Err(error) => {
+                            #[cfg(target_os = "windows")]
+                            if matches!(error, arboard::Error::ConversionFailure)
+                                && let Some(image) = packed_windows_bitmap()
+                            {
+                                return Ok(Some(image));
+                            }
                             #[cfg(target_os = "linux")]
                             if let Some(image) = wayland_clipboard_image() {
                                 return Ok(Some(image));

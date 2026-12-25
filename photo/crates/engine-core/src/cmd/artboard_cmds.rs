@@ -1300,7 +1300,10 @@ pub fn write_png8(one: &Document, path: &str, cmd: &str) -> Result<()> {
 /// Writes `one` to `path` as a truecolour PNG (PNG-24): a Grayscale or other non-RGB document becomes RGB first, as
 /// Layer Comps to Files' PNG-24 type does.
 pub fn write_png24(one: &Document, path: &str, save: SaveOpts) -> Result<()> {
+    // NTMapp: `encode` checks the copy, not the pixels it was converted from.
+    let guard = ScratchGuard::new(one)?;
     let (bytes, _) = if one.mode == ColorMode::Rgb { encode(one, path, save)? } else { encode(&rgb_copy(one)?, path, save)? };
+    guard.check()?;
     write_file(path, &bytes)
 }
 

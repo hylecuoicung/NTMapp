@@ -210,6 +210,8 @@ fn motion_box(app: &mut FilmcraftApp, ui: &mut egui::Ui, room: egui::Rect, sel: 
         .handle_bounds(shown_frame(ui))
         .press_data(pl)
         .show_at(ui, room);
+    // NTMapp: with the Motion box the arrows step frames, as in Premiere; nothing else moves the Transform effect by key.
+    app.arrow_controls.note(out.edit.response.id, def.id == "transform");
     // every pass of a drag maps the box's travel from the press onto the values at the press
     let start = out.press_state.unwrap_or(state);
     let from = out.press_data::<Placement>().unwrap_or(pl);
@@ -373,6 +375,7 @@ fn pin_box(app: &mut FilmcraftApp, ui: &mut egui::Ui, room: egui::Rect, sel: Tar
         .handle_bounds(shown_frame(ui))
         .press_data(pins)
         .show_at(ui, room);
+    app.arrow_controls.note(out.edit.response.id, true);
     let start = out.press_state.unwrap_or(state);
     let from = out.press_data::<Pins>().unwrap_or(pins);
     let part = out.held.or(out.picked).unwrap_or(BoxPart::Inside);

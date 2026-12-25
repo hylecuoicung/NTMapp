@@ -110,6 +110,8 @@ impl PhotocraftApp {
         i18n::sync_context(ctx, &self.session.prefs().interface.language);
         // The runtime's close path, which asks PhotoCraft when the window was asked to close.
         craft::ui::shell::embed::logic(ctx, || discard_ui::close_decision(self));
+        discard_ui::lapse_permission(self);
+        crate::session_end::tick(self, ctx);
         // A component refused its input (a zoom field turning a Tab or Alt away, a dialog field):
         // the alert plays once per frame, whatever the number of refusals.
         if std::mem::take(&mut self.framework.refused)
@@ -312,6 +314,8 @@ impl PhotocraftApp {
         tool_memory::persist(self, &ctx);
         // So are View › Extras, Show and Snap To (#3762).
         view_cmds::persist(self, &ctx);
+        // NTMapp: from upstream #22777. And the Color panel's options (#9592, #22756).
+        crate::color_panel_ui::persist(self);
         self.automation_input = false;
         native_menu::sync(self, &ctx);
     }

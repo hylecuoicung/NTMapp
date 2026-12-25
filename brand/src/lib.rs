@@ -4,13 +4,16 @@
 //!
 //! The sources spell the default brand's names ("NTM Digital Editor") in their English UI text,
 //! so that text stays as upstream-merge friendly as before; [`rebrand`] swaps those names for the
-//! chosen brand's where the text is shown. Everything else (window titles, update checks, the
-//! exe's version resource, the installer) reads the constants below.
+//! chosen brand's where the text is shown. The many texts that still spell the original projects'
+//! names ("PhotoCraft can't write this file") get the product's name the same way, from
+//! [`product_names`]. Everything else (window titles, update checks, the exe's version resource,
+//! the installer) reads the constants below.
 
 use std::borrow::Cow;
 
 #[cfg(test)]
 mod parse;
+pub mod shortcut;
 
 macro_rules! text {
     ($key:literal) => {
@@ -74,6 +77,12 @@ pub mod photo {
     pub const TAG_PREFIX: &str = text!("PHOTO_TAG_PREFIX");
 }
 
+/// The names the original projects spell in their sources, translations and messages.
+pub mod upstream {
+    pub const EDITOR: &str = "FilmCraft";
+    pub const PHOTO: &str = "PhotoCraft";
+}
+
 /// The names the sources spell (the default brand's).
 pub mod source {
     pub const COMPANY: &str = text!("SRC_COMPANY");
@@ -115,6 +124,55 @@ pub fn rebrand_with<'a>(text: &'a str, names: &[(&str, &str)]) -> Cow<'a, str> {
         }
     }
     out
+}
+
+/// `text` as people should read it: [`rebrand`], and the original projects' app names ("PhotoCraft
+/// can't write this file") as this build's products. Every merge of the original projects brings
+/// new texts that spell their names, so the apps pass what they show through here and leave the
+/// texts alone.
+///
+/// Only a name that stands alone is swapped. "PhotoCraftData" is a folder, and so is the name in
+/// `C:\...\FilmCraft\autosave`; "PhotoCraft.portable" is a file.
+pub fn product_names(text: &str) -> Cow<'_, str> {
+    let mut out = rebrand(text);
+    for (from, to) in [(upstream::PHOTO, photo::PRODUCT), (upstream::EDITOR, editor::PRODUCT)] {
+        if let Some(named) = swap_word(&out, from, to) {
+            out = Cow::Owned(named);
+        }
+    }
+    out
+}
+
+/// `text` with `to` for every `from` that stands alone; `None` when there is none.
+fn swap_word(text: &str, from: &str, to: &str) -> Option<String> {
+    let mut out: Option<String> = None;
+    let mut copied = 0;
+    for (at, _) in text.match_indices(from) {
+        let end = at + from.len();
+        if !stands_alone(text[..at].chars().next_back(), &text[end..]) {
+            continue;
+        }
+        let out = out.get_or_insert_with(|| String::with_capacity(text.len() + to.len()));
+        out.push_str(&text[copied..at]);
+        out.push_str(to);
+        copied = end;
+    }
+    let mut out = out?;
+    out.push_str(&text[copied..]);
+    Some(out)
+}
+
+/// Whether a name between `before` and `after` is a word of a sentence, not a part of a longer
+/// name, of a path or of a file name.
+fn stands_alone(before: Option<char>, after: &str) -> bool {
+    let joins = |c: char| c.is_alphanumeric() || matches!(c, '_' | '/' | '\\');
+    let mut after = after.chars();
+    let extension = match after.next() {
+        Some(c) if joins(c) => return false,
+        Some('.') => after.next().is_some_and(char::is_alphanumeric),
+        _ => false,
+    };
+    !extension && !before.is_some_and(|c| joins(c) || c == '.')
 }
 
 #[cfg(test)]
@@ -250,6 +308,51 @@ mod tests {
                 "{id}"
             );
         }
+    }
+
+    #[test]
+    fn the_original_names_show_as_this_builds_products() {
+        let photo = photo::PRODUCT;
+        let editor = editor::PRODUCT;
+        for (text, shown) in [
+            ("PhotoCraft", photo.to_string()),
+            ("PhotoCraft Manages Colors", format!("{photo} Manages Colors")),
+            ("PhotoCraft can't write TIFF files; PhotoCraft's own format can", format!("{photo} can't write TIFF files; {photo}'s own format can")),
+            ("There were no source files that could be opened by PhotoCraft.", format!("There were no source files that could be opened by {photo}.")),
+            ("Save as PhotoCraft (.pcraft)", format!("Save as {photo} (.pcraft)")),
+            ("\u{201c}PhotoCraft\u{201d}", format!("\u{201c}{photo}\u{201d}")),
+            ("FilmCraft hit an error", format!("{editor} hit an error")),
+            ("Not supported by FilmCraft's encoders yet", format!("Not supported by {editor}'s encoders yet")),
+            ("Open it in FilmCraft or PhotoCraft", format!("Open it in {editor} or {photo}")),
+        ] {
+            assert_eq!(product_names(text), shown);
+        }
+        // the default brand's names in the sources still follow the chosen brand
+        assert_eq!(product_names(&format!("About {}", source::EDITOR_PRODUCT)), format!("About {editor}"));
+    }
+
+    #[test]
+    fn folders_files_and_longer_names_keep_the_original_name() {
+        for text in [
+            "PhotoCraftData",
+            r"C:\Users\a\AppData\Roaming\FilmCraft\autosave",
+            r"D:\video\FilmCraft Previews\a.mp4",
+            "/home/a/.config/FilmCraft",
+            "PhotoCraft.portable",
+            "/Applications/PhotoCraft.app/Contents",
+            "ArtCraft/PhotoCraft",
+            "MyPhotoCraft",
+            "PhotoCraft_old",
+            "PhotoCraft2",
+            "photocraft",
+            "Photocraft",
+            "nothing here",
+        ] {
+            assert!(matches!(product_names(text), Cow::Borrowed(same) if same == text), "{text}");
+        }
+        // one of each in the same line
+        let line = r"PhotoCraft could not write C:\PhotoCraft\a.psd";
+        assert_eq!(product_names(line), format!(r"{} could not write C:\PhotoCraft\a.psd", photo::PRODUCT));
     }
 
     #[test]

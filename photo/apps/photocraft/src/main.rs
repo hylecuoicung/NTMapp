@@ -60,6 +60,7 @@ mod presentation;
 #[cfg(any(target_os = "linux", test))]
 mod print_portal;
 mod services;
+mod session_end;
 // macOS gets one instance from LaunchServices (open-documents Apple events).
 #[cfg(any(not(target_os = "macos"), test))]
 mod single_instance;
@@ -510,6 +511,8 @@ fn reserve_ui_threads() {
 }
 
 fn main() -> eframe::Result {
+    // NTMapp: every text says this build's product name, not the original project's.
+    photocraft_ui_egui::i18n::show_product_names();
     let Some(arguments) = prepare_launch() else { return Ok(()) };
 
     // Before anything starts a thread: may re-execute this process with glibc tuned to return
@@ -720,6 +723,8 @@ fn main() -> eframe::Result {
         let shown = unclean_notice_shown.clone();
         move || nightly_session::finish_once(&shared, shown.load(std::sync::atomic::Ordering::Relaxed))
     };
+    // NTMapp: right after an install or an update, for the app's picture on the Windows taskbar.
+    std::thread::sleep(ntm_brand::shortcut::wait(ntm_brand::photo::PRODUCT));
     let result = eframe::run_native(
         os_window::name_for(os_window::identity()),
         options,
@@ -752,8 +757,11 @@ fn main() -> eframe::Result {
             #[cfg(not(target_os = "linux"))]
             let session = Session::new();
             // Before the first pass: the one install of the craft runtime must see every pass from
-            // the first (R71); the app then runs on that context.
-            PhotocraftApp::setup_window(&cc.egui_ctx, Default::default(), decision, services::config_dir().as_deref());
+            // the first (R71); the app then runs on that context. NTMapp: from upstream #24954. Its window system lists
+            // the connected monitors through winit, so menus and dialogs stay on the monitor that shows the window, and
+            // a window left on a monitor that is gone opens on one that is there.
+            let windows = craft::ui::shell::embed::listed_monitors(cc);
+            PhotocraftApp::setup_window_on(&cc.egui_ctx, Default::default(), decision, services::config_dir().as_deref(), windows);
             let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), session, services);
             app.open_suite(&cc.egui_ctx);
             app.min_frame_ms = uncapped.then_some(1000.0 / 240.0);
@@ -892,6 +900,8 @@ fn main() -> eframe::Result {
             // The custom title bar's undecorated window must stay borderless, or its caption and
             // border offset the content and the pointer on some Windows systems (#2246).
             app.services.window_frame = window_frame::service(cc, integrated_frame);
+            // NTMapp: a Windows shutdown, restart or sign-out waits for the question about unsaved work.
+            app.services.session_end = session_end::service(cc);
             // Every launch opens in Standard Screen Mode's window, also after a quit in a full-screen mode (#19901).
             app.services.save_window = Some(Box::new(ui_state::save_window));
             // Caps Lock state (X11/Windows/macOS; `None` on native Wayland): the canvas shows the
@@ -904,6 +914,7 @@ fn main() -> eframe::Result {
             let mut pen = tablet::start(cc, &app.stylus.feed, wintab);
             app.services.tablet_poll = Some(Box::new(move |ctx, raw_input| pen.raw_input_hook(ctx, raw_input)));
             app.services.right_button_down = tablet::right_button_service();
+            app.services.pen_barrel = tablet::pen_barrel_service(&app.stylus.feed);
             app.services.pen_end = tablet::pen_end_service();
             // Paths on the command line (Linux/Windows file associations, `photocraft a.psd`).
             app.open_paths(&files);

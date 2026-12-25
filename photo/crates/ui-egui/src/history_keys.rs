@@ -14,6 +14,12 @@ pub(crate) fn coalesce<T>(prefix: &str, event: &EditEvent<T>) -> Option<String> 
     }
 }
 
+/// NTMapp: whether `event`, whose edit goes in under `key`, puts back a value that no edit replaced (Escape dropped the
+/// entry before it applied). It would only add an empty history step.
+pub(crate) fn puts_back_nothing<T>(session: &photocraft_engine::Session, event: &EditEvent<T>, key: Option<&str>) -> bool {
+    matches!(event, EditEvent::Cancel { .. }) && session.active().is_none_or(|state| state.coalesce.as_deref() != key)
+}
+
 /// Resolve a typed Layers field's key just before dispatch, after any earlier panel actions ran.
 /// `last` is the previous typed commit's key and the document revision right after it: anything
 /// that moved the revision since (a layer selection, also of the active layer, an edit, undo)

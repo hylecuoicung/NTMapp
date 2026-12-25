@@ -4,7 +4,8 @@
 //! a list row. That control reads a plain Space as another press of itself, and in the Timeline and the monitors it
 //! takes the arrows, Home, End and the page keys too, mostly to do nothing with them. An editor expects the transport
 //! there, so a clicked control's Space, and in those panels its move keys, are claimed for the commands the keymap
-//! gives them. Text being typed keeps its keys, and so does a control that Tab or a screen reader went to.
+//! gives them. Text being typed keeps its keys, and so does a control that Tab or a screen reader went to, the menu
+//! bar, and the arrows of a control that moves something with them ([`ArrowControls`]).
 
 use std::sync::LazyLock;
 
@@ -32,6 +33,22 @@ static CHORDS: LazyLock<Vec<Chord>> = LazyLock::new(|| {
 /// How many passes after a Tab a focus move is still that Tab's: the focus lands a pass or two later.
 const TAB_LANDS_WITHIN: u8 = 3;
 
+/// The controls on the Program canvas whose arrows move what was clicked: a mask's points and handles, the boxes of the
+/// Transform effect and Corner Pin. The panel that shows one says so in every pass.
+#[derive(Default)]
+pub(crate) struct ArrowControls(std::collections::HashSet<egui::Id>);
+
+impl ArrowControls {
+    /// Whether the control `id` has a use for the arrows now.
+    pub(crate) fn note(&mut self, id: egui::Id, uses: bool) {
+        if uses {
+            self.0.insert(id);
+        } else {
+            self.0.remove(&id);
+        }
+    }
+}
+
 /// What the last pass of a window saw of its key focus.
 #[derive(Clone, Default)]
 struct KeyFocus {
@@ -41,6 +58,8 @@ struct KeyFocus {
     claimed: Vec<Chord>,
     /// Tab or a screen reader brought them there: the control keeps its keys.
     by_keys: bool,
+    /// While a dialog has the keys: what `by_keys` was before it, which holds again once it gave them back.
+    before_dialog: Option<bool>,
     /// The passes left in which a focus move is a Tab's.
     tabbing: u8,
     /// The pass and its time. A second call in one pass changes nothing, nor do the ticks of a hidden window, which
@@ -51,6 +70,14 @@ struct KeyFocus {
 impl KeyFocus {
     /// Notes where the keys are now and whether Tab or a screen reader took them there.
     fn follow(&mut self, ctx: &egui::Context, stop: Option<(egui::Id, Option<PartRef>)>) {
+        let modal = overlay::any_open(ctx, OpenFilter::AnyModal);
+        if modal || in_window_above(ctx) {
+            self.before_dialog.get_or_insert(self.by_keys);
+        } else if let Some(before) = self.before_dialog.take() {
+            // A Tab in the dialog says nothing about the control the keys go back to.
+            (self.by_keys, self.tabbing) = (before, 0);
+            self.stop = stop;
+        }
         let events = keys::pass_events(ctx);
         let clicked = events.iter().any(|(_, event)| matches!(event, egui::Event::PointerButton { pressed: true, .. }));
         let tabbed = events.iter().any(|(_, event)| matches!(event, egui::Event::Key { key: egui::Key::Tab, pressed: true, .. }));
@@ -58,6 +85,10 @@ impl KeyFocus {
             .input(|input| input.events.iter().any(|event| matches!(event, egui::Event::AccessKitActionRequest(request) if request.action == Action::Focus)));
         if clicked {
             (self.by_keys, self.tabbing) = (false, 0);
+            // A window that is not modal may lose the keys to this very click.
+            if !modal {
+                self.before_dialog = self.before_dialog.map(|_| false);
+            }
         } else if tabbed {
             self.tabbing = TAB_LANDS_WITHIN;
         }
@@ -65,6 +96,12 @@ impl KeyFocus {
         self.tabbing = self.tabbing.saturating_sub(1);
         self.stop = stop;
     }
+}
+
+/// Whether the keys are in a window that stands above the panels without blocking them, an audio effect's editor. A
+/// floating panel's own window is no such window, though it counts as a layer.
+fn in_window_above(ctx: &egui::Context) -> bool {
+    ctx.viewport_id() == egui::ViewportId::ROOT && overlay::top(ctx).is_some_and(|window| focus::focus_in_scope(ctx, window) == Some(true))
 }
 
 impl FilmcraftApp {
@@ -95,7 +132,8 @@ impl FilmcraftApp {
         ctx.data_mut(|data| data.insert_temp(at, held));
     }
 
-    /// Whether the clicked control `rec` gives up keys at all: nobody types, and no dialog, menu or drag has them.
+    /// Whether the clicked control `rec` gives up keys at all: nobody types, and no dialog, menu or drag has them. An
+    /// audio effect's editor stands open while the sound plays, so its Space is the transport's.
     fn gives_up_keys(&self, ctx: &egui::Context, rec: &StopRec) -> bool {
         let stop = &rec.stop;
         !(stop.host || stop.text || focus::takes_letters(&stop.keys))
@@ -105,6 +143,7 @@ impl FilmcraftApp {
             && !ctx.input(|input| input.pointer.any_down())
             && !overlay::any_open(ctx, OpenFilter::AnyModal)
             && overlay::open_popups(ctx).is_empty()
+            && !craft::ui::menu::bar::is_focused(ctx)
     }
 
     /// The presses of the clicked control `rec` that go to the keymap's commands: its Space, and its moves where it
@@ -112,8 +151,13 @@ impl FilmcraftApp {
     fn given_up(&self, ctx: &egui::Context, rec: &StopRec) -> Vec<Chord> {
         let keys = &rec.stop.keys;
         let space = rec.stop.role.space || keys.activate.space();
-        let moves = self.gives_up_moves(rec);
-        let asked = CHORDS.iter().filter(|chord| if **chord == SPACE { space } else { moves });
+        let moves = self.gives_up_moves(rec) && !in_window_above(ctx);
+        let arrows = moves && !self.arrow_controls.0.contains(&rec.stop.id);
+        let asked = CHORDS.iter().filter(|chord| match chord.key {
+            Key::Space => space,
+            Key::Left | Key::Right | Key::Up | Key::Down => arrows,
+            _ => moves,
+        });
         asked.filter(|chord| !keys.claims_chord(chord) && self.key_command(ctx, chord).is_some()).copied().collect()
     }
 

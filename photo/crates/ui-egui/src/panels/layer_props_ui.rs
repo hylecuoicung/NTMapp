@@ -97,7 +97,11 @@ fn box_size(row: &TransformRow) -> (f64, f64) {
 }
 
 /// Runs a command; a refusal goes to the status line.
-fn run(app: &mut PhotocraftApp, id: &str, params: Value) {
+pub(crate) fn run(app: &mut PhotocraftApp, id: &str, params: Value) {
+    // NTMapp: an open Puppet or Perspective Warp holds it back.
+    if crate::distort_ui::open_warp::holds_panel(app, id) {
+        return;
+    }
     if let Err(e) = app.run(id, params) {
         app.ui.status = e;
         app.ui.status_error = true;
@@ -116,6 +120,12 @@ fn current_frame(app: &mut PhotocraftApp, id: LayerId) -> Option<[f64; 4]> {
 /// `edit.transform`, an X or Y change one `layer.translate`. A commit that left the box where it was
 /// (a click with no change, a value the field rounds back to the shown one) changes nothing.
 fn apply_transform(app: &mut PhotocraftApp, layer: &Layer, linked: bool, tol: (f32, f32), events: &EditEvents<TransformRow>) {
+    // NTMapp: from upstream #18639. While a transform box is open the section is a read-out ([`boxed_section`]): an
+    // edit here would change the layer under the box, which holds its own copy, and Done or Cancel would then mix the
+    // two.
+    if app.ui.transform.is_some() {
+        return;
+    }
     for event in events.iter() {
         let (EditEvent::Commit { before: Mixed::Same(before), after, .. } | EditEvent::Set { before: Mixed::Same(before), after, .. }) = event else {
             continue;
@@ -156,6 +166,9 @@ fn apply_transform(app: &mut PhotocraftApp, layer: &Layer, linked: bool, tol: (f
 /// The section is a memoized view keyed by everything it shows: the layer, its box, the unit, the document's size
 /// and resolution, the link and the language. A command that changes none of them (a layer's opacity, its blend
 /// mode) replays it while the rest of the panel runs. It applies its edits in its run, so a replay applies none.
+///
+/// While a transform box is open (Free Transform, Edit › Transform, the Move tool's handles) the section only reads
+/// ([`boxed_section`]).
 fn transform_section(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer, bb: [f64; 4]) {
     let (unit, dpi, ppi) = ruler_unit(app);
     let (dw, dh) = app.session.active().map_or((1.0, 1.0), |s| (f64::from(s.doc.size.width), f64::from(s.doc.size.height)));
@@ -164,6 +177,8 @@ fn transform_section(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer, 
     let mut key = MemoKey::new();
     key.feed_hash(&(layer.id, bb.map(f64::to_bits), format!("{unit:?}"), [dpi, ppi, dw, dh].map(f64::to_bits), tol.0.to_bits(), tol.1.to_bits()));
     key.feed_hash(&(app.ui.properties_linked, app.session.prefs.settings_rev(), crate::i18n::current().code()));
+    // NTMapp: with a box open the section runs each frame, to take the keyboard off a clicked field.
+    key.feed_hash(&app.ui.transform.is_some().then(|| ui.ctx().cumulative_frame_nr()));
     let body = TransformBody { key: key.finish(), app, layer, bb, unit: (unit, dpi, ppi), doc: (dw, dh), tol };
     let _ = MemoView::new(("photocraft.properties.transform", layer.id.0), body, transform_body).show(ui);
 }
@@ -198,7 +213,9 @@ fn transform_body(body: &mut TransformBody<'_>, ui: &mut egui::Ui) {
     let rect = Rect::new(bb[0], bb[1], bb[2], bb[3]);
     let corners = [Point::new(bb[0], bb[1]), Point::new(bb[2], bb[1]), Point::new(bb[2], bb[3]), Point::new(bb[0], bb[3])];
     let row = TransformRow::new(BoxState::new(corners, corners[0]), 0.0);
-    let shown = Section::new(tl!("Transform")).show(ui, |ui, _| {
+    let boxed = app.ui.transform.is_some();
+    let greyed = boxed && matches!(layer.content, LayerContent::Shape(_));
+    let shown = boxed_section(ui, boxed, greyed, |ui| {
         TransformFields::new(tl!("Transform"), Bind::given(row), rect, Bind::bound(&mut app.ui.properties_linked))
             .groups(groups)
             .document(Size::new(dw, dh))
@@ -206,10 +223,49 @@ fn transform_body(body: &mut TransformBody<'_>, ui: &mut egui::Ui) {
             .size_unit(SizeUnit::length(x_text, y_text))
             .show(ui)
     });
-    let Some(out) = shown.inner else { return };
+    let Some(out) = shown else { return };
     // The bound link already holds this pass's toggle; a toggle carries no edit.
     let linked = app.ui.properties_linked;
     apply_transform(app, layer, linked, *tol, &out.events);
+}
+
+/// NTMapp: from upstream #18639. The Transform section with its `fields`; `None` while it is closed. With a transform
+/// box open (`boxed`) the fields only read: they show their values, and take no keyboard, so Enter and Escape stay the
+/// transform's. `greyed` dims them as well.
+fn boxed_section<R>(ui: &mut egui::Ui, boxed: bool, greyed: bool, mut fields: impl FnMut(&mut egui::Ui) -> R) -> Option<R> {
+    // One nesting with or without a box, so the section and its header keep their ids when a box opens or closes: a
+    // closed section stays closed and a focused header toggle keeps its focus.
+    let mut body = None;
+    let shown = craft::ui::runtime::env::with_env(
+        ui,
+        |set| {
+            if greyed {
+                set.enabled = Some(false);
+            } else if boxed {
+                set.read_only = Some(true);
+            }
+        },
+        |ui| {
+            Section::new(tl!("Transform")).show(ui, |ui, _| {
+                let shown = fields(ui);
+                // Where the section's body (the fields, not the header) stands; a closed section shows none.
+                body = Some(ui.min_rect());
+                shown
+            })
+        },
+    );
+    if boxed && let Some(body) = body {
+        // A click puts no caret in the fields, and a caret they held when the box opened goes. Only the body's fields:
+        // the section's header (its open and close toggle) keeps the focus a keyboard user gave it. A field's frame
+        // may stand half a point past the body's edge, so its centre decides.
+        let ctx = ui.ctx();
+        if let Some(id) = ctx.memory(|m| m.focused())
+            && ctx.read_response(id).is_some_and(|r| body.contains(r.rect.center()))
+        {
+            ctx.memory_mut(|m| m.surrender_focus(id));
+        }
+    }
+    shown.inner
 }
 
 /// Properties body for a non-adjustment layer: Transform, Align and Distribute, the kind's own
@@ -282,7 +338,8 @@ fn components_transform_section(app: &mut PhotocraftApp, ui: &mut egui::Ui, bb: 
     // The fields stay put while other components are selected: the selection is their edit target, so a value typed
     // and not committed is dropped when it changes, not applied to the new components.
     let target = (app.session.active().map(|s| s.doc.id), crate::path_components::selected(app).map(|(r, _, heads)| (r, heads)));
-    let shown = Section::new(tl!("Transform")).show(ui, |ui, _| {
+    let boxed = app.ui.transform.is_some();
+    let shown = boxed_section(ui, boxed, false, |ui| {
         TransformFields::new(tl!("Transform"), Bind::given(row), rect, Bind::bound(&mut app.ui.properties_linked))
             .groups(groups)
             .document(Size::new(dw, dh))
@@ -291,7 +348,7 @@ fn components_transform_section(app: &mut PhotocraftApp, ui: &mut egui::Ui, bb: 
             .edit_target(target.clone())
             .show(ui)
     });
-    let Some(out) = shown.inner else { return };
+    let Some(out) = shown.filter(|_| !boxed) else { return };
     let linked = app.ui.properties_linked;
     for event in out.events.iter() {
         let (EditEvent::Commit { before: Mixed::Same(before), after, .. } | EditEvent::Set { before: Mixed::Same(before), after, .. }) = event else {

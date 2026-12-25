@@ -119,18 +119,20 @@ pub fn begin(app: &mut PhotocraftApp, _ctx: &egui::Context, command: &str) -> Re
 }
 
 /// Commits the session: one `edit.perspectiveWarp` step. No planes, or planes that all map onto themselves, run no
-/// command.
+/// command. NTMapp: a refused warp (the layer is locked) stays open with its planes, and the status line says why.
 pub fn commit(app: &mut PhotocraftApp) {
     let Some(s) = app.distort.perspective.take() else { return };
     let Some(planes) = s.warp.result() else { return };
-    let _ = app.run(&s.command, json!({"planes": to_algo(planes), "layer": s.layer.0}));
+    let reply = app.run(&s.command, json!({"planes": to_algo(planes), "layer": s.layer.0}));
+    crate::distort_ui::open_warp::committed(app, &reply, s.document, None, Some(s));
 }
 
 /// Control channel: `edit.perspectiveWarp {"ui": {...}}` while the mode is active.
 pub fn control(app: &mut PhotocraftApp, ui: &Value) -> Result<Value, String> {
     if ui.get("commit").and_then(Value::as_bool) == Some(true) {
         commit(app);
-        return Ok(json!({"committed": true}));
+        // NTMapp: still open, it was refused.
+        return if app.distort.perspective.is_some() { Err(app.ui.status.clone()) } else { Ok(json!({"committed": true})) };
     }
     if ui.get("cancel").and_then(Value::as_bool) == Some(true) {
         app.distort.perspective = None;

@@ -139,12 +139,22 @@ pub(crate) fn replaceable(path: &str) -> Option<PathBuf> {
 }
 
 /// An error when the file at `path` may not be written, so that an export is refused before it
-/// renders and not after. The rename at the end needs the folder's permission only.
+/// renders and not after. The rename at the end needs the folder's permission only. NTMapp: a file that
+/// another program has open is no reason: it may be closed by then, and if not the export is kept beside it.
 pub(crate) fn check_writable(path: &str) -> Result<()> {
     if !std::fs::metadata(path).is_ok_and(|m| m.is_file()) {
         return Ok(());
     }
-    OpenOptions::new().write(true).open(path).map(|_| ()).map_err(|e| ExportError::Io(format!("{path}: {e}")))
+    match OpenOptions::new().write(true).open(path) {
+        Err(e) if !in_use(&e) => Err(ExportError::Io(format!("{path}: {e}"))),
+        _ => Ok(()),
+    }
+}
+
+/// Whether `e` says that another program has the file open and does not share it (Windows'
+/// ERROR_SHARING_VIOLATION).
+fn in_use(e: &io::Error) -> bool {
+    cfg!(windows) && e.raw_os_error() == Some(32)
 }
 
 /// Whether another program has the file at `path` open in a way that keeps it from being replaced, as
@@ -154,8 +164,7 @@ pub fn is_held(path: &str) -> bool {
     use std::os::windows::fs::OpenOptionsExt;
     /// The right that replacing a file takes (`DELETE`). Asking for it deletes nothing.
     const REPLACE: u32 = 0x0001_0000;
-    const ERROR_SHARING_VIOLATION: i32 = 32;
-    OpenOptions::new().access_mode(REPLACE).open(path).is_err_and(|e| e.raw_os_error() == Some(ERROR_SHARING_VIOLATION))
+    OpenOptions::new().access_mode(REPLACE).open(path).is_err_and(|e| in_use(&e))
 }
 
 /// Whether another program keeps the file at `path` from being replaced: never here, where an open
@@ -398,6 +407,40 @@ mod tests {
         assert!(!is_held(&target.to_string_lossy()));
         Staged::holding(target.clone(), b"new").unwrap().put().unwrap();
         assert_eq!(std::fs::read(&target).unwrap(), b"new");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A player that shares the last export for reading only had the next one refused before it began,
+    /// although the question promises it beside the old one.
+    #[cfg(windows)]
+    #[test]
+    fn an_export_to_a_file_shared_for_reading_only_is_kept_beside_it() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let d = folder("read-only-share");
+        let target = d.join("clip.wav");
+        std::fs::write(&target, b"earlier").unwrap();
+        let path = target.to_string_lossy().into_owned();
+        let (p, seq, sources) = crate::tests::project();
+        let settings = crate::ExportSettings { format: crate::Format::Wav, path: path.clone(), ..Default::default() };
+        let export = || crate::export(&p, seq, &settings, &sources, &crate::Progress::default());
+        let player = OpenOptions::new().read(true).share_mode(1).open(&target).unwrap();
+        assert!(is_held(&path));
+        check_writable(&path).unwrap();
+        let why = export().unwrap_err().to_string();
+        assert!(why.contains("could not be replaced") && why.contains("clip_2.wav"), "{why}");
+        assert_eq!(std::fs::read(&target).unwrap(), b"earlier");
+        assert!(std::fs::read(d.join("clip_2.wav")).unwrap().starts_with(b"RIFF"));
+        drop(player);
+        // one that may not be written is refused as before
+        let protect = |on: bool| {
+            let mut rights = std::fs::metadata(&target).unwrap().permissions();
+            rights.set_readonly(on);
+            std::fs::set_permissions(&target, rights).unwrap();
+        };
+        protect(true);
+        assert!(check_writable(&path).is_err() && export().is_err());
+        assert_eq!(names(&d), ["clip.wav", "clip_2.wav"]);
+        protect(false);
         let _ = std::fs::remove_dir_all(&d);
     }
 

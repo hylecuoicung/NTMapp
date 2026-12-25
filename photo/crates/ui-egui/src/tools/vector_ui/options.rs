@@ -7,7 +7,7 @@ use craft::draw::ui::shape::{self as fw, Arrowheads, ArrowheadsPopover, ShapePan
 use craft::theme::Srgba;
 use craft::ui::choice::Checkbox;
 use craft::ui::contract::{Bind, Props as _, Show as _, ShowContainer as _, SideLabel, bind_tracked};
-use craft::ui::display::{Divider, Text};
+use craft::ui::display::{Divider, Elide, Text};
 use craft::ui::form::Field;
 use craft::ui::layout_components::Row;
 use craft::ui::runtime::env::{Label, UnitKind};
@@ -19,6 +19,7 @@ use super::path_ops::{active_path_name, indexed_document};
 use super::shapes::is_shape_tool;
 use super::{LayerContent, PhotocraftApp, Tool, Value, copy_arrow_to_tool_defaults, json};
 use crate::history_keys;
+use crate::option_cells::left_by;
 
 // ---------------------------------------------------------------------------------------------
 // Options bars
@@ -41,9 +42,11 @@ fn document_ppi(app: &PhotocraftApp) -> f64 {
     app.session.active().map_or(72.0, |st| f64::from(st.doc.resolution_dpi))
 }
 
-/// A line of muted help text in the bar.
+/// A line of muted help text in the bar. It stays one line, cut at the end when the bar runs out of room: a
+/// wrapped hint makes the bar's line taller than the shell's options slot (#21965).
+/// NTMapp: from upstream #22165.
 fn hint(ui: &mut egui::Ui, text: &str) {
-    Text::new(label(text)).show(ui);
+    Text::new(label(text)).elide(Elide::End).show(ui);
 }
 
 const PEN_MODES: [(VectorMode, bool); 3] = [(VectorMode::Shape, true), (VectorMode::Path, true), (VectorMode::Pixels, false)];
@@ -145,7 +148,7 @@ fn bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool, open: &mut BarOpe
         let ppi = document_ppi(app);
         let gear = super::shapes::constraints_of(&app.ui.tool_options);
         let out = fw::BoxConstraintsPopover::new(Bind::given(gear), Bind::bound(&mut open.rect_gear), ppi).show(ui);
-        if let Some(picked) = out.edits.iter().rev().find_map(EditEvent::value) {
+        if let Some(picked) = out.edits.iter().rev().find_map(left_by) {
             super::shapes::store_constraints(&mut app.ui.tool_options, picked);
         }
         if let Some(alert) = out.out_of_range {
@@ -165,7 +168,7 @@ fn bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool, open: &mut BarOpe
         let out = ArrowheadsPopover::new(Bind::given(arrows), Bind::bound(&mut open.arrows), ppi).show(ui);
         // A Concavity typed past -50..50 % raises the reference's alert (#13258).
         let alert = out.out_of_range;
-        if let Some(a) = out.edits.iter().rev().find_map(EditEvent::value) {
+        if let Some(a) = out.edits.iter().rev().find_map(left_by) {
             o.arrow_start = a.start;
             o.arrow_end = a.end;
             o.arrow_width = a.width as f32;
@@ -208,7 +211,7 @@ fn pen_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool, open: &mut Ba
         let look = fw::ShapeAppearance::new(Paint::None, Paint::None, f64::from(o.stroke_width)).stroke_style((&o.shape_stroke).into());
         let out = StrokeCells::new(&look, ppi).corners(true).stroke_open(Bind::bound(&mut app.ui.shape_stroke_open)).show(ui);
         for event in &out.events {
-            match event.value() {
+            match left_by(event) {
                 Some(fw::ShapeChange::StrokeWidth(w)) => app.ui.tool_options.stroke_width = *w as f32,
                 Some(fw::ShapeChange::StrokeStyle { style, width, .. }) => {
                     app.ui.tool_options.shape_stroke = crate::shape_stroke_ui::StrokeOptions::from_style(style);
@@ -263,7 +266,7 @@ fn pen_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool, open: &mut Ba
             let picked = Field::new(label(tl!("Curve Fit:")))
                 .show(ui, |ui, _| {
                     let field = NumberField::new(label(tl!("Curve Fit:")), Bind::given(Some(f64::from(app.ui.tool_options.curve_fit))));
-                    field.range(0.5..=10.0).unit_kind(UnitKind::Pixels).show(ui).value().copied()
+                    crate::option_cells::left(&field.range(0.5..=10.0).unit_kind(UnitKind::Pixels).show(ui).events).copied()
                 })
                 .inner
                 .flatten();
@@ -565,11 +568,15 @@ pub fn shape_properties(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: photocra
     let mut remembered: Vec<photocraft_doc::Fill> = Vec::new();
     let prefix = |field: &str| format!("shape-{doc:?}-{}-{field}", id.0);
     for event in &events {
-        let Some(change) = event.value() else { continue };
+        let Some(change) = left_by(event) else { continue };
         let Some(edit) = edit_of(change, &sh, &paint_gradients) else { continue };
         let mut patch = edit.patch;
         patch["layer"] = json!(id.0);
-        if let Some(key) = history_keys::coalesce(&prefix(edit.field), event) {
+        let key = history_keys::coalesce(&prefix(edit.field), event);
+        if history_keys::puts_back_nothing(&app.session, event, key.as_deref()) {
+            continue;
+        }
+        if let Some(key) = key {
             patch["coalesce"] = json!(key);
         }
         match app.run("shape.edit", patch) {
@@ -634,3 +641,7 @@ mod custom_shape_path_make_tests;
 #[cfg(test)]
 #[path = "triangle_path_make_tests.rs"]
 mod triangle_path_make_tests;
+
+#[cfg(test)]
+#[path = "pen_hint_bar_height_tests.rs"]
+mod pen_hint_bar_height_tests;

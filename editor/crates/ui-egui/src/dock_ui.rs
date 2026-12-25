@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use craft::behavior::DockSide;
 use craft::behavior::dock::{Action, Layout, Node, Permissions};
-use craft::host::target::WindowKind;
+use craft::host::target::{WindowKind, WindowState};
 use craft::ui::contract::{Bind, BodyCx, Tracked};
 use craft::ui::docking::{
     DividerKind, DockCommands, DockConfig, DockEvent, DockPanels, DockScene, DockSizes, DockTo, DragUnit, FloatSpace, HeaderPlace, PanelSpec, PanelSpecs,
@@ -19,7 +19,8 @@ use craft::ui::docking::{
 use craft::ui::menu::PanelRow;
 use craft::ui::patterns::dock::{DockArea, WindowEvents};
 use craft::ui::runtime::commands::{CommandScope, FirePhase, FireSource, Fired};
-use craft::ui::runtime::windows::ResizeEdge;
+use craft::ui::runtime::overlay::{self, OpenFilter};
+use craft::ui::runtime::windows::{ResizeEdge, WindowAction, WindowFacts, WindowHost, WindowLevel};
 use craft::ui::tabs::{DocumentTabsEvent, PanelTabLook};
 use egui::{Rect, Sense};
 use serde_json::{Value, json};
@@ -29,6 +30,40 @@ use crate::{FilmcraftApp, panels};
 
 /// The label of the main window's dock area.
 pub(crate) const DOCK_KEY: &str = "Panels";
+
+/// NTMapp: the panels that show a picture. A window with one of them stays in view (`stand_viewers`).
+const VIEWERS: [PanelKind; 4] = [PanelKind::Program, PanelKind::Source, PanelKind::ReferenceMonitor, PanelKind::LumetriScopes];
+
+/// NTMapp: `rect`, in desktop points of the window with `facts`, in the pixels all windows share.
+fn in_pixels(rect: Rect, facts: &WindowFacts) -> Rect {
+    let scale = facts.scale.unwrap_or(1.0);
+    Rect::from_min_max(rect.min * scale, rect.max * scale)
+}
+
+/// NTMapp: where the main window's open dialogs and menus are on the desktop, in pixels. `None`
+/// when one is open and its place is not known.
+fn open_layers(ctx: &egui::Context, root: Option<&WindowFacts>) -> Option<Vec<Rect>> {
+    let mut rects: Vec<Rect> = overlay::open_popups(ctx).into_iter().map(|(_, _, rect)| rect).collect();
+    let mut dialog = false;
+    // the layer on top, and the ones it was opened from
+    let mut next = overlay::top(ctx);
+    for _ in 0..16 {
+        let Some(layer) = next.and_then(|id| overlay::entry(ctx, id)) else { break };
+        if layer.rank.is_modal() {
+            rects.push(layer.rect);
+            dialog = true;
+        }
+        next = layer.parent;
+    }
+    if !dialog && overlay::any_open(ctx, OpenFilter::AnyModal) {
+        return None;
+    }
+    let on_desktop = |rect: Rect| {
+        let root = root.filter(|_| rect.is_positive() && rect.is_finite())?;
+        Some(in_pixels(rect.translate(root.inner.min.to_vec2()), root))
+    };
+    rects.into_iter().map(on_desktop).collect()
+}
 
 /// `a`/`b` per split level from the root, as in `dock.gutter.<path>`.
 fn path_id(path: &[bool]) -> String {
@@ -70,7 +105,8 @@ impl PanelSpecs<PanelKind> for FilmSpecs {
         // NTMapp: every panel floats as a tool window, the video viewers too (upstream floats the
         // viewers as document windows). A document window has a taskbar entry of its own and stays
         // behind when the main window comes forward, so a viewer on a second display had to be
-        // brought forward by itself. A tool window has no entry and follows the main window.
+        // brought forward by itself. A tool window has no entry and follows the main window; a
+        // viewer's stands at a level of its own (`stand_viewers`).
         let kind = WindowKind::Tool;
         // A panel the shortcut presets give shortcuts of its own is an instance of its scope: they match while focus
         // is in it, over the application's.
@@ -301,6 +337,55 @@ impl FilmcraftApp {
             self.ui.keys.maximized = None;
         }
         Ok(())
+    }
+
+    /// NTMapp: how the windows of the floated viewers stand. A tool window stands at the palette
+    /// level: the framework hides it while the main window shows any dialog, however far away, and
+    /// sends it below every other program's windows when the app loses the focus. A picture on a
+    /// second display has to stay, as in Premiere. A document window stays, but has a taskbar entry
+    /// of its own. So a viewer keeps the tool window (no taskbar entry) at the level of an ordinary
+    /// one, and comes in front of the main window whenever that takes the focus: a click on it, or
+    /// on the app's taskbar button. It goes back to the palette level, where the framework hides
+    /// it, while the main window is minimized and while it would cover an open dialog or menu,
+    /// which could not be answered then. The way back waits while another program is in use: a dialog
+    /// that ends by itself (an export) would otherwise put the window over that program.
+    ///
+    /// Once as a pass begins: the shell can run its body twice in one, and the first, measuring
+    /// run sends no command and reports no window.
+    pub(crate) fn stand_viewers(&mut self, ctx: &egui::Context) {
+        let host = WindowHost::of(ctx);
+        let root = host.facts(egui::ViewportId::ROOT);
+        let focused = root.is_some_and(|facts| facts.focused);
+        let came_forward = !std::mem::replace(&mut self.dock_main_focused, focused) && focused;
+        self.dock_levels.retain(|(viewport, _)| self.dock_windows.iter().any(|(_, open)| open == viewport));
+        if self.dock_windows.is_empty() {
+            return;
+        }
+        let minimized = root.is_some_and(|facts| facts.state == WindowState::Minimized);
+        let layers = open_layers(ctx, root.as_ref());
+        let left = |viewport| host.facts(viewport).is_some_and(|facts| !facts.focused);
+        let away = left(egui::ViewportId::ROOT) && self.dock_windows.iter().all(|(_, viewport)| left(*viewport));
+        for (panel, viewport) in &self.dock_windows {
+            let viewer = self.ui.dock.floating.iter().any(|window| window.contains(panel) && VIEWERS.iter().any(|viewer| window.contains(viewer)));
+            let covers = |layers: &Vec<Rect>| {
+                let window = host.facts(*viewport).map(|facts| in_pixels(facts.outer.unwrap_or(facts.inner), &facts));
+                !layers.is_empty() && window.is_none_or(|window| layers.iter().any(|layer| layer.intersects(window)))
+            };
+            let ordinary = viewer && !minimized && !layers.as_ref().is_none_or(covers);
+            let level = if ordinary { WindowLevel::Normal } else { WindowLevel::Palette };
+            let known = self.dock_levels.iter().position(|(held, _)| held == viewport);
+            let before = known.and_then(|at| self.dock_levels.get(at)).map_or(WindowLevel::Palette, |(_, level)| *level);
+            let waits = away && level == WindowLevel::Normal;
+            if before != level && !waits && host.act(*viewport, WindowAction::SetLevel(level)) {
+                if let Some(at) = known {
+                    self.dock_levels.remove(at);
+                }
+                self.dock_levels.push((*viewport, level));
+            }
+            if came_forward && ordinary {
+                host.act(*viewport, WindowAction::Raise);
+            }
+        }
     }
 
     /// The open sequences in tab order, as `(project item id, name)`.
@@ -720,7 +805,7 @@ mod tests {
     use crate::dock::{Layout, PanelKind};
 
     /// NTMapp: a floated panel, a video viewer included, opens a window that has no taskbar entry
-    /// and stands at the palette level, so the app keeps one taskbar entry and its floating
+    /// and opens at the palette level, so the app keeps one taskbar entry and its floating
     /// windows come forward with the main window.
     #[test]
     fn a_floated_panel_has_no_taskbar_entry_and_follows_the_main_window() {

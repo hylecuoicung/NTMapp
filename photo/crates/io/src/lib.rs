@@ -60,6 +60,7 @@ pub mod linked;
 pub mod memory;
 mod multichannel_map;
 mod ora;
+mod own_filters;
 mod palette_map;
 pub use ora::losses as ora_losses;
 pub mod pattern_map;
@@ -99,9 +100,10 @@ use photocraft_doc::{Adjustment, Document, Layer, LayerContent};
 
 pub use adjust_map::ADJUSTMENT_KEYS;
 pub use flat::{
-    DDS_COMPRESSIONS, DEFAULT_LOSSY_WEBP_QUALITY, FramesImport, apply_file_encoding, dds_compression, document_to_image, document_to_image_with_renderer,
-    export_flat, export_flat_with_renderer, export_png_streamed_with_renderer, export_preview_png_with_renderer, file_encoding, import_gif_frames,
-    import_tiff_page, import_tiff_page_with_options, import_webp_frames, opaque_surface, tga_alpha_channel_to_transparency, tga_default_bits,
+    DDS_COMPRESSIONS, DEFAULT_LOSSY_WEBP_QUALITY, FramesImport, HALF_CHROMA_JPEG_QUALITY, apply_file_encoding, dds_compression, document_to_image,
+    document_to_image_with_renderer, export_flat, export_flat_with_renderer, export_png_streamed_with_renderer, export_preview_png_with_renderer,
+    file_encoding, import_gif_frames, import_tiff_page, import_tiff_page_with_options, import_webp_frames, opaque_surface, tga_alpha_channel_to_transparency,
+    tga_default_bits,
 };
 pub use png_steps::PngImport;
 // Re-exported for the `flat_open_bench` example, which times the tile-building phase of a flat open.
@@ -392,7 +394,8 @@ pub enum XmpEmbed {
 /// Export options.
 #[derive(Debug, Clone)]
 pub struct ExportOptions {
-    /// Codec options for flat formats.
+    /// Codec options for flat formats. NTMapp: `jpeg_chroma_subsampling` is for a quality up to
+    /// [`HALF_CHROMA_JPEG_QUALITY`]; a better JPEG has full colour either way.
     pub encode: EncodeOptions,
     /// Write PSB even for `.psd` names when the document is small.
     pub force_psb: bool,
@@ -1228,7 +1231,8 @@ fn checked_stages(
 ) -> Result<EncodedExport, IoError> {
     ctl.check().map_err(|_| IoError::Cancelled)?;
     photocraft_compose::discard_unreadable_pixel_caches();
-    doc.scratch_health().map_err(IoError::Unsupported)?;
+    // NTMapp: a read that failed before may work now, and then the save goes ahead.
+    doc.reread_unreadable().map_err(IoError::Unsupported)?;
     let scratch_generation = photocraft_raster::spill::read_error_generation();
     let mut renderer = renderer;
     // `as_deref_mut` would tie the trait object's lifetime to this function's; the closure shortens it.

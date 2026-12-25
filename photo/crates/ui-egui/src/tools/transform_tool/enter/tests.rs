@@ -125,3 +125,25 @@ fn enter_in_a_bar_field_enters_the_value_and_the_next_enter_commits() {
     assert_eq!(history_len(&h), steps + 1, "in one step");
     assert_ne!(layer_bounds(&h), before, "the layer is skewed");
 }
+
+/// Home covers the picture, so its Enter and Escape never end the transform behind it.
+#[test]
+fn enter_and_escape_on_home_leave_the_hidden_transform_alone() {
+    for key in [Key::Enter, Key::Escape] {
+        let mut h = app();
+        crate::canvas::start_screen::toggle_home(h.state_mut());
+        h.run_steps(8);
+        press(&mut h, Key::Tab);
+        assert!(craft::ui::runtime::focus::has_any(&h.ctx), "a control has the keyboard");
+        press(&mut h, key);
+        assert!(open(&h), "{key:?} on Home leaves the transform open");
+    }
+}
+
+/// Enter in the Notes panel is a new line of the note, and the note keeps the keyboard.
+#[test]
+fn a_note_keeps_the_keyboard_after_enter() {
+    let mut h = app();
+    crate::crop_ui::enter::tests::write_in_a_note(&mut h);
+    assert!(open(&h), "the transform stays open");
+}

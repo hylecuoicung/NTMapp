@@ -113,9 +113,14 @@ fn background_pool(threads: usize) -> Option<rayon::ThreadPool> {
 /// Run an export (blocking; call from a worker thread). With `settings.max_threads` set it runs on
 /// a pool of that many threads, so its rendering and software encoding use at most that many cores.
 pub fn export(project: &Arc<Project>, seq: ItemId, settings: &ExportSettings, sources: &dyn SourceProvider, progress: &Progress) -> Result<Report> {
-    match capped_pool(settings.max_threads) {
+    let done = match capped_pool(settings.max_threads) {
         Some(pool) => pool.install(|| export_here(project, seq, settings, sources, progress)),
         None => export_here(project, seq, settings, sources, progress),
+    };
+    match done {
+        // NTMapp: cancelled while it waited for a file
+        Err(ExportError::Unreadable(_)) if progress.cancel.load(Ordering::Relaxed) => Err(ExportError::Cancelled),
+        done => done,
     }
 }
 
@@ -166,7 +171,7 @@ fn export_here(project: &Arc<Project>, seq: ItemId, settings: &ExportSettings, s
     let range = export_range(project, seq, settings)?;
     let cancelled = || progress.cancel.load(Ordering::Relaxed);
     let batch = rayon::current_num_threads().clamp(2, 16) as i64;
-    let (bytes, nframes) = match settings.format {
+    let (bytes, nframes, damaged) = match settings.format {
         Format::Aac => aac_out::export(project, seq, settings, range, sources, progress)?,
         Format::Mp3 => mp3_out::export(project, seq, settings, range, sources, progress)?,
         Format::Wav | Format::Aiff | Format::Flac => {
@@ -203,6 +208,7 @@ fn export_here(project: &Arc<Project>, seq: ItemId, settings: &ExportSettings, s
                 if cancelled() {
                     return Err(ExportError::Cancelled);
                 }
+                a.watch.check()?; // NTMapp: a file given up on
                 buf.clear();
                 match &mut writer {
                     AudioWriter::Pcm(c) => pcm::encode(*c, &audio_out::interleave(&planar), fmt, &mut buf),
@@ -232,7 +238,7 @@ fn export_here(project: &Arc<Project>, seq: ItemId, settings: &ExportSettings, s
             if settings.part_of_batch {
                 progress.done.store(1, Ordering::Relaxed);
             }
-            (n, frames)
+            (n, frames, a.watch.damage())
         }
         f if f.is_image_sequence() || f == Format::Gif => {
             let pipe = pipeline::Pipeline::new(project.clone(), seq, settings, false)?;
@@ -266,6 +272,7 @@ fn export_here(project: &Arc<Project>, seq: ItemId, settings: &ExportSettings, s
                 let end = (f + batch).min(f1);
                 if let Some(enc) = gif.as_mut() {
                     let frames: Vec<Vec<u8>> = (f..end).into_par_iter().map(|fi| pipe.frame(fi, sources).0).collect();
+                    pipe.watch.check()?; // NTMapp: a file given up on
                     for (fi, mut rgba) in (f..end).zip(frames) {
                         // GIF89a has one transparent palette index, not partial alpha. Decide
                         // coverage before quantization and keep the straight colour of visible pixels.
@@ -286,15 +293,9 @@ fn export_here(project: &Arc<Project>, seq: ItemId, settings: &ExportSettings, s
                     let written: Vec<Result<u64>> = (f..end)
                         .into_par_iter()
                         .map(|fi| {
-                            let data = encode_still_with(
-                                settings.format,
-                                pipe.frame(fi, sources).0,
-                                w,
-                                h,
-                                settings.alpha,
-                                settings.quality,
-                                settings.exr_compression,
-                            )?;
+                            let picture = pipe.frame(fi, sources).0;
+                            pipe.watch.check()?; // NTMapp: a file given up on
+                            let data = encode_still_with(settings.format, picture, w, h, settings.alpha, settings.quality, settings.exr_compression)?;
                             let path = pcm::image_sequence_path(&settings.path, (fi - f0) as u64, count);
                             match (&waiting, staged::replaceable(&path)) {
                                 (Some(waiting), Some(target)) => {
@@ -325,7 +326,7 @@ fn export_here(project: &Arc<Project>, seq: ItemId, settings: &ExportSettings, s
                 not_cancelled(progress)?;
                 Staged::put_all(waiting.into_inner().unwrap_or_else(PoisonError::into_inner))?;
             }
-            (total, count)
+            (total, count, pipe.watch.damage())
         }
         _ => {
             // Handled by the stepped exporter above; reaching here would be a dispatch bug.
@@ -341,5 +342,5 @@ fn export_here(project: &Arc<Project>, seq: ItemId, settings: &ExportSettings, s
     // an image sequence writes numbered stills, never `settings.path` itself: report its first
     // still, the name `file.import` and `probe --image-sequence` take for the sequence (#4009)
     let path = if settings.format.is_image_sequence() && nframes > 0 { pcm::image_sequence_path(&settings.path, 0, nframes) } else { settings.path.clone() };
-    Ok(Report { path, frames: nframes, seconds: secs, bytes, render_fps: nframes as f64 / secs.max(1e-6), ..Default::default() })
+    Ok(Report { path, frames: nframes, seconds: secs, bytes, render_fps: nframes as f64 / secs.max(1e-6), damaged, ..Default::default() })
 }

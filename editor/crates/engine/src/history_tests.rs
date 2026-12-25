@@ -171,6 +171,41 @@ fn one_undo_step_keeps_only_the_project_from_before_it() {
     assert_eq!(steps(&s), [step("Panics", "inner"), step("Rename", "kept")], "edits are steps of their own again");
 }
 
+/// NTMapp: an undo step holds the project it goes back to, and shares with the others what it didn't
+/// change: each step kept the effects of every clip of the timeline once more.
+#[test]
+fn an_undo_step_shares_the_clips_it_did_not_change() {
+    let mut s = Session::default();
+    s.execute("file.openDemoProject", json!({})).unwrap();
+    let clips = |s: &Session| s.active_sequence().unwrap().all_tracks().flat_map(|t| t.items.clone()).collect::<Vec<_>>();
+    let start = s.project.clone();
+    let turned = s.active_sequence().unwrap().video_tracks[0].items[0].id;
+    let mut projects = vec![start.clone()];
+    for degrees in 1..=4 {
+        s.execute("effects.setParam", json!({"clip": turned.0, "effect": "motion", "param": "rotation", "value": degrees})).unwrap();
+        projects.push(s.project.clone());
+    }
+    let now = clips(&s);
+    assert!(now.len() > 4, "clips to share");
+    for step in &s.history.undo[s.history.undo.len() - 4..] {
+        let then = step.1.sequence(s.state.active_sequence.unwrap()).unwrap();
+        for clip in &now {
+            let shared = std::ptr::eq(then.find_item(clip.id).unwrap().1.effects.as_ptr(), clip.effects.as_ptr());
+            assert_eq!(shared, clip.id != turned, "{}", clip.name);
+        }
+    }
+    // what is shared never changes behind another step's back: every step gives its own project again
+    for project in projects.iter().rev().skip(1) {
+        s.execute("edit.undo", json!({})).unwrap();
+        assert_eq!(*s.project, **project);
+    }
+    assert_eq!(s.project.to_json(), start.to_json());
+    for project in projects.iter().skip(1) {
+        s.execute("edit.redo", json!({})).unwrap();
+        assert_eq!(*s.project, **project);
+    }
+}
+
 #[test]
 fn history_commands_ignore_unexpected_parameters() {
     for p in [json!(null), json!([1, 2]), json!({"deleted": -1}), json!("x")] {

@@ -459,15 +459,23 @@ fn plan_copy(s: &Session, merged: bool) -> Result<(impl CopyWork, u64)> {
     let work = move |check: &dyn Fn() -> Result<()>| {
         let clip = match source {
             CopySource::Merged(doc) => {
+                // NTMapp: a small copy runs outside the job that refuses unreadable pixels, and the flattened picture
+                // holds zeros where a tile could not be read.
+                let reads = crate::artboard_cmds::ScratchGuard::new(&doc)?;
                 let flat = merged_surface(&doc);
                 check()?;
-                lift_checked(&flat, selection.as_ref(), canvas, check)?
+                let clip = lift_checked(&flat, selection.as_ref(), canvas, check)?;
+                reads.check()?;
+                clip
             }
             CopySource::Layer(surf) => Clip { components: None, layers, ..lift_checked(&surf, selection.as_ref(), canvas, check)? },
             CopySource::Shown(shown) => {
+                // NTMapp: as above.
+                let reads = crate::artboard_cmds::ScratchGuard::new(&shown)?;
                 let flat = merged_surface(&shown);
                 check()?;
                 let clip = lift_checked(&flat, None, canvas, check)?;
+                reads.check()?;
                 let bounds = if clip.bounds.is_empty() { canvas } else { clip.bounds };
                 Clip { components: None, layers, bounds, ..clip }
             }
@@ -597,7 +605,7 @@ fn copy_mask(s: &mut Session, filter: bool) -> Result<Value> {
         .checked_div(n)
         .and_then(|pixels| pixels.checked_mul(2))
         .ok_or_else(|| EngineError::Other("not enough memory for copying the mask (requested size overflowed); the document was not changed".into()))?;
-    let cover = sel.map(|m| (m.read_region(area), m.format().channels().max(1)));
+    let cover = sel.map(|m| crate::allocation::read_region(m, area, "copying the mask").map(|v| (v, m.format().channels().max(1)))).transpose()?;
     let mut px = crate::allocation::filled(len, 0.0, "copying the mask")?;
     for (i, p) in values.chunks_exact(n).enumerate() {
         px[i * 2] = p.first().copied().unwrap_or(0.0);
@@ -949,7 +957,20 @@ fn layer_via(s: &mut Session, cut: bool) -> Result<Value> {
 
 fn merge_visible(s: &mut Session) -> Result<Value> {
     s.edit("Merge Visible", |doc, active| {
-        let visible: Vec<usize> = doc.layers.iter().enumerate().filter(|(_, l)| l.visible).map(|(i, _)| i).collect();
+        // NTMapp: a clipped layer shows only while the base it clips to does. With that eye off it stays in the stack
+        // with its base: merged without it, a photo clipped to a hidden frame covered the whole picture.
+        let mut base_shown = true;
+        let shown: Vec<bool> = doc
+            .layers
+            .iter()
+            .map(|l| {
+                if !l.clipped {
+                    base_shown = l.visible;
+                }
+                l.visible && base_shown
+            })
+            .collect();
+        let visible: Vec<usize> = shown.iter().enumerate().filter(|(_, on)| **on).map(|(i, _)| i).collect();
         if visible.len() < 2 && !visible.iter().any(|i| doc.layers[*i].is_group()) {
             return Err(EngineError::Other("there are not enough visible layers to merge".into()));
         }
@@ -958,7 +979,8 @@ fn merge_visible(s: &mut Session) -> Result<Value> {
         let is_background = lowest == 0 && doc.is_background(base.id);
         // Composite of visible layers only (hidden ones stay where they are).
         let mut solo = doc.clone();
-        solo.layers.retain(|l| l.visible);
+        let mut on = shown.iter();
+        solo.layers.retain(|_| on.next().is_some_and(|on| *on));
         let fmt = doc.pixel_format();
         let fmt = if is_background { fmt } else { PixelFormat::new(fmt.mode, fmt.sample, true) };
         let mut merged = Layer::raster(base.name.clone(), fmt);
@@ -970,10 +992,10 @@ fn merge_visible(s: &mut Session) -> Result<Value> {
         *crate::pixels_mut(&mut merged)? = crate::pixels::composite_layers(&solo, fmt, is_background.then_some([1.0, 1.0, 1.0]));
         let mid = merged.id;
         let mut out = Vec::with_capacity(doc.layers.len());
-        for (i, l) in doc.layers.drain(..).enumerate() {
+        for (i, (l, on)) in doc.layers.drain(..).zip(&shown).enumerate() {
             if i == lowest {
                 out.push(merged.clone());
-            } else if !l.visible {
+            } else if !on {
                 out.push(l);
             }
         }

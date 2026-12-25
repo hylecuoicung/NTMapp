@@ -24,6 +24,10 @@ and for every craft-libs crate that uses it. The folder is excluded from the wor
 - `src/ui/stack.rs`, from craft-libs #8300 (merged as `06a049c47a`): on a track header with two lines
   the eye, sync lock, Mute and Solo buttons take their clicks. The area for the header's double click
   covered them.
+- `src/ui/view.rs`, from craft-libs #9440 (not merged there): the time strip under a monitor fits the
+  whole width it has. It left out the room of a scroll bar it does not have, corrected its view in
+  every pass, and the app never came to rest (storytold/filmcraft#6552). `idle_ui.rs` of the editor's
+  interface tests covers it.
 - `src/fcp7.rs`, as it is at craft-libs `a754ce614e` (`786d17c3f2`, `3c15993495`, `f3c1c68e94`,
   `f9fa1467f3` and `6fd80b8926`): a clip edge that the XML leaves to a transition (`-1`) comes from
   that transition. Clips between two transitions were skipped, and a clip after one got a wrong
@@ -34,6 +38,21 @@ and for every craft-libs crate that uses it. The folder is excluded from the wor
   field.
 - `src/ui/clips.rs`, ours: the host's content can end a clip's name early (`ClipFace::name_end`), so
   that the editor's "fx" at the end of the name's line and a long name don't lie over each other.
+- `src/fcp7.rs`, ours, for the exchange with Premiere Pro (`tests/it/premiere_exchange.rs` of the
+  editor's interchange crate covers them):
+  - a retimed clip's `in`, `out` and keyframes count the frames of the clip as it plays, those of a clip
+    played backwards from the end of its media; the reader tells such documents from those of earlier
+    versions of this writer, which have source frames (storytold/filmcraft#2429, #6729);
+  - the sound of a retimed clip has a Time Remap filter too, so that its speed and direction stay;
+  - `center` counts in the size of the source, for a nested sequence from its corner, where the parameter
+    says `authoringApp="PremierePro"`, which this writer now says (storytold/filmcraft#1562, #5501);
+  - Scale to Frame Size is written as the scale it comes to;
+  - two `<sourcetrack>`s in one clip item are its left and right channel, and a clip item with
+    `premiereChannelType="mono"` is one channel in the middle;
+  - a file's duration counts frames of the rate written beside it.
+
+- `src/xml.rs`, ours: a number that is none (`NaN`, `inf`) is left out. A project with one could be
+  saved and not opened again.
 
 ## When the folder can go
 

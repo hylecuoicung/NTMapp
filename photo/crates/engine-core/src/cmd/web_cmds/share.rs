@@ -13,6 +13,8 @@ pub(super) fn share_export(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad(cmd, "Share writes .jpg files"));
     }
     let doc = s.active().ok_or(EngineError::NoDocument)?.doc.clone();
+    // NTMapp: the flattened copy doesn't show that a tile could not be read.
+    let reads = crate::artboard_cmds::ScratchGuard::new(&doc)?;
     let metadata = serde_json::to_value(prefs.metadata).ok().and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default();
     let mut o = serde_json::Map::new();
     o.insert(
@@ -47,6 +49,7 @@ pub(super) fn share_export(s: &mut Session, p: &Value) -> Result<Value> {
         wdoc.resolution_dpi,
         false,
     )?;
+    reads.check()?;
     write_file(&path, &opt.bytes)?;
     Ok(json!({"path": path, "format": "jpg", "bytes": opt.bytes.len(), "warnings": web_warnings(&st, exif, wdoc.resolution_dpi)}))
 }

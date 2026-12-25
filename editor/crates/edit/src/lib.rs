@@ -19,6 +19,7 @@
 
 pub mod captions;
 pub mod frame_size;
+pub mod grid;
 pub mod multicam;
 pub mod through;
 pub mod transcript;
@@ -27,7 +28,7 @@ pub mod transitions;
 use std::collections::{HashMap, HashSet};
 
 use filmcraft_project::{ClipId, ItemId, Sequence, Track, TrackId, TrackItem, TrackKind, Transition, TransitionAlign, TransitionId};
-use filmcraft_time::{Tick, TimeRange};
+use filmcraft_time::{FrameRate, Tick, TimeRange};
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum EditError {
@@ -375,8 +376,8 @@ pub fn insert(seq: &mut Sequence, placements: Vec<(TrackId, TrackItem)>, ctx: &m
             return Err(EditError::Locked);
         }
     }
-    let at = placements.iter().map(|p| p.1.start).min().unwrap_or_default();
-    let dur = placements.iter().map(|p| p.1.end()).max().unwrap_or_default() - at;
+    // NTMapp: in whole frames when pictures are placed, cut or moved
+    let TimeRange { start: at, duration: dur } = grid::insert_span(seq, &placements);
     let targets: Vec<TrackId> = placements.iter().map(|p| p.0).collect();
     let mut links = HashMap::new();
     for t in seq.all_tracks_mut() {
@@ -553,7 +554,15 @@ pub fn ripple_delete_items(seq: &mut Sequence, items: &[ClipId]) -> Result<Vec<T
     }
     let mut work = seq.clone();
     delete_items(&mut work, items);
+    let mut closed = Vec::with_capacity(spans.len());
     for span in spans.iter().rev() {
+        // NTMapp: a finer cut of sound can end the stretch between frames; pictures after it move by whole ones
+        let end = span.end();
+        let shift = grid::ripple_shift(&work, -span.duration, |t, i| !t.locked && (affected.contains(&t.id) || t.sync_lock) && i.start >= end);
+        let span = TimeRange::from_bounds(end + shift, end);
+        if span.is_empty() {
+            continue;
+        }
         // the gap actually closable: from span.start to the next material on affected tracks
         for tr in work.all_tracks_mut() {
             if tr.locked {
@@ -563,17 +572,19 @@ pub fn ripple_delete_items(seq: &mut Sequence, items: &[ClipId]) -> Result<Vec<T
             if !on_affected && !tr.sync_lock {
                 continue;
             }
-            if !on_affected && !track_range_empty(tr, *span) {
+            if !on_affected && !track_range_empty(tr, span) {
                 return Err(EditError::SyncLockConflict(track_label(seq, tr.id)));
             }
             shift_track_from(tr, span.end(), -span.duration);
         }
         for ct in work.caption_tracks.iter_mut().filter(|c| !c.locked && c.sync_lock) {
-            captions::extract_range(ct, *span);
+            captions::extract_range(ct, span);
         }
+        closed.push(span);
     }
+    closed.reverse();
     *seq = work;
-    Ok(spans)
+    Ok(closed)
 }
 
 /// Close the gap containing `t` on a track (Ripple Delete on a gap). Sync-locked tracks move with
@@ -597,7 +608,8 @@ pub fn close_gap(seq: &mut Sequence, track: TrackId, t: Tick) -> Result<()> {
 
 /// The gap on `track` at `t` that [`close_gap`] would close, or why it can't (a locked track, no
 /// gap there, a sync-locked track with a clip or caption in the way). Changes nothing, so menus can
-/// grey out Ripple Delete on a gap that won't close (#2960), as Premiere Pro does.
+/// grey out Ripple Delete on a gap that won't close (#2960), as Premiere Pro does. When the clip
+/// before the gap ends between frames, only the whole frames of the gap close if pictures follow it.
 pub fn closable_gap(seq: &Sequence, track: TrackId, t: Tick) -> Result<TimeRange> {
     let tr = seq.track(track).ok_or(EditError::NoTrack(track))?;
     if tr.locked {
@@ -609,7 +621,12 @@ pub fn closable_gap(seq: &Sequence, track: TrackId, t: Tick) -> Result<TimeRange
     }
     let prev_end = tr.items.iter().filter(|i| i.end() <= t).map(|i| i.end()).max().unwrap_or(Tick::ZERO);
     let next_start = tr.items.iter().filter(|i| i.start > t).map(|i| i.start).min().ok_or(EditError::Nothing)?;
-    let gap = TimeRange::from_bounds(prev_end, next_start);
+    // NTMapp: later pictures move by whole frames
+    let shift = grid::ripple_shift(seq, prev_end - next_start, |tr, i| !tr.locked && (tr.id == track || tr.sync_lock) && i.start >= next_start);
+    let gap = TimeRange::from_bounds(next_start + shift, next_start);
+    if gap.is_empty() {
+        return Err(EditError::Nothing);
+    }
     if let Some(tr) = seq.all_tracks().find(|tr| tr.id != track && !tr.locked && tr.sync_lock && !track_range_empty(tr, gap)) {
         return Err(EditError::SyncLockConflict(track_label(seq, tr.id)));
     }
@@ -829,6 +846,43 @@ pub fn clamp_trim(seq: &Sequence, clip: ClipId, edge: Edge, mode: TrimMode, delt
     Ok(d)
 }
 
+/// NTMapp: the delta a trim of `clips` (one clip, or a clip and its linked partners) applies, inside the
+/// limits of each: a picture's edge goes to the nearest frame, and to the last frame of its media
+/// when that ends between two. Clips on locked tracks stay as they are and set no limit; with every
+/// clip locked the trim is refused.
+pub fn clamp_trim_group(seq: &Sequence, clips: &[ClipId], edge: Edge, mode: TrimMode, delta: Tick, ctx: &EditCtx) -> Result<Tick> {
+    grid::settle(seq.settings.frame_rate, trim_frames(seq, clips, edge, mode), delta, |wanted| {
+        let (mut d, mut open) = (wanted, false);
+        for c in clips {
+            let x = match clamp_trim(seq, *c, edge, mode, d, ctx) {
+                Err(EditError::Locked) => continue,
+                x => x?,
+            };
+            open = true;
+            if x.abs() < d.abs() {
+                d = x;
+            }
+        }
+        if open { Ok(d) } else { Err(EditError::Locked) }
+    })
+}
+
+/// Where the frames a trim of `clips` settles on count from: the picture's edge. A ripple moves later
+/// clips by the same amount, so when that is sound alone, or a picture that an older project left
+/// between frames, and pictures that lie on frames follow, it changes by whole frames.
+fn trim_frames(seq: &Sequence, clips: &[ClipId], edge: Edge, mode: TrimMode) -> Option<Tick> {
+    let edge_of = |i: &TrackItem| if edge == Edge::In { i.start } else { i.end() };
+    let picture = grid::picture_of(seq, clips).map(edge_of);
+    if mode == TrimMode::Regular || picture.is_some_and(|at| grid::on_frame(seq.settings.frame_rate, at)) {
+        return picture;
+    }
+    let own: Vec<(TrackId, &TrackItem)> = clips.iter().filter_map(|c| seq.find_item(*c)).collect();
+    // later clips start at the Out edge, or after the In edge
+    let from = own.iter().map(|(_, i)| if edge == Edge::In { i.start + Tick(1) } else { i.end() }).min().unwrap_or_default();
+    let ripples = |t: &Track| !t.locked && (t.sync_lock || own.iter().any(|o| o.0 == t.id));
+    if grid::moves_pictures(seq, |t, i| ripples(t) && i.start >= from && !clips.contains(&i.id)) { Some(Tick::ZERO) } else { picture }
+}
+
 /// What moving one edge by `d` (already clamped) does to the item itself: its length, the media
 /// it starts at (a reversed clip consumes media from its other end; a frame hold's picture stays,
 /// but its effects animate from `source_in` unless Hold Filters is on), and, for the In edge with
@@ -918,7 +972,7 @@ fn captions_follow_speed(seq: &mut Sequence, spans: &[(Tick, Tick, Tick)], shift
 /// Linked partners should be trimmed by the caller with the same delta.
 pub fn trim(seq: &mut Sequence, clip: ClipId, edge: Edge, mode: TrimMode, delta: Tick, ctx: &mut EditCtx) -> Result<Tick> {
     unlocked_track(seq, clip)?;
-    let d = clamp_trim(seq, clip, edge, mode, delta, ctx)?;
+    let d = clamp_trim_group(seq, &[clip], edge, mode, delta, ctx)?;
     if d == Tick::ZERO {
         return Ok(d);
     }
@@ -982,13 +1036,7 @@ pub fn ripple_trim_group(seq: &mut Sequence, clips: &[ClipId], edge: Edge, delta
     for c in clips {
         unlocked_track(seq, *c)?;
     }
-    let mut d = delta;
-    for c in clips {
-        let x = clamp_trim(seq, *c, edge, TrimMode::Ripple, d, ctx)?;
-        if x.abs() < d.abs() {
-            d = x;
-        }
-    }
+    let d = clamp_trim_group(seq, clips, edge, TrimMode::Ripple, delta, ctx)?;
     if d == Tick::ZERO {
         return Ok(d);
     }
@@ -1118,7 +1166,9 @@ pub fn roll(seq: &mut Sequence, left: ClipId, right: ClipId, delta: Tick, ctx: &
     let (_, l) = seq.find_item(left).ok_or(EditError::NoItem(left))?;
     let (_, r) = seq.find_item(right).ok_or(EditError::NoItem(right))?;
     let on_cut = seq.all_tracks().flat_map(|t| &t.transitions).filter(|x| x.from == Some(left) && x.to == Some(right));
-    let d = roll_limit(l, r, on_cut, delta, ctx)?;
+    // NTMapp: a picture's cut moves to a frame
+    let cut = grid::picture_of(seq, &[right]).map(|i| i.start);
+    let d = grid::settle(seq.settings.frame_rate, cut, delta, |wanted| roll_limit(l, r, on_cut, wanted, ctx))?;
     if d == Tick::ZERO {
         return Ok(d);
     }
@@ -1173,31 +1223,36 @@ pub fn slide(seq: &mut Sequence, clip: ClipId, delta: Tick, ctx: &mut EditCtx) -
     let idx = tr.items.iter().position(|i| i.id == clip).ok_or(EditError::NoItem(clip))?;
     let prev = idx.checked_sub(1).map(|i| tr.items[i].clone()).filter(|p| p.end() == it.start);
     let next = tr.items.get(idx + 1).cloned().filter(|n| n.start == it.end());
-    let mut d = delta;
-    if let Some(p) = &prev {
-        d = d.max(-(p.duration - ctx.min_duration));
-        if p.reverse {
-            // a reversed neighbour grows by pulling earlier media in front of its source In
-            d = d.min(Tick((head(ctx, p).0 as f64 / p.speed.abs()).floor() as i64));
-        } else if let Some(m) = media_len(ctx, p) {
-            d = d.min(Tick(((m - p.source_out()).0 as f64 / p.speed.abs()).floor() as i64));
-        }
-    } else {
-        d = d.max(-(it.start - neighbours(tr, clip).0));
-    }
-    if let Some(n) = &next {
-        d = d.min(n.duration - ctx.min_duration);
-        if n.reverse {
-            // a reversed neighbour grows leftwards by pulling later media behind its source Out
-            if let Some(m) = media_len(ctx, n) {
-                d = d.max(-Tick(((m - n.source_out()).0 as f64 / n.speed.abs()).floor() as i64));
+    // NTMapp: a picture slides to a frame, and stops at the last one its neighbours reach
+    let from = grid::picture_of(seq, &[clip]).map(|i| i.start);
+    let d = grid::settle(seq.settings.frame_rate, from, delta, |wanted| {
+        let mut d = wanted;
+        if let Some(p) = &prev {
+            d = d.max(-(p.duration - ctx.min_duration));
+            if p.reverse {
+                // a reversed neighbour grows by pulling earlier media in front of its source In
+                d = d.min(Tick((head(ctx, p).0 as f64 / p.speed.abs()).floor() as i64));
+            } else if let Some(m) = media_len(ctx, p) {
+                d = d.min(Tick(((m - p.source_out()).0 as f64 / p.speed.abs()).floor() as i64));
             }
         } else {
-            d = d.max(-Tick((head(ctx, n).0 as f64 / n.speed.abs()).floor() as i64));
+            d = d.max(-(it.start - neighbours(tr, clip).0));
         }
-    } else {
-        d = d.min(neighbours(tr, clip).1 - it.end());
-    }
+        if let Some(n) = &next {
+            d = d.min(n.duration - ctx.min_duration);
+            if n.reverse {
+                // a reversed neighbour grows leftwards by pulling later media behind its source Out
+                if let Some(m) = media_len(ctx, n) {
+                    d = d.max(-Tick(((m - n.source_out()).0 as f64 / n.speed.abs()).floor() as i64));
+                }
+            } else {
+                d = d.max(-Tick((head(ctx, n).0 as f64 / n.speed.abs()).floor() as i64));
+            }
+        } else {
+            d = d.min(neighbours(tr, clip).1 - it.end());
+        }
+        Ok(d)
+    })?;
     if d == Tick::ZERO {
         return Ok(d);
     }
@@ -1228,15 +1283,20 @@ pub fn slide(seq: &mut Sequence, clip: ClipId, delta: Tick, ctx: &mut EditCtx) -
 /// restrictive item's neighbour limit clamps them all, so their relative timing is kept.
 /// Returns the delta applied.
 pub fn slide_items(seq: &mut Sequence, clips: &[ClipId], delta: Tick, ctx: &mut EditCtx) -> Result<Tick> {
-    let mut d = delta;
-    for c in clips {
-        let x = slide(&mut seq.clone(), *c, d, ctx)?;
-        if x.0.signum() != d.0.signum() {
-            d = Tick::ZERO;
-        } else if x.abs() < d.abs() {
-            d = x;
+    // NTMapp: by whole frames when a picture is among them
+    let from = grid::picture_of(seq, clips).map(|i| i.start);
+    let d = grid::settle(seq.settings.frame_rate, from, delta, |wanted| {
+        let mut d = wanted;
+        for c in clips {
+            let x = slide(&mut seq.clone(), *c, d, ctx)?;
+            if x.0.signum() != d.0.signum() {
+                d = Tick::ZERO;
+            } else if x.abs() < d.abs() {
+                d = x;
+            }
         }
-    }
+        Ok(d)
+    })?;
     if d != Tick::ZERO {
         for c in clips {
             slide(seq, *c, d, ctx)?;
@@ -1279,15 +1339,20 @@ pub fn rate_stretch_items(seq: &mut Sequence, clips: &[ClipId], edge: Edge, delt
         return Err(EditError::Locked);
     };
     let clips = open.as_slice();
-    let mut d = delta;
-    for c in clips {
-        let x = clamp_rate_stretch(seq, *c, edge, d, ctx)?;
-        if x.0.signum() != d.0.signum() {
-            d = Tick::ZERO;
-        } else if x.abs() < d.abs() {
-            d = x;
+    // NTMapp: a picture's edge goes to a frame
+    let at = grid::picture_of(seq, clips).map(|i| if edge == Edge::In { i.start } else { i.end() });
+    let d = grid::settle(seq.settings.frame_rate, at, delta, |wanted| {
+        let mut d = wanted;
+        for c in clips {
+            let x = clamp_rate_stretch(seq, *c, edge, d, ctx)?;
+            if x.0.signum() != d.0.signum() {
+                d = Tick::ZERO;
+            } else if x.abs() < d.abs() {
+                d = x;
+            }
         }
-    }
+        Ok(d)
+    })?;
     if d == Tick::ZERO {
         // Recomputing from rounded source ticks can change the rate without moving either edge.
         return seq.find_item(last).map(|(_, it)| it.speed.abs()).ok_or(EditError::NoItem(last));
@@ -1310,6 +1375,25 @@ pub fn rate_stretch_items(seq: &mut Sequence, clips: &[ClipId], edge: Edge, delt
         fades_follow_edges(track_mut(seq, tid)?, *c);
     }
     Ok(speed)
+}
+
+/// The length at `speed` of a clip at `start` that plays `src_len` of media, at most `room`, in whole
+/// frames, as the Speed/Duration dialog shows it: a clip that starts on a frame still ends on one, and
+/// a ripple moves the later clips by whole frames. The frames count from the clip's start frame, since
+/// at a rate whose frame is not a whole number of ticks (37 fps) n frames from a later frame can be a
+/// tick shorter or longer than the first n; for a clip that starts between frames they count from zero.
+/// The length is rounded down, except that the next frame up is taken when its source span exceeds
+/// `src_len` by no more than float rounding (one tick, plus one per 2^50 ticks, about 74 minutes, of
+/// span). A Duration typed in the dialog arrives as a speed, so it still gives exactly the typed
+/// length, and the clip never reads more than that rounding past the media it played before.
+// NTMapp: from upstream #4708 (open there).
+fn whole_frame_length(rate: FrameRate, start: Tick, src_len: Tick, speed: f64, room: Tick) -> Tick {
+    let exact = Tick((src_len.0 as f64 / speed).round() as i64).min(room);
+    let origin = if rate.snap(start) == start { start } else { Tick::ZERO };
+    let n = rate.frame_at(origin + exact);
+    let (down, up) = (rate.tick_of(n) - origin, rate.tick_of(n.saturating_add(1)) - origin);
+    let fits = Tick(src_len.0.saturating_add(1 + (src_len.0 >> 50)));
+    if up <= room && src_of(up, speed) <= fits { up } else { down }
 }
 
 /// Set speed/duration (Clip ▸ Speed/Duration…). `ripple` shifts following material.
@@ -1341,7 +1425,7 @@ pub fn set_speed_group(seq: &mut Sequence, clips: &[ClipId], speed: f64, reverse
         let src_len = it.source_out() - it.source_in;
         // a tiny speed saturates the cast: keep the clip's end representable
         let room = Tick(Tick::MAX.0.saturating_sub(it.start.0.max(0)));
-        let mut new_dur = Tick((src_len.0 as f64 / speed).round() as i64).min(room).max(ctx.min_duration);
+        let mut new_dur = whole_frame_length(work.settings.frame_rate, it.start, src_len, speed, room).max(ctx.min_duration);
         let old_end = it.end();
         let tr = work.track(tid).ok_or(EditError::NoTrack(tid))?;
         let (_, next_start) = neighbours(tr, *clip);
@@ -1363,6 +1447,11 @@ pub fn set_speed_group(seq: &mut Sequence, clips: &[ClipId], speed: f64, reverse
     }
     let main_from = origins.first().map(|o| o.1).unwrap_or_default();
     let shift = origins.iter().map(|o| o.2).max().unwrap_or_default();
+    // NTMapp: the clip may have ended between frames before; later pictures move by whole ones
+    let shift = grid::ripple_shift(&work, shift, |t, i| {
+        let member = origins.iter().find(|o| o.0 == t.id).map(|o| o.1);
+        !t.locked && (member.is_some() || t.sync_lock) && !clips.contains(&i.id) && i.start >= member.unwrap_or(main_from)
+    });
     if ripple && shift != Tick::ZERO {
         for tr in work.all_tracks_mut() {
             if tr.locked {

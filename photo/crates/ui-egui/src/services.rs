@@ -95,8 +95,9 @@ pub type ImportFn = Box<dyn Fn(&str, &[u8], &photocraft_io::ImportOptions) -> Re
 pub struct ExportSettings {
     /// JPEG quality 1–100 (None = codec default).
     pub jpeg_quality: Option<u8>,
-    /// JPEG chroma sampling: `true` is 4:2:0, `false` keeps full 4:4:4 colour detail.
-    /// Export As keeps full chroma above quality 50 so saturated text and graphics stay sharp.
+    /// JPEG chroma sampling: `true` is 4:2:0 up to quality 50, `false` keeps full 4:4:4 colour detail at any.
+    /// Every save and export keeps full chroma above quality 50 so saturated text and graphics stay sharp
+    /// ([`photocraft_io::HALF_CHROMA_JPEG_QUALITY`]).
     pub jpeg_chroma_subsampling: bool,
     /// JPEG Options › Format Options: baseline, baseline optimized or progressive.
     pub jpeg_format: photocraft_codecs::JpegFormat,
@@ -502,6 +503,11 @@ pub type CapsLockFn = Box<dyn FnMut() -> bool>;
 /// Called once per frame; `None` when the window is decorated or the platform needs no fixing.
 pub type WindowFrameFn = Box<dyn FnMut()>;
 
+// NTMapp:
+/// Told each frame why the session must not end yet, for the OS to show (`None` once it may). Returns whether the OS
+/// asked to end it since the last call, which it then holds back (see [`Services::session_end`]).
+pub type SessionEndFn = Box<dyn FnMut(Option<&str>) -> bool>;
+
 /// Corrects the window state eframe has just put in its storage, given whether the window was maximized in Standard
 /// Screen Mode. Called on each of eframe's saves.
 pub type SaveWindowFn = Box<dyn FnMut(&mut dyn eframe::Storage, bool)>;
@@ -513,6 +519,8 @@ pub type PrimaryDownFn = Box<dyn Fn() -> bool + Send + Sync>;
 
 /// Physical right mouse button or stylus barrel button down (Windows; read for brush resize).
 pub type RightButtonDownFn = Box<dyn Fn() -> bool + Send + Sync>;
+/// What the pen's barrel button did since the last frame (Windows; see `pen_barrel`).
+pub type PenBarrelFn = Box<dyn FnMut() -> crate::pen_barrel::BarrelInput>;
 
 /// Which end of the pen is in use, `Some(true)` = eraser, `None` = no pen ([`Services::pen_end`]).
 pub type PenEndFn = Box<dyn Fn() -> Option<bool> + Send + Sync>;
@@ -672,11 +680,17 @@ pub struct Services {
     /// (Windows custom title bar, #2246). Called once per frame; `None` when the window is
     /// decorated or the platform needs no fixing.
     pub window_frame: Option<WindowFrameFn>,
+    /// NTMapp: holds a Windows shutdown, restart or sign-out back while work is unsaved or being saved, so the app can
+    /// ask about it first (see `session_end`). `None` where the platform quits the app itself or tells it nothing.
+    pub session_end: Option<SessionEndFn>,
     /// Keeps full screen out of the saved window state, so every launch opens in Standard Screen Mode's window
     /// (desktop, #19901). `None` where eframe saves no window.
     pub save_window: Option<SaveWindowFn>,
     /// Physical right mouse button or pen barrel button currently down.
     pub right_button_down: Option<RightButtonDownFn>,
+    /// The pen's barrel button, read once a frame to turn pen presses made with it into
+    /// right-clicks (Windows, where winit drops it; `pen_barrel`). `None` elsewhere.
+    pub pen_barrel: Option<PenBarrelFn>,
     /// Physical primary mouse button currently down (Windows): ends an OS move of a floating document window.
     pub primary_down: Option<PrimaryDownFn>,
     /// Which end of the pen is in use, where the platform reports it outside the stylus feed

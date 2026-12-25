@@ -2,8 +2,10 @@
 //! history and the tool stay until the quad is applied or cancelled. Corners still being clicked keep both keys, and so
 //! does Redo. Keys and buttons go in as window events, so they reach the runtime and come back as fired commands.
 
+use egui::accesskit::Role;
 use egui::{Event, Key, Modifiers, PointerButton, Pos2, vec2};
 use egui_kittest::Harness;
+use egui_kittest::kittest::Queryable as _;
 
 use super::*;
 use crate::canvas::testing;
@@ -196,4 +198,56 @@ fn an_applied_quad_gives_the_keys_back() {
     assert_eq!(size(&h), uncropped, "one Undo restores the uncropped document");
     tap(&mut h, Key::V, Modifiers::NONE);
     assert_eq!(h.state().ui.tool, Tool::Move);
+}
+
+/// NTMapp: a pick from the options bar's list leaves the keyboard on the list; Enter and Escape are still the quad's.
+#[test]
+fn enter_applies_and_escape_drops_the_quad_after_a_pick_in_the_bar() {
+    let lists = |h: &App| craft::ui::runtime::overlay::open_popups(&h.ctx).len();
+    for key in [Key::Enter, Key::Escape] {
+        let mut h = harness();
+        let uncropped = size(&h);
+        draw_quad(&mut h);
+        h.get_by_role_and_label(Role::ComboBox, "Resolution unit").click();
+        h.run_steps(6);
+        assert_eq!(lists(&h), 1, "the list opens");
+        h.query_all_by_label("px/cm").last().expect("the row").click();
+        h.run_steps(6);
+        assert!(lists(&h) == 0 && quad(h.state()).is_some(), "a pick closes the list and leaves the quad");
+        tap(&mut h, key, Modifiers::NONE);
+        h.run_steps(4);
+        assert!(!pending(h.state()), "{key:?} ends the quad");
+        assert_eq!(lists(&h), 0, "{key:?} opens no list");
+        assert_eq!(size(&h) != uncropped, key == Key::Enter, "{key:?}: only Enter crops");
+    }
+}
+
+/// NTMapp: Enter in a field of the bar enters the value and crops nothing; the next Enter crops. Escape in it puts the
+/// value back and leaves the quad.
+#[test]
+fn a_field_of_the_bar_keeps_its_enter_and_escape() {
+    let mut h = harness();
+    let uncropped = size(&h);
+    draw_quad(&mut h);
+    let type_in = |h: &mut App| {
+        // The Properties panel has a Width too, below the bar.
+        let fields = h.get_all_by_role_and_label(Role::SpinButton, "Width");
+        fields.min_by(|a, b| a.rect().min.y.total_cmp(&b.rect().min.y)).expect("the bar's Width").click();
+        h.run_steps(4);
+        h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+        h.run_steps(2);
+        h.event(Event::Text("2".into()));
+        h.run_steps(3);
+    };
+    type_in(&mut h);
+    tap(&mut h, Key::Escape, Modifiers::NONE);
+    h.run_steps(4);
+    assert!(quad(h.state()).is_some(), "Escape in the field leaves the quad");
+    type_in(&mut h);
+    tap(&mut h, Key::Enter, Modifiers::NONE);
+    h.run_steps(4);
+    assert!(quad(h.state()).is_some() && size(&h) == uncropped, "Enter in the field crops nothing");
+    tap(&mut h, Key::Enter, Modifiers::NONE);
+    h.run_steps(4);
+    assert!(!pending(h.state()) && size(&h) != uncropped, "the next Enter crops");
 }

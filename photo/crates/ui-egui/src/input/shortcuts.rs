@@ -355,6 +355,7 @@ fn handle_escape_and_view_keys(app: &mut PhotocraftApp, ctx: &egui::Context) {
         || app.ui.canvas_tool_menu.is_some()
         || app.ui.brush_picker.is_some()
         || app.ui.tool == Tool::RotateView
+        || app.distort.active() // NTMapp: an open Puppet or Perspective Warp.
         || app.dialog_open()
         || ctx.any_popup_open();
     // A rotated view takes the first idle Esc (#13607), before leaving full screen or deselecting.

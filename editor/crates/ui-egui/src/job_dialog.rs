@@ -114,14 +114,23 @@ fn cancel(app: &mut FilmcraftApp, b: &Busy) {
 /// go before any of them sees one. Escape answers Keep Working while a quit is asked, and
 /// otherwise cancels a preview render (quick to start again, and the parts already rendered are
 /// kept); it never cancels an export, which a stray key must not throw away.
+///
+/// That question is answered as any dialog is, so while it is asked Enter, Tab and Space pass. And
+/// every release passes: the key that started the job is let go while it runs, and a key whose
+/// release was kept back counts as held after the job, where its next press is only a repeat, which
+/// confirms no dialog.
 pub(crate) fn hold_keyboard(app: &mut FilmcraftApp, ctx: &egui::Context, raw: &mut egui::RawInput) {
     let Some(b) = busy(app) else { return };
+    let quit = quit_state(ctx);
     let escape = raw.events.iter().any(|e| matches!(e, egui::Event::Key { key: egui::Key::Escape, pressed: true, .. }));
-    raw.events.retain(|e| {
-        !matches!(e, egui::Event::Key { .. } | egui::Event::Text(_) | egui::Event::Copy | egui::Event::Cut | egui::Event::Paste(_) | egui::Event::Ime(_))
+    raw.events.retain(|e| match e {
+        egui::Event::Key { pressed: false, .. } => true,
+        egui::Event::Key { key: egui::Key::Enter | egui::Key::Tab | egui::Key::Space, .. } => quit == Quit::Asking,
+        egui::Event::Key { .. } | egui::Event::Text(_) | egui::Event::Copy | egui::Event::Cut | egui::Event::Paste(_) | egui::Event::Ime(_) => false,
+        _ => true,
     });
     if escape {
-        match quit_state(ctx) {
+        match quit {
             Quit::Asking => set_quit(ctx, Quit::None),
             Quit::None if b.kind == Kind::Render => cancel(app, &b),
             _ => {}

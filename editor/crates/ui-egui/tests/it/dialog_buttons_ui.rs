@@ -1,4 +1,5 @@
-//! The crash-recovery offer: every session in one list, with Discard, Not Now and Recover.
+//! The crash-recovery offer: every session in one list, with Discard, Not Now and Recover. And the keys of the windows
+//! whose one answer is Close.
 
 use egui::accesskit::Role;
 use egui_kittest::kittest::Queryable;
@@ -129,4 +130,27 @@ fn recovery_discards_the_session_chosen_in_the_offered_list() {
     assert_eq!(d.candidate_ids(), [ids[2].clone()], "the chosen session is discarded and the other one kept");
     drop(d);
     let _ = std::fs::remove_dir_all(&data);
+}
+
+/// NTMapp: a window that only tells something has one answer, Close: Enter gives it as well as Escape.
+#[test]
+fn enter_and_escape_close_a_window_whose_one_answer_is_close() {
+    let mut d = Driver::new(demo());
+    let windows: [(&str, fn(&mut Driver)); 5] = [
+        ("failedLink.close", |d| d.app().ui.failed_link = Some(Default::default())),
+        ("aiConnect.close", |d| d.app().ui.ai_connect = Some(Default::default())),
+        ("captionImport.warnings.close", |d| d.app().ui.caption_import_warnings = Some(Default::default())),
+        ("captionExport.warnings.close", |d| d.app().ui.caption_export_warnings = Some(Default::default())),
+        ("systemInfo.close", |d| _ = d.exec("help.systemInfo", json!({}))),
+    ];
+    for (close, open) in windows {
+        for key in ["Enter", "Escape"] {
+            open(&mut d);
+            d.frames(3);
+            assert!(d.has(close), "{close} is on screen");
+            d.ok("ui.key", json!({"key": key}));
+            d.frames(3);
+            assert!(!d.has(close), "{key} presses {close}");
+        }
+    }
 }

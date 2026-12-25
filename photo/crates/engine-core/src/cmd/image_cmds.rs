@@ -536,8 +536,13 @@ fn bad(cmd: &str, msg: impl Into<String>) -> EngineError {
 /// The flattened document, or an error when the canvas is over the compositor's render cap
 /// ([`photocraft_compose::MAX_RENDER_PIXELS`]; `flatten` returns an empty buffer then).
 fn flatten_whole(doc: &Document, cmd: &str) -> Result<photocraft_compose::Buffer> {
+    check_flatten_whole(doc, cmd)?;
+    Ok(photocraft_compose::flatten(doc))
+}
+
+/// The refusal [`flatten_whole`] gives a canvas over the compositor's render cap.
+fn check_flatten_whole(doc: &Document, cmd: &str) -> Result<()> {
     let (w, h) = (doc.size.width, doc.size.height);
-    let count = u64::from(w) * u64::from(h);
     let operation = if cmd == "image.trim" {
         "trim"
     } else if cmd == "image.duplicate" {
@@ -545,16 +550,11 @@ fn flatten_whole(doc: &Document, cmd: &str) -> Result<photocraft_compose::Buffer
     } else {
         "flatten"
     };
-    let too_large =
-        || bad(cmd, format!("the document ({w} x {h} px) is too large to {operation} (flatten limit {} pixels)", photocraft_compose::MAX_RENDER_PIXELS));
-    if count > photocraft_compose::MAX_RENDER_PIXELS {
-        return Err(too_large());
+    if u64::from(w) * u64::from(h) > photocraft_compose::MAX_RENDER_PIXELS {
+        let limit = photocraft_compose::MAX_RENDER_PIXELS;
+        return Err(bad(cmd, format!("the document ({w} x {h} px) is too large to {operation} (flatten limit {limit} pixels)")));
     }
-    let buf = photocraft_compose::flatten(doc);
-    if buf.px.len() as u64 != count {
-        return Err(too_large());
-    }
-    Ok(buf)
+    Ok(())
 }
 
 /// Moves every surface, channel, selection and guide by `(dx, dy)`.
@@ -1602,12 +1602,13 @@ fn duplicate(s: &mut Session, p: &Value) -> Result<Value> {
     doc.id = photocraft_doc::DocId::fresh();
     doc.name = p.get("name").and_then(Value::as_str).map(str::to_string).unwrap_or_else(|| format!("{} copy", d.doc.name));
     if p.get("mergedOnly").and_then(Value::as_bool).unwrap_or(false) {
-        let buf = flatten_whole(&doc, "image.duplicate")?;
-        let fmt = doc.pixel_format();
-        let mut surf = Surface::new(fmt);
-        let vals: Vec<f32> = buf.px.iter().flat_map(|q| photocraft_raster::from_rgba(&fmt, *q)).collect();
-        surf.write_region(doc.bounds(), &vals);
-        surf.prune();
+        check_flatten_whole(&doc, "image.duplicate")?;
+        // NTMapp: composited as Flatten Image does it, so a CMYK or Lab document keeps its stored colours: read back from the
+        // screen colours, black ink alone came out as four inks.
+        // NTMapp: neither an edit nor a job, which refuse unreadable pixels: the copy would keep zeros in their place.
+        let reads = crate::artboard_cmds::ScratchGuard::new(&d.doc)?;
+        let surf = photocraft_compose::flatten_to_surface(&doc, doc.pixel_format(), None);
+        reads.check()?;
         // As Photoshop: a source with a Background gives one (opaque, locked); otherwise a plain
         // "Layer 1" that keeps the composite's transparency.
         let has_background = doc.background().is_some();

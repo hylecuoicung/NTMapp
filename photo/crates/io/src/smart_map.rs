@@ -61,6 +61,8 @@ mod export;
 mod import;
 mod placed;
 
+pub(crate) use camera_raw::has_transfer_curve;
+pub(crate) use export::unsaid;
 use export::{blend_options, is_meta, rgbc, set, unit};
 pub use export::{filter_fx, item_for_filter};
 pub use import::filter_from_item;
@@ -95,6 +97,14 @@ impl Default for FilterStack {
     }
 }
 
+impl FilterStack {
+    /// NTMapp: whether a filter shows. A record with such a list has its layer's pixels stored without the filter mask,
+    /// which the reader then mixes in.
+    pub(crate) fn shows(&self) -> bool {
+        self.enabled && self.filters.iter().any(|f| f.visible)
+    }
+}
+
 /// What a `soLD` descriptor says about a smart object.
 #[derive(Clone, Debug)]
 pub struct Placed {
@@ -107,6 +117,8 @@ pub struct Placed {
     pub transform: Affine,
     /// `filterFX`, if any filters were ever applied.
     pub stack: Option<FilterStack>,
+    /// NTMapp: our own block beside the record, once `stack` holds what that adds to it (`own_filters::restore`).
+    pub own: Option<crate::own_filters::OwnFilters>,
 }
 
 fn text_of(d: &Descriptor, key: &str) -> Option<String> {
@@ -140,7 +152,7 @@ pub fn parse_sold(data: &[u8]) -> Option<Placed> {
     if let Some(stack) = &mut stack {
         drop_moved_puppet_meshes(stack, &d);
     }
-    Some(Placed { descriptor: d, idnt, placed, transform, stack })
+    Some(Placed { descriptor: d, idnt, placed, transform, stack, own: None })
 }
 
 /// A Puppet Warp's stored mesh sits where the layer was when it was built (document pixels); one

@@ -77,8 +77,7 @@ pub fn open(app: &mut FilmcraftApp, ctx: &egui::Context, params: &Value) -> Resu
             .ok_key("export")
             .ok_reason(tl!("Enter a name and path").into())
             // Production's Export Frame stood its rows 15 px off the window's edges.
-            // NTMapp: modal, as Premiere's is. Beside the app it had no keys until it was clicked: Enter and Escape, and
-            // Space and the arrows, went to the Timeline behind it.
+            // NTMapp: modal, as in Premiere: beside the panels Space played, Enter rendered and Delete removed clips.
             .shaped(|dialog| dialog.roomy(true))
             // Production stood the accented OK then Cancel, at the end edge (`dialogs::END_FOOTERS`).
             .button_places(0, 1)

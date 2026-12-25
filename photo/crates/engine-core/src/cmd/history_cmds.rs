@@ -151,7 +151,11 @@ fn new_snapshot(s: &mut Session, p: &Value) -> Result<Value> {
     let (doc, layers) = match from {
         "mergedLayers" => {
             let fmt = st.doc.pixel_format();
-            one_layer(&st.doc, Layer::new("Merged Layers", LayerContent::Raster(crate::file_cmds::flattened(&st.doc, fmt))))
+            // NTMapp: the merged layer doesn't show that a tile could not be read.
+            let reads = crate::artboard_cmds::ScratchGuard::new(&st.doc)?;
+            let merged = crate::file_cmds::flattened(&st.doc, fmt);
+            reads.check()?;
+            one_layer(&st.doc, Layer::new("Merged Layers", LayerContent::Raster(merged)))
         }
         "currentLayer" => {
             let layer = st.active_layer.and_then(|id| st.doc.layer(id)).ok_or_else(|| bad(CMD, "no active layer"))?;

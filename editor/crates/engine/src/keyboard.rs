@@ -33,6 +33,8 @@
 //! Navigation and targeting are editor state (not undoable, as in Premiere); everything that
 //! changes the project is one undo step.
 
+use std::collections::BTreeMap;
+
 use filmcraft_edit as edit;
 pub use filmcraft_export::still::StillFormat;
 use filmcraft_geom::Vec2;
@@ -41,6 +43,7 @@ use filmcraft_time::Tick;
 use serde_json::{Value, json};
 
 use crate::commands::{CommandSpec, always, bad, has_selection, has_seq, item_p, slip_together, time_p, with_links};
+use crate::rolls::RollLimits;
 use crate::{EngineError, Result, Session};
 
 type Run = fn(&mut Session, &Value) -> Result<Value>;
@@ -178,42 +181,54 @@ fn select_step(s: &mut Session, next: bool) -> Result<Value> {
 
 /// Extend Previous / Next Edit To Playhead: on each targeted, unlocked track, move the nearest edit
 /// point before (after) the playhead to the playhead. A cut between two clips rolls; an edge
-/// next to a gap is trimmed (no ripple).
+/// next to a gap is trimmed (no ripple). Linked clips with the same edit point move it by the same
+/// amount when their media or a neighbour ends before the playhead.
 fn extend_edit(s: &mut Session, next: bool) -> Result<Value> {
     let ph = s.playhead();
     let tg = s.targeting().targeted;
     let seq = s.active_sequence().ok_or(EngineError::NoSequence)?;
-    let mut ops: Vec<(Option<ClipId>, Option<ClipId>, Tick)> = Vec::new();
-    for tr in seq.all_tracks().filter(|t| tg.contains(&t.id) && !t.locked) {
+    // NTMapp: the clips that end and start at an edit point, one entry per track, together for linked clips
+    let mut points: BTreeMap<_, Vec<(Option<ClipId>, Option<ClipId>)>> = BTreeMap::new();
+    for (n, tr) in seq.all_tracks().enumerate().filter(|(_, t)| tg.contains(&t.id) && !t.locked) {
         let edges = tr.items.iter().flat_map(|i| [i.start, i.end()]);
         let e = if next { edges.filter(|e| *e > ph).min() } else { edges.filter(|e| *e < ph).max() };
         let Some(e) = e else { continue };
-        let left = tr.items.iter().find(|i| i.end() == e).map(|i| i.id);
-        let right = tr.items.iter().find(|i| i.start == e).map(|i| i.id);
-        ops.push((left, right, ph - e));
+        let clips = [tr.items.iter().find(|i| i.end() == e), tr.items.iter().find(|i| i.start == e)];
+        let links = clips.map(|c| c.map(|i| i.link));
+        // a point without links moves on its own
+        let own = links.iter().flatten().all(Option::is_none).then_some(n);
+        points.entry((e, links, own)).or_default().push((clips[0].map(|i| i.id), clips[1].map(|i| i.id)));
     }
-    if ops.is_empty() {
+    if points.is_empty() {
         return Err(EngineError::Other("no edit point on the targeted tracks".into()));
     }
     let label = if next { "Extend Next Edit To Playhead" } else { "Extend Previous Edit To Playhead" };
     s.edit_sequence(label, |q, ctx, _| {
-        for (l, r, d) in &ops {
-            match (l, r) {
-                (Some(l), Some(r)) => {
-                    edit::roll(q, *l, *r, *d, ctx)?;
+        for ((e, ..), clips) in &points {
+            let d = ph - *e;
+            let cuts: Vec<(ClipId, ClipId)> = clips.iter().filter_map(|(l, r)| (*l).zip(*r)).collect();
+            if !cuts.is_empty() {
+                let d = RollLimits::new(q, false).clamp(&cuts, d, ctx)?;
+                for (l, r) in cuts {
+                    edit::roll(q, l, r, d, ctx)?;
                 }
-                (Some(l), None) => {
-                    edit::trim(q, *l, edit::Edge::Out, edit::TrimMode::Regular, *d, ctx)?;
+                continue;
+            }
+            for (edge, clips) in
+                [(edit::Edge::Out, clips.iter().filter_map(|c| c.0).collect::<Vec<_>>()), (edit::Edge::In, clips.iter().filter_map(|c| c.1).collect())]
+            {
+                if clips.is_empty() {
+                    continue;
                 }
-                (None, Some(r)) => {
-                    edit::trim(q, *r, edit::Edge::In, edit::TrimMode::Regular, *d, ctx)?;
+                let d = edit::clamp_trim_group(q, &clips, edge, edit::TrimMode::Regular, d, ctx)?;
+                for c in clips {
+                    edit::trim(q, c, edge, edit::TrimMode::Regular, d, ctx)?;
                 }
-                (None, None) => {}
             }
         }
         Ok(())
     })?;
-    Ok(json!({"edits": ops.len()}))
+    Ok(json!({"edits": points.values().map(Vec::len).sum::<usize>()}))
 }
 
 /// Nudge the selection (with linked partners) by `frames` along the timeline (overwrite).
@@ -223,8 +238,9 @@ fn nudge_time(s: &mut Session, frames: i64) -> Result<Value> {
     let seq = s.active_sequence().ok_or(EngineError::NoSequence)?;
     let items: Vec<(ClipId, TrackId, Tick)> = clips.iter().filter_map(|c| seq.find_item(*c).map(|(t, i)| (*c, t, i.start))).collect();
     let min_start = items.iter().map(|m| m.2).min().unwrap_or_default();
-    // never past the sequence start
-    let d = d.max(-min_start);
+    // never past the sequence start, and a picture (NTMapp) stays on frames there
+    let picture = edit::grid::picture_of(seq, &clips).map(|i| i.start);
+    let d = edit::grid::settle(seq.settings.frame_rate, picture, d, |d| Ok(d.max(-min_start)))?;
     if d == Tick::ZERO {
         return Ok(json!({"delta": 0}));
     }
