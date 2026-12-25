@@ -1,0 +1,270 @@
+//! Every dialog fits the screen of a small laptop: it lies inside the window, the buttons that answer it are whole and
+//! free, and its other controls can be scrolled to.
+
+use egui::accesskit::Role;
+use egui::{Rect, ViewportId, vec2};
+
+use super::desk::{Desk, Front};
+use super::look::{CLOSE, Look, Part, Text};
+use super::openers::{self, Opener, asking, running, share};
+use super::report::{Report, place};
+use super::tour::{Closed, Opened, Stop, open, tour};
+use super::{SCREENS, SMALL, Screen, keys};
+
+/// The tests the dialogs are shared out to, which run side by side.
+const PARTS: usize = 12;
+
+/// The tests the commands that ask nothing by their name are shared out to.
+const PROMPT_PARTS: usize = 6;
+
+/// Scenes a command is tried on whose name does not say that it asks something.
+const PROMPT_TRIES: usize = 2;
+
+/// Frames a window of its own may take to move and grow to its place.
+const SETTLING: usize = 12;
+
+/// Controls out of view that are scrolled to, one after the other, before the rest is taken to follow.
+const TURNS: usize = 12;
+
+/// The least height of a list that a person can choose from, in points: two rows.
+const LIST: f32 = 36.0;
+
+/// Points a window of its own may reach over the screen's free area: `window_fit` leaves one alone that hangs over by no
+/// more, since a window's borders are empty space.
+const OVERHANG: f32 = 10.0;
+
+/// What the buttons that answer a dialog are called, where they stand outside its footer.
+const ANSWERS: &[&str] = &["OK", "Cancel", "Close", "Done", "Save", "Open", "Apply", "Print", "Export", "Create", "Yes", "No"];
+
+/// The commands with "…" in their names that open no dialog, and why.
+const OPENS_NONE: &[(&str, &str)] = &[
+    ("image.duplicate", "it copies the document at once"),
+    ("image.trap", "it traps at once"),
+    ("layer.lockLayers", "it locks at once"),
+    ("layer.newAdjustmentLayer.", "the layer is made at once; its settings are in the Properties panel"),
+    ("layer.newFillLayer.gradient", "the layer is made at once; its settings are in the Properties panel"),
+    ("layer.renameLayer", "the name is edited in its row of the Layers panel"),
+    ("select.focusArea", "it selects at once"),
+    ("type.resolveMissingFonts", "it resolves them at once"),
+    ("file.import.wiaSupport", "scanners are asked for through Windows"),
+    ("file.scripts.loadMultipleDicomFiles", "it says that it is not supported yet"),
+];
+
+/// The buttons that answer the dialog at `top`: the ones of its footer, and the ones elsewhere in it with an answer's
+/// name.
+pub(super) fn answers(look: &Look, top: usize) -> Vec<&Part> {
+    let footer = |above: &Part| above.role == Role::Group && above.name == "Footer";
+    let named = |part: &Part| matches!(part.role, Role::Button | Role::DefaultButton) && ANSWERS.contains(&part.name.as_str());
+    look.below(top).iter().filter(|part| part.is_control() && (named(part) || look.has_above(part, footer))).collect()
+}
+
+/// A control that was not whole in view at first.
+struct Hidden {
+    part: Part,
+    /// Its end and its start were in view since.
+    seen: (bool, bool),
+}
+
+impl Hidden {
+    /// Whether it has been in view by now, all of it at once or one end after the other.
+    fn found(&mut self, look: &Look) -> bool {
+        let Some(part) = look.find(self.part.id).map(|at| &look.parts[at]) else { return false };
+        if part.shown.is_positive() {
+            let (end, start) = part.cut();
+            self.seen = (self.seen.0 || !end, self.seen.1 || !start);
+        }
+        part.whole() || self.seen == (true, true)
+    }
+}
+
+/// Scrolls the dialog `front`, which showed `first`, until each of its controls has been in view. Gives the ones that
+/// never were.
+fn out_of_reach(desk: &mut Desk, viewport: ViewportId, front: Front, first: &Look) -> Vec<Part> {
+    let controls = first.controls(desk.part_of(front, first));
+    let mut hidden: Vec<Hidden> = controls.into_iter().filter(|part| !part.whole()).map(|part| Hidden { part: part.clone(), seen: (false, false) }).collect();
+    let mut lost = Vec::new();
+    for _ in 0..TURNS {
+        let Some(target) = hidden.last().map(|hidden| hidden.part.id) else { break };
+        desk.reveal(viewport, target);
+        let look = desk.rest(viewport);
+        hidden.retain_mut(|hidden| !hidden.found(&look));
+        if hidden.last().is_some_and(|hidden| hidden.part.id == target) {
+            lost.extend(hidden.pop().map(|hidden| hidden.part));
+        }
+    }
+    lost
+}
+
+/// Tells the texts on `panel` that are cut off, shortened or written over one another.
+pub(super) fn texts(desk: &Desk, viewport: ViewportId, subject: &str, look: &Look, top: usize, panel: Rect, report: &mut Report) {
+    let texts = desk.texts(viewport, panel);
+    let in_field = |text: &Text| look.under(top, text.shown.center()).is_some_and(Part::is_field);
+    // A shortened text ends in "…" where the name of its part goes on; "Browse…" is the whole name.
+    let shortened = |text: &Text| text.words.ends_with('…') && !look.parts.iter().any(|part| part.name.trim() == text.words);
+    for (at, text) in texts.iter().enumerate() {
+        let words: String = text.words.chars().take(60).collect();
+        if text.cut() && !in_field(text) {
+            report.note(subject, &desk.screen, &format!("the text \"{words}\" is cut off: written at {}, in view {}", place(text.laid), place(text.shown)));
+        } else if shortened(text) && !in_field(text) {
+            report.note(subject, &desk.screen, &format!("the text \"{words}\" is shortened at {}", place(text.laid)));
+        }
+        for other in texts[at + 1..].iter().filter(|other| other.overlaps(text)) {
+            let over: String = other.words.chars().take(60).collect();
+            report.note(subject, &desk.screen, &format!("the text \"{over}\" {} is written over \"{words}\" {}", place(other.shown), place(text.shown)));
+        }
+    }
+}
+
+/// Checks the dialog `front` as it stands on the desk's screen.
+fn fits_here(desk: &mut Desk, subject: &str, front: Front, report: &mut Report) {
+    let screen = desk.screen;
+    let viewport = desk.window_of(front);
+    let look = desk.rest(viewport);
+    let top = desk.part_of(front, &look);
+    let Some(dialog) = look.parts.get(top) else { return report.fault(subject, &screen, "its window shows nothing") };
+    if let Some(outer) = desk.outer(viewport) {
+        if !screen.work().expand(OVERHANG).contains_rect(outer) {
+            report.fault(subject, &screen, &format!("its own window {} reaches out of the screen's free area {}", place(outer), place(screen.work())));
+        }
+    } else if !look.window.expand(CLOSE).contains_rect(dialog.laid) {
+        report.fault(subject, &screen, &format!("the dialog {} reaches out of the window {}", place(dialog.laid), place(look.window)));
+    }
+    let answers = answers(&look, top);
+    if answers.is_empty() && front != Front::Palette {
+        report.fault(subject, &screen, "it has no button that answers it");
+    }
+    for part in answers {
+        if !part.whole() {
+            report.part(subject, &screen, part, "a button that answers the dialog is not whole in view");
+        } else if let Some(other) = look.covering(top, part) {
+            report.part(subject, &screen, part, &format!("a button that answers the dialog lies under {}", other.title()));
+        } else if viewport == ViewportId::ROOT && covered(desk, dialog, part) {
+            report.part(subject, &screen, part, "a button that answers the dialog lies under something that is not the dialog's");
+        }
+    }
+    texts(desk, viewport, subject, &look, top, dialog.shown, report);
+    for list in look.below(top).iter().filter(|part| part.is_list() && part.shown.is_positive()) {
+        if list.shown.height() < LIST && list.laid.height() > list.shown.height() + CLOSE {
+            report.note(subject, &screen, &format!("{} shows only {:.0} points of its {:.0}", list.title(), list.shown.height(), list.laid.height()));
+        }
+    }
+    for part in out_of_reach(desk, viewport, front, &look) {
+        report.part(subject, &screen, &part, "it cannot be scrolled into view");
+    }
+}
+
+/// Whether a click on `part` in the main window goes to something in front of `dialog`.
+fn covered(desk: &Desk, dialog: &Part, part: &Part) -> bool {
+    let ctx = desk.ctx();
+    let title = ctx.layer_id_at(dialog.shown.left_top() + vec2(12.0, 12.0));
+    title.is_some() && ctx.layer_id_at(part.shown.center()) != title
+}
+
+/// Looks at the dialog `stop` opened on every screen, and leaves the desk on the first one.
+pub(super) fn fits(desk: &mut Desk, stop: &Stop<'_>, report: &mut Report) {
+    let subject = subject(stop.opener);
+    let mut front = stop.front;
+    for screen in SCREENS {
+        if desk.window_of(front) == ViewportId::ROOT {
+            desk.set_screen(screen);
+        } else {
+            // It takes its place on the screen as it opens.
+            desk.clear();
+            desk.set_screen(screen);
+            let Opened::Dialog(again) = open(desk, stop.opener) else {
+                report.fault(&subject, &screen, "it did not open a second time");
+                break;
+            };
+            front = again;
+            desk.frames(SETTLING);
+        }
+        desk.frames(1);
+        if !desk.is_open(front) {
+            report.fault(&subject, &screen, "it closed when the window took another size");
+            break;
+        }
+        fits_here(desk, &subject, front, report);
+    }
+    desk.clear();
+    desk.set_screen(SCREENS[0]);
+}
+
+/// The command and its place in the menus, for a report.
+pub(super) fn subject(opener: &Opener) -> String {
+    format!("{} ({})", opener.id, opener.label)
+}
+
+/// Tells which commands that ask something never opened a dialog.
+fn told_closed(closed: &[Closed], screen: &Screen, report: &mut Report) {
+    for (opener, said) in closed {
+        if OPENS_NONE.iter().any(|(id, _)| opener.id == *id || (id.ends_with('.') && opener.id.starts_with(id))) {
+            continue;
+        }
+        match said {
+            Some(said) => report.fault(&subject(opener), screen, &format!("it opened no dialog on any of the documents; it said: {said}")),
+            None => report.fault(&subject(opener), screen, "it was enabled on none of the documents"),
+        }
+    }
+}
+
+fn every_dialog(part: usize) {
+    let mut report = Report::new(format!("every_dialog_fits_{part:02}"));
+    let openers = share(asking(Desk::new(SMALL).state()), part, PARTS);
+    let (closed, frames) = tour(|| Desk::new(SMALL), openers, usize::MAX, &mut report, fits);
+    told_closed(&closed, &SMALL, &mut report);
+    report.finish(frames);
+}
+
+/// The commands whose names do not say that they ask: where one does, its prompt fits and answers like the others.
+fn every_prompt(part: usize) {
+    let mut report = Report::new(format!("every_prompt_fits_and_answers_{part:02}"));
+    let openers = share(running(Desk::new(SMALL).state()), part, PROMPT_PARTS);
+    let asked = openers.len();
+    let (_, frames) = tour(
+        || Desk::new(SMALL),
+        openers,
+        PROMPT_TRIES,
+        &mut report,
+        |desk, stop, report| {
+            report.note(&subject(stop.opener), &SMALL, &format!("it asks first, on {}", stop.scene.name));
+            fits(desk, stop, report);
+            keys::answers(desk, stop, report);
+        },
+    );
+    report.note("all", &SMALL, &format!("{asked} commands were run"));
+    report.finish(frames);
+}
+
+/// One test for each share of the work.
+macro_rules! shares {
+    ($share:ident: $($name:ident $part:literal),* $(,)?) => {
+        $(#[test]
+        fn $name() {
+            $share($part);
+        })*
+    };
+}
+
+shares! { every_dialog:
+    every_dialog_fits_00 0, every_dialog_fits_01 1, every_dialog_fits_02 2, every_dialog_fits_03 3,
+    every_dialog_fits_04 4, every_dialog_fits_05 5, every_dialog_fits_06 6, every_dialog_fits_07 7,
+    every_dialog_fits_08 8, every_dialog_fits_09 9, every_dialog_fits_10 10, every_dialog_fits_11 11,
+}
+
+shares! { every_prompt:
+    every_prompt_fits_and_answers_00 0, every_prompt_fits_and_answers_01 1, every_prompt_fits_and_answers_02 2,
+    every_prompt_fits_and_answers_03 3, every_prompt_fits_and_answers_04 4, every_prompt_fits_and_answers_05 5,
+}
+
+/// The shares together are the whole: a dialog no test opens would never be missed.
+#[test]
+fn the_shares_hold_every_command_once() {
+    let mut desk = Desk::new(SMALL);
+    let all = |openers: Vec<Opener>| openers.into_iter().map(|opener| opener.id).collect::<Vec<_>>();
+    let commands = all(openers::asking(desk.state()));
+    let mut shared: Vec<String> = (0..PARTS).flat_map(|part| all(share(openers::asking(desk.state()), part, PARTS))).collect();
+    assert!(!commands.is_empty(), "the menus have commands that ask something");
+    assert_eq!(commands.len(), shared.len());
+    shared.retain(|id| !commands.contains(id));
+    assert!(shared.is_empty(), "{shared:?}");
+}
