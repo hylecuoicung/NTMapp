@@ -185,3 +185,28 @@ fn space_and_arrows_work_after_a_dialog_in_which_tab_was_pressed() {
     d.key("Right");
     assert_eq!(d.app().session.playhead(), from + step, "Right steps a frame");
 }
+
+/// Export Frame holds the keys while it is open: no Space, arrow or Delete reaches the sequence behind it.
+#[test]
+fn keys_in_export_frame_leave_the_sequence_alone() {
+    let (mut d, _) = demo();
+    let clip = d.first_clip().id.0;
+    d.press(&format!("timeline.clip.{clip}"), 0.0);
+    d.ok("ui.menu.invoke", json!({"id": "file.exportFrame", "params": {"monitor": "program"}}));
+    d.frames(3);
+    let (sequence, playhead) = (d.app().session.active_sequence().unwrap().clone(), d.app().session.playhead());
+    for id in ["exportFrame.import", "exportFrame.import"] {
+        d.press(id, 0.0);
+        assert!(!d.space(), "Space plays nothing");
+        for key in ["Right", "Down", "Home", "Delete"] {
+            d.key(key);
+            assert_eq!(d.app().session.playhead(), playhead, "{key} leaves the playhead alone");
+        }
+    }
+    assert!(d.app().session.active_sequence().unwrap() == &sequence, "and the clips stay");
+    assert!(!d.elements("exportFrame").is_empty(), "the dialog is still open");
+    d.key("Escape");
+    d.frames(3);
+    assert!(d.elements("exportFrame").is_empty(), "Escape closes it");
+    assert!(d.space(), "and Space plays again");
+}
