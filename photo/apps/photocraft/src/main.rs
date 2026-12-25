@@ -60,6 +60,7 @@ mod presentation;
 #[cfg(any(target_os = "linux", test))]
 mod print_portal;
 mod services;
+mod session_end;
 // macOS gets one instance from LaunchServices (open-documents Apple events).
 #[cfg(any(not(target_os = "macos"), test))]
 mod single_instance;
@@ -892,6 +893,8 @@ fn main() -> eframe::Result {
             // The custom title bar's undecorated window must stay borderless, or its caption and
             // border offset the content and the pointer on some Windows systems (#2246).
             app.services.window_frame = window_frame::service(cc, integrated_frame);
+            // NTMapp: a Windows shutdown, restart or sign-out waits for the question about unsaved work.
+            app.services.session_end = session_end::service(cc);
             // Every launch opens in Standard Screen Mode's window, also after a quit in a full-screen mode (#19901).
             app.services.save_window = Some(Box::new(ui_state::save_window));
             // Caps Lock state (X11/Windows/macOS; `None` on native Wayland): the canvas shows the

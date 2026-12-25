@@ -102,10 +102,13 @@ session has the two commands above.
 
 ## PSD
 
-Masks have no verified Camera Raw Filter mapping. A PSD save that would write a filter with active
-masks reports the usual warning and leaves that filter out, so File › Save offers a `.pcraft` file
-instead of writing over the document's PSD. Neutral masks are the default, so they are written as
-nothing. Masks survive `.pcraft`, undo, and an edit of the filter in the dialog.
+Masks have no verified Camera Raw Filter mapping. A PSD, PSB or layered TIFF has the filter with its
+other settings where Photoshop reads it, and the whole filter, masks included, in a layer block of
+this app (`ntSF`, `photocraft_io::own_filters`). Opened here again, the filter has its masks. The
+layer's stored pixels show them too, so another program shows them until it renders the filter anew;
+the save says which filters only this app can edit. A layer that another program or an older version
+of this app has changed since then opens with the filters that program left, and a notice says so.
+Masks also survive `.pcraft`, undo, and an edit of the filter in the dialog.
 
 ## Not yet
 

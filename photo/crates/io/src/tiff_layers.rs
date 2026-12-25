@@ -390,7 +390,7 @@ pub(crate) fn export_layered(doc: &Document, opts: &ExportOptions, ctl: &photocr
     let mut has_alpha = file.layer_info.as_ref().is_some_and(|l| l.merged_alpha);
     // The layers move out of the model rather than being copied, and are freed once written
     // (#6607); the model keeps its header, resources and composite for the image below.
-    let (layers, w) = match tiff_image_source(doc, &mut file, save_transparency && has_alpha).into_bytes(order) {
+    let (layers, w) = match tiff_image_source(doc, &mut file, save_transparency && has_alpha, order).into_bytes(order) {
         Err(craft_psd::PsdError::LimitExceeded(_)) if !force_psb => {
             let psb_opts = PsdExportOptions { force_psb: true, ..psd_opts };
             let (psb, w) = crate::with_span(ctl, 0.0, TIFF_MODEL_DONE, |ctl| crate::psd_export::document_to_psd_interruptible(doc, &psb_opts, ctl))?;
@@ -399,7 +399,7 @@ pub(crate) fn export_layered(doc: &Document, opts: &ExportOptions, ctl: &photocr
             warnings.push("layer data exceeds 4 GB; written with PSB-sized lengths, which some readers do not open".into());
             file = psb;
             has_alpha = file.layer_info.as_ref().is_some_and(|l| l.merged_alpha);
-            tiff_image_source(doc, &mut file, save_transparency && has_alpha).into_bytes(order)?
+            tiff_image_source(doc, &mut file, save_transparency && has_alpha, order).into_bytes(order)?
         }
         r => r?,
     };
@@ -461,7 +461,11 @@ pub(crate) fn export_layered(doc: &Document, opts: &ExportOptions, ctl: &photocr
 /// Photoshop writes it. The layers, global mask and global blocks move out of `file` (the
 /// export's own model), which keeps its header, resources and merged image. `ifd_alpha`: the
 /// composite in the IFD keeps its transparency as the first extra sample (Save Transparency).
-fn tiff_image_source(_doc: &Document, file: &mut craft_psd::PsdFile, ifd_alpha: bool) -> ImageSourceData {
+fn tiff_image_source(_doc: &Document, file: &mut craft_psd::PsdFile, ifd_alpha: bool, order: ByteOrder) -> ImageSourceData {
+    // NTMapp: keeps our own block, whose layout the writer doesn't know.
+    if order == ByteOrder::Little {
+        crate::own_filters::mark_little_endian(file);
+    }
     ImageSourceData::for_tiff(file, ifd_alpha)
 }
 
