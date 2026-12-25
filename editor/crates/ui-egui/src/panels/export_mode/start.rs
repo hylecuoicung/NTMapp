@@ -239,7 +239,9 @@ fn tell(app: &mut FilmcraftApp, ctx: &egui::Context) {
         (false, true) => tl!("Exported, but not all footage was good"),
         (false, false) => tl!("Finished, but not all footage was good"),
     };
-    let mut lines: Vec<String> = std::mem::take(&mut app.ui.export.started.ended).into_iter().flat_map(|end| end.lines).collect();
+    let ended = std::mem::take(&mut app.ui.export.started.ended);
+    // NTMapp: the engine's own words name the product, not the project it comes from
+    let mut lines: Vec<String> = ended.iter().flat_map(|end| &end.lines).map(|line| crate::i18n::named(line).into_owned()).collect();
     let key = if failed { "export.failed" } else { "export.notes" };
     let prompt = StandardPrompt::custom(lines.remove(0)).title(title).lines(shortened(lines)).button(PromptChoice::Proceed, tl!("OK"));
     let prompt = prompt.automation_key(key).instance(key);
