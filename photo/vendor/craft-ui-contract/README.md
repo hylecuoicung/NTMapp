@@ -24,7 +24,8 @@ revisions of craft-libs.
 
 ## Patches
 
-None yet: the fixes follow, one commit each.
+- `src/runtime/keys/input.rs`, from craft-libs #7253: the Hand tool no longer stays on after a pan
+  with Space.
 
 ## When the folder can go
 
