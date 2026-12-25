@@ -60,6 +60,7 @@ pub mod linked;
 pub mod memory;
 mod multichannel_map;
 mod ora;
+mod own_filters;
 mod palette_map;
 pub use ora::losses as ora_losses;
 pub mod pattern_map;

@@ -3450,15 +3450,16 @@ fn openraster_holds_a_document_only_when_it_drops_nothing() {
     assert!(losses_at(&adjusted, "a.psd").is_empty());
 }
 
-/// NTMapp: a PSD is the document's own file only while it drops nothing: not a layer's blend mode,
-/// nor a smart filter, named as the menus name it (upstream #22567).
+/// NTMapp: a PSD is the document's own file only while it drops nothing: not a layer's blend mode (upstream #22567).
+/// A smart filter it has no form for is kept in our own block.
 #[test]
 fn a_psd_holds_a_document_only_when_it_drops_nothing() {
     let mut s = session(16, 16, 8);
     s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
     for (command, params, lost) in [
         ("filter.blur.gaussianBlur", json!({"radius": 2}), None),
-        ("filter.smoothSkin", json!({}), Some("the smart filter Smooth Skin ")),
+        ("filter.smoothSkin", json!({}), None),
+        ("filter.cameraRaw", json!({"exposure": 0.5, "masks": [{"shape": "linear", "exposure": 1.0}]}), None),
         ("layer.new.layer", json!({"mode": "Multiply"}), None),
         ("layer.new.layer", json!({"mode": "Reflect"}), Some("Reflect")),
     ] {

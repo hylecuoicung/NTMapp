@@ -39,6 +39,11 @@ fn filtered(filter: SmartFilter) -> Layer {
     Layer::new("Art", LayerContent::Smart(sm))
 }
 
+fn filters(layer: &Layer) -> &[SmartFilter] {
+    let LayerContent::Smart(sm) = &layer.content else { panic!("the smart object itself is kept") };
+    &sm.smart_filters
+}
+
 /// Every blend mode in `doc`: of its layers, of their effects and of their smart filters.
 fn blends(doc: &Document) -> Vec<BlendMode> {
     let mut found = Vec::new();
@@ -67,29 +72,36 @@ fn a_blend_mode_is_lost_when_the_psd_opens_with_another() {
         doc.layers.push(styled);
         doc.layers.push(filtered(filter("filter.blur.gaussianBlur", json!({"radius": 2.0}), mode)));
 
-        let (lost, kept) = (lost(&doc), blends(&reopened(&doc)) == blends(&doc));
+        let back = reopened(&doc);
+        let (lost, kept) = (lost(&doc), blends(&back) == blends(&doc));
         assert_eq!(lost.is_empty(), kept, "{}: {lost:?}", mode.label());
         let named = |layer: &str| lost.iter().any(|l| l.contains(layer) && l.contains(mode.label()));
-        assert!(kept || ["Paint", "Styled", "Art"].into_iter().all(named), "{}: {lost:?}", mode.label());
+        assert!(kept || ["Paint", "Styled"].into_iter().all(named), "{}: {lost:?}", mode.label());
         assert_eq!(kept, mode.has_psd_equivalent(), "{}", mode.label());
+        // NTMapp: a smart filter's is kept beside what PSD can say of it (`own_filters`).
+        assert!(!named("Art") && filters(&back.layers[2]).iter().all(|f| f.blend == mode), "{}: {lost:?}", mode.label());
     }
 }
 
+/// NTMapp: also a filter PSD has no form for is there again, unless its settings are too large for our own block.
 #[test]
 fn a_smart_filter_is_lost_when_the_psd_opens_without_it() {
     let masked = json!({"exposure": 0.5, "masks": [{"shape": "linear", "exposure": 1.0}]});
     for (command, params, holds) in [
         ("filter.blur.gaussianBlur", json!({"radius": 2.0}), true),
         ("filter.cameraRaw", json!({"exposure": 0.5, "encodingGamma": 1.8}), true),
-        ("filter.cameraRaw", masked, false),
-        ("filter.smoothSkin", json!({"amount": 60}), false),
-        ("image.adjustments.vibrance", json!({"vibrance": 20}), false),
+        ("filter.cameraRaw", masked.clone(), true),
+        ("filter.smoothSkin", json!({"amount": 60}), true),
+        ("image.adjustments.vibrance", json!({"vibrance": 20}), true),
+        ("filter.smoothSkin", json!({"note": "x".repeat(17 << 20)}), false),
     ] {
         let mut doc = document();
-        doc.layers.push(filtered(filter(command, params, BlendMode::Normal)));
+        doc.layers.push(filtered(filter(command, params.clone(), BlendMode::Normal)));
         let back = reopened(&doc);
-        let LayerContent::Smart(sm) = &back.layers[0].content else { panic!("{command}: the smart object itself is kept") };
-        assert_eq!(sm.smart_filters.iter().any(|f| f.command == command), holds, "{command}");
+        assert_eq!(filters(&back.layers[0]).iter().any(|f| f.command == command), holds, "{command}");
+        if [&json!({"amount": 60}), &masked].contains(&&params) {
+            assert_eq!(filters(&back.layers[0])[0].params, params, "{command}");
+        }
         let lost = lost(&doc);
         assert_eq!(lost.is_empty(), holds, "{command}: {lost:?}");
         // The list says which filter, by the name it was given.
