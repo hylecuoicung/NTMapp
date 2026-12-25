@@ -189,9 +189,31 @@ fn raws_opened_together_get_their_steps_one_after_the_other() {
 }
 
 #[test]
+fn a_raw_whose_step_waits_is_neither_edited_nor_written_without_it() {
+    let (mut app, ctx, plain) = raws_with_contrast(2);
+    app.session.set_active(1);
+    for (command, params) in [("edit.fill", json!({"color": "#ff0000"})), ("select.all", json!({}))] {
+        let refused = app.run(command, params).unwrap_err();
+        assert!(refused.contains("still to run"), "{command}: {refused}");
+        assert!(!crate::menus::is_enabled(&app, command), "{command} is greyed");
+    }
+    for command in ["file.saveAs", "file.export.exportAs", "file.export.quickExportAsPng", "file.print"] {
+        let refused = crate::menus::invoke(&mut app, &ctx, command, json!({})).unwrap_err();
+        assert!(refused.contains("still to run"), "{command}: {refused}");
+    }
+    assert!(pixels(&app) == plain);
+    land(&mut app, &ctx);
+    app.background_jobs = false;
+    app.run("select.all", json!({})).unwrap();
+    app.run("edit.fill", json!({"color": "#ff0000"})).unwrap();
+}
+
+#[test]
 fn a_raw_painted_on_while_its_step_waited_is_still_to_be_saved_and_a_closed_one_is_dropped() {
     let (mut app, ctx, _) = raws_with_contrast(3);
     app.session.set_active(1);
+    // As for an open Free Transform, which can still be applied.
+    app.session.hold_documents(Vec::new());
     app.session.execute("edit.fill", json!({"color": "#ff0000"})).unwrap();
     app.session.close(2);
     land(&mut app, &ctx);

@@ -97,11 +97,14 @@ pub(super) fn on_event(app: &mut PhotocraftApp, e: &JobEvent) -> bool {
         Edit::Settings(_) => tl!("Its settings are kept: open RAW Develop on this layer again to go on with them."),
         Edit::Masks(_) => tl!("Its masks are kept: open Local Adjustments on this layer again to go on with them."),
     };
+    let document = edit.document;
     if !keep(app, edit) {
         return false;
     }
     app.sync_views();
-    report(app, e, where_now.to_string());
+    // With the picture's name: of raws opened together it is not always the one in front.
+    let name = app.session.documents().iter().find(|st| st.doc.id == document).map(|st| st.doc.name.clone()).unwrap_or_default();
+    report(app, e, format!("{name}: {where_now}"));
     true
 }
 

@@ -486,9 +486,9 @@ pub fn start_save(
     automation: bool,
 ) -> Result<Option<(String, Vec<String>)>, String> {
     let st = app.session.active().ok_or("no document")?;
-    if let Some(j) = app.session.job_on(st.doc.id) {
-        // The engine's wording for a command refused while a job runs.
-        return Err(format!("“{}” is still running on this document; wait for it to finish or cancel it (Esc)", j.label));
+    // The engine's wording for a command refused while a job runs, or is still to run.
+    if let Some(why) = app.session.busy_reason() {
+        return Err(why);
     }
     crate::app::ensure_memory_to_save(&st.doc, &path)?;
     let name = crate::file_open::display_name(&path);

@@ -263,25 +263,46 @@ impl WaitingStep {
     }
 }
 
-/// Starts the next Camera Raw step of the raws being opened once the one before has ended. It waits as well while the
-/// mouse button is down, and while its document is busy: with another job, or in Free Transform.
+/// The document in Free Transform.
+fn transformed(app: &PhotocraftApp) -> Option<photocraft_doc::DocId> {
+    let open = app.ui.transform.is_some() || app.transform_preparing.is_some();
+    app.session.active().filter(|_| open).map(|st| st.doc.id)
+}
+
+/// Locks the raws whose step still waits, as the running step locks its own: a stroke would be developed with the
+/// picture, a selection would limit the step, and a file saved now would lack it. An open Free Transform can still be
+/// applied: the step waits for it.
+fn lock_waiting(app: &mut PhotocraftApp) {
+    let transformed = transformed(app);
+    let waiting = app.raw_steps.iter().map(|step| step.document).filter(|id| transformed != Some(*id));
+    let waiting = waiting.map(|id| (id, "RAW Develop Filter".to_string())).collect();
+    app.session.hold_documents(waiting);
+}
+
+/// Starts the next Camera Raw step of the raws being opened once the one before has ended, the one of the picture in
+/// front first. It waits as well while the mouse button is down, and while its document is busy: with another job, or
+/// in Free Transform.
 pub(crate) fn start_waiting_step(app: &mut PhotocraftApp, ctx: &egui::Context) {
     if app.raw_steps.is_empty() {
         return;
     }
     let open: Vec<_> = app.session.documents().iter().map(|st| st.doc.id).collect();
     app.raw_steps.retain(|step| open.contains(&step.document));
+    lock_waiting(app);
     if app.raw_redevelop.iter().any(|r| r.filter_step) || !app.session.job_slot_free() || ctx.input(|i| i.pointer.any_down()) {
         return;
     }
-    let transformed = app.session.active().filter(|_| app.ui.transform.is_some()).map(|st| st.doc.id);
+    let transformed = transformed(app);
     let ready = |step: &WaitingStep| app.session.job_on(step.document).is_none() && transformed != Some(step.document);
-    let Some(at) = app.raw_steps.iter().position(ready) else { return };
+    let front = app.session.active().map(|st| st.doc.id);
+    let in_front = app.raw_steps.iter().position(|step| Some(step.document) == front && ready(step));
+    let Some(at) = in_front.or_else(|| app.raw_steps.iter().position(ready)) else { return };
     let step = app.raw_steps.remove(at);
+    lock_waiting(app);
     let Some(index) = document_index(app, step.document) else { return };
     let active = app.session.active_index();
     app.session.set_active(index);
-    // The document was free while it waited: what the user did to it since is still to be saved.
+    // What reached the document while it waited (a Free Transform that was open) is still to be saved.
     let unmodified = app.session.active().is_some_and(|st| !st.is_dirty());
     // Not through `PhotocraftApp::run`: the tool in use belongs to the document in front.
     let started = crate::jobs_ui::run(app, "filter.cameraRaw", step.params());
@@ -511,6 +532,7 @@ fn finish_open_raw(
         let busy = !app.raw_steps.is_empty() || app.raw_redevelop.iter().any(|r| r.filter_step) || !app.session.job_slot_free();
         if app.background_jobs && busy {
             app.raw_steps.push(step);
+            lock_waiting(app);
             result["filter"] = json!({"pending": true});
             mark_unmodified(app, index);
             return Ok(result);

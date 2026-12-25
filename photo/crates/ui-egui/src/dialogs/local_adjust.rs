@@ -455,7 +455,8 @@ pub(crate) fn find_target(app: &PhotocraftApp, layer: Option<LayerId>, index: Op
 
 /// Whether Filter ▸ Local Adjustments… can open now.
 pub(crate) fn enabled(app: &PhotocraftApp) -> bool {
-    find_target(app, None, None).is_ok()
+    // NTMapp: greyed as other filters on a raw whose last RAW Develop step still waits.
+    !app.session.active_held() && find_target(app, None, None).is_ok()
 }
 
 /// The masks the target holds now: a Smart Filter's stored ones; none for a layer.
@@ -539,6 +540,10 @@ fn check(app: &mut PhotocraftApp, result: &ParamResult) -> Result<(), Label> {
     }
     let list = masks_now(&result.fields).map_err(Label::from)?;
     masks::validate(&list).map_err(Label::from)?;
+    // NTMapp: refused after the window has closed, the masks would be lost.
+    if let Some(why) = app.session.busy_reason() {
+        return Err(Label::from(why));
+    }
     match target(app) {
         Some(Target::Smart { snapshot, .. }) => crate::smart_filter_dialog::validate_target(app, &snapshot).map(|_| ()).map_err(Label::from),
         // Refused here, the window stays open with its masks; the job would be refused after it has closed.
