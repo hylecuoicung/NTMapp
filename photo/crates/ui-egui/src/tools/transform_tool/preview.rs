@@ -517,7 +517,9 @@ pub(super) struct Above {
     /// Their composite (premultiplied texels) and the canvas area it covers; `None` when nothing
     /// visible covers the layer.
     pub(super) shown: Option<(egui::ColorImage, photocraft_geom::Rect)>,
-    /// Counts the composites made, for the raster display's texture cache.
+    // NTMapp: no composite repeats an earlier one's: the display keeps its texture from one transform to the next, so
+    // the next transform showed the covering layers of the one before.
+    /// Tells the composites made apart, for the raster display's texture cache.
     revision: u64,
 }
 
@@ -588,16 +590,15 @@ impl Above {
 
     /// An `Above` from its plan and the composite made from it.
     pub(super) fn from_plan(max_side: usize, plan: AbovePlan, image: Option<(egui::ColorImage, [f32; 2])>) -> Self {
-        Self { max_side, ids: plan.ids, shown: image.map(|(image, _)| (image, plan.rect)), revision: 0 }
+        let revision = crate::dialogs::shared_picture::fresh_revision();
+        Self { max_side, ids: plan.ids, shown: image.map(|(image, _)| (image, plan.rect)), revision }
     }
 
     /// Composite what covers layer `id` of `doc` (the live document) again.
     pub(super) fn rebuild(&mut self, doc: &Document, id: LayerId) {
         let plan = AbovePlan::new(doc, id);
         let image = plan.image(self.max_side);
-        let revision = self.revision + 1;
         *self = Self::from_plan(self.max_side, plan, image);
-        self.revision = revision;
     }
 
     /// Leave the covering layers out of `layers` (the document under the box).
