@@ -318,12 +318,26 @@ fn close_on_enter(ui: &egui::Ui, out: &BrushPresetPickerOutput<BrushKey>, rows: 
     if out.open
         && out.out_of_range.is_none()
         && rows.is_none_or(|rows| rows.out_of_range.is_none())
-        && let [(picker, ..)] = overlay::open_popups(ctx).as_slice()
+        && let Some(picker) = popup_with_keyboard(ctx)
         && keys::take_submit(ctx)
     {
-        overlay::request_close(ctx, *picker, overlay::CloseReason::Enter);
+        overlay::request_close(ctx, picker, overlay::CloseReason::Enter);
         ctx.data_mut(|data| data.insert_temp(closing, true));
     }
+}
+
+/// The open popup the keyboard is in, when no other hangs from it. The flyout of a panel collapsed to its icon stays
+/// open beside the picker and is a popup to the framework too.
+fn popup_with_keyboard(ctx: &egui::Context) -> Option<egui::Id> {
+    let popups = overlay::open_popups(ctx);
+    let [(only, ..)] = popups.as_slice() else {
+        let field = ctx.memory(|memory| memory.focused()).and_then(|id| ctx.read_response(id))?.rect.center();
+        let mut under = popups.iter().filter(|(_, _, area)| area.contains(field));
+        let (Some((id, from, area)), None) = (under.next(), under.next()) else { return None };
+        let hangs = |(other, at, over): &(egui::Id, egui::Rect, egui::Rect)| other != id && (area.contains(at.center()) || over.contains(from.center()));
+        return (!popups.iter().any(hangs)).then_some(*id);
+    };
+    Some(*only)
 }
 
 /// `picker` in its compact form with `rows` under the head, or as it is without them.

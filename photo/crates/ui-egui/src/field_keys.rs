@@ -132,7 +132,8 @@ pub(crate) fn before_input(app: &mut PhotocraftApp, ctx: &Context, raw: &RawInpu
     let open = app.ui.transform.as_ref().map(|transform| transform.id);
     if open.is_none() || free {
         let rows = app.layers_rows_clicked && app.layers_rows_focus.is_some() && ctx.memory(|memory| memory.focused()) == app.layers_rows_focus;
-        if open.is_some() && field.is_none() && (seen.transform != open || (rows && raw.events.iter().any(is_arrow))) {
+        // A field left with its number typed gives the keyboard up as the box opens (Ctrl+T); one clicked later keeps it.
+        if open.is_some() && (seen.transform != open || (field.is_none() && rows && raw.events.iter().any(is_arrow))) {
             to_canvas(app);
         }
         seen.transform = open;

@@ -217,3 +217,110 @@ fn free_transform_opened_after_a_click_on_a_layer_row_takes_the_arrows() {
     assert!(h.state().ui.transform.is_none(), "Escape cancels the transform");
     assert_eq!(corner(&h), corner_before);
 }
+
+/// A number typed in Opacity and not entered, then Ctrl+T: the keyboard stayed in the field, so the arrows changed the
+/// opacity of the layer under the box.
+#[test]
+fn free_transform_opened_from_a_field_takes_the_arrows() {
+    let mut h = app(Tool::Move);
+    type_into(&mut h, "Opacity", "30");
+    tap(&mut h, Key::T, Modifiers::COMMAND);
+    h.run_steps(8);
+    assert!(!h.ctx.text_edit_focused(), "the field gives the keyboard up");
+    let top = box_top(&h);
+    press(&mut h, Key::ArrowDown);
+    assert!(box_top(&h) > top, "the arrow moves the box");
+    assert!(shows(&h, "Opacity", 30.0), "and the opacity stays as it was typed");
+}
+
+/// Enter in the brush picker of the options bar closes it, also while the flyout of an icon panel stays open, and the
+/// keys after it are the picture's.
+#[test]
+fn enter_in_the_bars_brush_picker_closes_it_and_the_keys_are_the_pictures() {
+    for flyout in [false, true] {
+        let mut h = app(Tool::Brush);
+        if flyout {
+            let icon = "navigator".to_owned();
+            crate::panel_docking::apply(h.state_mut(), vec![craft::behavior::dock::Action::set_iconic(icon, true)]).expect("an icon");
+            crate::panel_docking::show_panel(h.state_mut(), "navigator", Some(true)).expect("its flyout");
+            h.run_steps(6);
+            assert!(h.state().ui.flyout.is_some(), "the flyout is open");
+        }
+        let picker = h.query_all_by_role(Role::ComboBox).find(|node| node.rect().center().y < 80.0 && node.rect().center().x < 300.0);
+        let at = picker.expect("the bar's brush picker").rect().center();
+        click(&mut h, at, Modifiers::NONE);
+        h.run_steps(6);
+        type_into(&mut h, "Size", "40");
+        press(&mut h, Key::Enter);
+        h.run_steps(6);
+        let shown = |h: &H| h.query_all_by_role(Role::SpinButton).any(|node| node.accesskit_node().label().is_some_and(|name| name == "Size"));
+        assert_eq!(h.state().session.tools.brush.size, 40.0, "flyout {flyout}: Enter enters the size");
+        assert!(!shown(&h), "flyout {flyout}: and closes the picker");
+        assert_eq!(h.state().ui.flyout.is_some(), flyout, "the flyout stays as it was");
+        press(&mut h, Key::ArrowDown);
+        assert!(!shown(&h), "flyout {flyout}: an arrow does not open it again");
+        tap(&mut h, Key::V, Modifiers::NONE);
+        assert_eq!(h.state().ui.tool, Tool::Move, "flyout {flyout}: V picks the Move tool");
+        let (x, y) = corner(&h);
+        press(&mut h, Key::ArrowDown);
+        assert_eq!(corner(&h), (x, y + 1), "flyout {flyout}: and the arrow moves the layer");
+    }
+}
+
+/// Every number field in the options bar of the tools takes a typed number back on Escape, and gives the keyboard up.
+#[test]
+fn escape_puts_the_old_value_back_in_every_number_field_of_the_bars() {
+    let mut wrong = Vec::new();
+    for tool in [
+        Tool::Move,
+        Tool::EllipseMarquee,
+        Tool::Lasso,
+        Tool::MagneticLasso,
+        Tool::MagicWand,
+        Tool::Crop,
+        Tool::Brush,
+        Tool::Pencil,
+        Tool::ColorReplacement,
+        Tool::CloneStamp,
+        Tool::Eraser,
+        Tool::BackgroundEraser,
+        Tool::MagicEraser,
+        Tool::Gradient,
+        Tool::PaintBucket,
+        Tool::Smudge,
+        Tool::Dodge,
+        Tool::Sponge,
+        Tool::Type,
+        Tool::Rectangle,
+        Tool::Line,
+        Tool::Pen,
+    ] {
+        let mut h = app(tool);
+        let in_bar = |h: &H| -> Vec<String> {
+            let fields = h.query_all_by_role(Role::SpinButton).filter(|node| node.rect().center().y < 80.0 && !node.accesskit_node().is_disabled());
+            fields.filter_map(|node| node.accesskit_node().label()).map(|name| name.trim_end_matches(':').to_owned()).collect()
+        };
+        for label in in_bar(&h) {
+            let before = field(&h, &label).accesskit_node().numeric_value();
+            let at = field(&h, &label).rect().center();
+            click(&mut h, at, Modifiers::NONE);
+            if !h.ctx.text_edit_focused() {
+                continue; // Scrolled out of the bar.
+            }
+            h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+            h.run_steps(2);
+            h.event(Event::Text("7".into()));
+            h.run_steps(3);
+            press(&mut h, Key::Escape);
+            let after = field(&h, &label).accesskit_node().numeric_value();
+            let same = match (before, after) {
+                (Some(before), Some(after)) => (before - after).abs() < 1e-3,
+                (before, after) => before == after,
+            };
+            if !same || h.ctx.text_edit_focused() || h.state().dialog_open() {
+                wrong.push(format!("{tool:?} {label}: {before:?} -> {after:?}, focused {}, dialog {}", h.ctx.text_edit_focused(), h.state().dialog_open()));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
