@@ -183,7 +183,12 @@ jobs:
         with:
           tool: cargo-nextest@0.9.150
       - name: Test
+        env:
+          # on the drive of the repository, as on a PC: a path without a drive means that of its document
+          TEMP: 'D:\tmp'
+          TMP: 'D:\tmp'
         run: |
+          mkdir -p /d/tmp
           skip=(--exclude filmcraft-gpu); [ "${{ inputs.app }}" = photo ] && skip=(--exclude photocraft-web --exclude photocraft-web-boot --exclude photocraft-gpu)
           printf '[profile.default]\nslow-timeout = { period = "60s", terminate-after = 10 }\n' > "$RUNNER_TEMP/limits.toml"
           cargo nextest run --locked --workspace "${skip[@]}" --lib --bins --tests \
