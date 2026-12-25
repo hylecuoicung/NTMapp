@@ -17,7 +17,7 @@ use craft::ui::choice::Checkbox;
 use craft::ui::contract::{Bind, MemoProps, MemoView, Outbox, Props as _, SaveKey, Show as _, TooltipSpec, Tracked, bind_tracked, tooltip};
 use craft::ui::patterns::presets::PresetSource;
 use craft::ui::runtime::env::Env;
-use craft::ui::runtime::{keys, overlay};
+use craft::ui::runtime::{frame, keys, measure, overlay};
 use craft::ui::text::RangeAlert;
 use photocraft_engine::BrushSettings;
 use photocraft_engine::paint::{BrushPreset, MAX_BRUSH_SIZE, TipShape};
@@ -306,8 +306,15 @@ fn canvas_view(props: &mut CanvasProps<'_>, ui: &mut egui::Ui) {
 
 /// NTMapp: Enter that entered a value of the open picker closes it, as upstream #22949 does through a library option our
 /// revision lacks. Not under a range alert, whose value is still to be corrected, and not while the gear menu is open.
+///
+/// The picker closes in the next run of its view, which still shows it. The options bar's view is kept from then on, so
+/// it would show that run, picker and all, until the pointer came near: it runs once more.
 fn close_on_enter(ui: &egui::Ui, out: &BrushPresetPickerOutput<BrushKey>, rows: Option<&CompactRows>) {
     let ctx = ui.ctx();
+    let closing = egui::Id::unique("photocraft.brush_picker.closing");
+    if !out.open && !measure::active(ctx) && ctx.data_mut(|data| data.remove_temp::<bool>(closing)).is_some() {
+        frame::request_repaint(ctx);
+    }
     if out.open
         && out.out_of_range.is_none()
         && rows.is_none_or(|rows| rows.out_of_range.is_none())
@@ -315,6 +322,7 @@ fn close_on_enter(ui: &egui::Ui, out: &BrushPresetPickerOutput<BrushKey>, rows: 
         && keys::take_submit(ctx)
     {
         overlay::request_close(ctx, *picker, overlay::CloseReason::Enter);
+        ctx.data_mut(|data| data.insert_temp(closing, true));
     }
 }
 

@@ -114,8 +114,6 @@ fn enter_applies_the_value_and_closes_both_brush_picker_forms() {
             } else {
                 assert!((brush.spacing - 0.4).abs() < 1e-4, "{how:?}: Spacing commits");
             }
-            // The popover of the options bar's field fades out.
-            h.run_steps(30);
             let picker_open = h.query_all_by_role(Role::SpinButton).any(|node| node.accesskit_node().label().as_deref() == Some(label));
             assert!(!picker_open, "{how:?}: {label} closes");
         }
