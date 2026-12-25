@@ -154,34 +154,39 @@ impl Driver {
 
     fn frames(&mut self, n: usize) {
         for _ in 0..n {
-            let ctx = self.harness.ctx.clone();
-            let mut raw = std::mem::take(self.harness.input_mut());
-            // Keep a floated child in the root's next input as long as the last
-            // frame drew it, like the native integration. A missing source window
-            // otherwise cancels a file drag before its deferred delivery pass.
-            raw.viewports.retain(|id, _| *id == egui::ViewportId::ROOT);
-            WINDOW.with(|w| {
-                let mut w = w.borrow_mut();
-                if let Some((id, place)) = w.viewport.take() {
-                    raw.viewports.insert(
-                        id,
-                        egui::ViewportInfo {
-                            parent: Some(egui::ViewportId::ROOT),
-                            inner_rect: Some(place),
-                            outer_rect: Some(place),
-                            focused: Some(w.focused),
-                            ..Default::default()
-                        },
-                    );
-                }
-            });
-            eframe::App::raw_input_hook(self.harness.state_mut(), &ctx, &mut raw);
-            *self.harness.input_mut() = raw;
-            ctx.request_repaint();
-            self.harness.step();
-            for (_, window) in self.harness.output().viewport_output.iter().filter(|(id, _)| **id != egui::ViewportId::ROOT) {
-                WINDOW.with(|w| w.borrow_mut().take_commands(&window.commands));
+            self.harness.ctx.request_repaint();
+            self.frame();
+        }
+    }
+
+    /// One frame, for which nothing here asks.
+    fn frame(&mut self) {
+        let ctx = self.harness.ctx.clone();
+        let mut raw = std::mem::take(self.harness.input_mut());
+        // Keep a floated child in the root's next input as long as the last
+        // frame drew it, like the native integration. A missing source window
+        // otherwise cancels a file drag before its deferred delivery pass.
+        raw.viewports.retain(|id, _| *id == egui::ViewportId::ROOT);
+        WINDOW.with(|w| {
+            let mut w = w.borrow_mut();
+            if let Some((id, place)) = w.viewport.take() {
+                raw.viewports.insert(
+                    id,
+                    egui::ViewportInfo {
+                        parent: Some(egui::ViewportId::ROOT),
+                        inner_rect: Some(place),
+                        outer_rect: Some(place),
+                        focused: Some(w.focused),
+                        ..Default::default()
+                    },
+                );
             }
+        });
+        eframe::App::raw_input_hook(self.harness.state_mut(), &ctx, &mut raw);
+        *self.harness.input_mut() = raw;
+        self.harness.step();
+        for (_, window) in self.harness.output().viewport_output.iter().filter(|(id, _)| **id != egui::ViewportId::ROOT) {
+            WINDOW.with(|w| w.borrow_mut().take_commands(&window.commands));
         }
     }
 
@@ -397,6 +402,20 @@ fn a_floated_viewer_stays_while_a_dialog_is_open() {
         assert_eq!(open_dialogs(&mut d), 0);
         assert!(!hidden(), "{panel} at {place:?}: shown after the dialog");
     }
+}
+
+/// NTMapp: with the Program monitor in a window of its own the paused app rests too
+/// (storytold/filmcraft#6552).
+#[test]
+fn a_paused_app_with_a_floated_viewer_rests() {
+    let mut d = Driver::new(5);
+    d.float("Program", [1700.0, 120.0, 640.0, 420.0]);
+    crate::idle_ui::animate(&d.harness);
+    let rest = crate::idle_ui::comes_to_rest("a Program monitor in its own window", || {
+        d.frame();
+        crate::idle_ui::unrest(&d.harness)
+    });
+    assert_eq!(rest, Ok(()));
 }
 
 /// NTMapp: a floated Program monitor stands like an ordinary window, so another program's window

@@ -6,15 +6,23 @@
 //! own decoder) are turned upright by their EXIF Orientation (a phone photo stored sideways
 //! decodes with its size swapped), so everything downstream sees the picture as the camera meant
 //! it. DNG and the other formats ignore it.
+//!
+//! NTMapp: a still is decoded as its file is opened, and its picture then stays in memory only
+//! while all the stills of the process have room together ([`STILL_BUDGET`]). The one that was not
+//! shown for longest goes first and is read from its file again the next time it is shown.
 
-use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, LazyLock};
+use std::time::Duration;
 
 use filmcraft_frame::VideoFrame;
 use filmcraft_time::{FrameRate, TICKS_PER_SECOND, Tick};
 use image::ImageDecoder;
 use image::metadata::Orientation;
 
-use crate::{FrameRequest, MediaError, MediaInfo, MediaKind, MediaSource, Result, VideoStreamInfo};
+use crate::reader::{Reopen, SharedReader, read_range};
+use crate::turns::{Turn, Turns};
+use crate::{FrameCache, FrameRequest, MediaError, MediaInfo, MediaKind, MediaSource, Result, VideoStreamInfo};
 
 pub mod dng;
 pub mod exr;
@@ -250,15 +258,152 @@ pub fn probe_geometry_reader(name: &str, r: &dyn crate::ByteReader) -> Option<(u
     Some((w, h, orientation))
 }
 
+/// NTMapp: from upstream #2564. What the decoded stills of the process hold together by default.
+/// Each used to keep its picture for as long as its project was open (96 MB for a photo of 24
+/// megapixels, 384 MB for a camera raw), so a few hundred photos ran the machine out of memory.
+pub const STILL_BUDGET: usize = 1 << 30;
+
+/// Stills asked for this recently are in the picture being shown or exported.
+const IN_USE: Duration = Duration::from_secs(2);
+
+/// Decoded stills, by still and reduced-resolution level (0 is the full size).
+type StillCache = FrameCache<(u64, u8)>;
+
+static CACHE: LazyLock<Arc<StillCache>> = LazyLock::new(|| Arc::new(FrameCache::new(STILL_BUDGET).keeping_in_use(IN_USE)));
+static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+/// The stills being decoded again.
+static DECODING: LazyLock<Turns<u64>> = LazyLock::new(Turns::default);
+
+/// Bytes of decoded stills held right now (`perf.stats`).
+pub fn cached_bytes() -> usize {
+    CACHE.bytes()
+}
+
+/// What the decoded stills may hold together (`perf.stats`).
+pub fn budget_bytes() -> usize {
+    CACHE.budget()
+}
+
+/// Let the decoded stills hold `bytes` together, on a machine with much memory.
+pub fn set_budget(bytes: usize) {
+    CACHE.set_budget(bytes);
+}
+
+/// Whether a still of this codec ([`VideoStreamInfo::codec`]) is decoded by the thread that asks
+/// for it alone. The decoders of the others share the work out on the pool.
+pub fn decodes_on_one_thread(codec: &str) -> bool {
+    !matches!(codec, "EXR" | "PSD" | "PCRAFT" | dng::CODEC)
+}
+
+/// Where a still is read from when its picture is wanted again.
+#[derive(Clone)]
+pub enum Original {
+    /// Its file, not kept open between the reads.
+    File(Reopen),
+    /// A reader that is no file with a path.
+    Reader(SharedReader),
+    /// All of the file, from a host that gave no more than that.
+    Bytes(Arc<[u8]>),
+}
+
+impl Original {
+    pub(crate) fn of(reader: &SharedReader) -> Self {
+        reader.reopen().map_or_else(|| Original::Reader(reader.clone()), Original::File)
+    }
+
+    /// All bytes of the file `name`, as it is now.
+    fn read(&self, name: &str) -> Result<Arc<[u8]>> {
+        let whole = |r: &SharedReader| read_range(&**r, 0, usize::try_from(r.len()).unwrap_or(usize::MAX)).map(Arc::from);
+        match self {
+            Original::File(open) => open().and_then(|r| whole(&r)),
+            Original::Reader(r) => whole(r),
+            Original::Bytes(bytes) => return Ok(bytes.clone()),
+        }
+        .map_err(|e| MediaError::Io(format!("{name}: {e}")))
+    }
+}
+
+/// The pictures of one still in the cache that all of them share.
+struct Pictures {
+    id: u64,
+    original: Original,
+    cache: Arc<StillCache>,
+}
+
+impl Pictures {
+    /// Those of the still read from `original`, whose full-size picture is `full`.
+    fn new(original: Original, full: Arc<VideoFrame>, cache: Arc<StillCache>) -> Self {
+        let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+        cache.insert((id, 0), full);
+        Self { id, original, cache }
+    }
+
+    /// The picture at `level`, made of the file by `decode` when it is not in memory. When that
+    /// runs on this thread `alone`, one thread does it for all that ask.
+    fn get(&self, name: &str, level: u8, alone: bool, decode: impl Fn(&[u8]) -> Result<Arc<VideoFrame>>) -> Result<Arc<VideoFrame>> {
+        let mut turn = None;
+        loop {
+            if let Some(frame) = self.cache.get(&(self.id, level)) {
+                return Ok(frame);
+            }
+            if !alone || turn.is_some() {
+                break;
+            }
+            turn = match DECODING.take(self.id) {
+                Turn::Done => None,
+                mine_or_late => Some(mine_or_late),
+            };
+        }
+        let frame = decode(&self.original.read(name)?)?;
+        self.cache.insert((self.id, level), frame.clone());
+        Ok(frame)
+    }
+}
+
+impl Drop for Pictures {
+    fn drop(&mut self) {
+        self.cache.retain(|(id, _)| *id != self.id);
+    }
+}
+
 pub struct StillSource {
     info: MediaInfo,
-    frame: Arc<VideoFrame>,
+    picture: Picture,
     /// The EXIF Orientation the decoder applied to this picture (see [`Raster::orientation`]).
     orientation: Orientation,
 }
 
+enum Picture {
+    /// Not known to be in a file, so it could not be read again.
+    Held(Arc<VideoFrame>),
+    /// In memory while there is room, else read from its file.
+    Shared(Pictures),
+}
+
 impl StillSource {
+    /// A still that shows `frame`, holding it.
+    fn held(info: MediaInfo, frame: VideoFrame) -> Self {
+        Self { info, picture: Picture::Held(Arc::new(frame)), orientation: Orientation::NoTransforms }
+    }
+
+    /// Open the still that `bytes`, the whole file `name`, hold. Its picture is read from
+    /// `original` again when the stills had no room to keep it.
+    pub fn open(name: &str, bytes: &[u8], original: Original) -> Result<Self> {
+        Self::decode(name, bytes).map(|still| still.sharing(original, CACHE.clone()))
+    }
+
+    fn sharing(mut self, original: Original, cache: Arc<StillCache>) -> Self {
+        if let Picture::Held(frame) = &self.picture {
+            self.picture = Picture::Shared(Pictures::new(original, frame.clone(), cache));
+        }
+        self
+    }
+
+    /// Decode a still and hold its picture.
     pub fn decode(name: &str, bytes: &[u8]) -> Result<Self> {
+        if exr::sniff(bytes) {
+            return exr::still(name, bytes);
+        }
         if hdr::sniff(bytes) {
             return hdr::still(name, bytes);
         }
@@ -300,7 +445,7 @@ impl StillSource {
             drop_frame_timecode: false,
             file_size: Some(file_size),
         };
-        Self { info, frame: Arc::new(VideoFrame::rgba8(w, h, rgba)), orientation: Orientation::NoTransforms }
+        Self::held(info, VideoFrame::rgba8(w, h, rgba))
     }
 }
 
@@ -312,9 +457,107 @@ impl MediaSource for StillSource {
         self.orientation
     }
     fn video_frame(&self, _req: FrameRequest) -> Result<Arc<VideoFrame>> {
-        Ok(self.frame.clone())
+        let pictures = match &self.picture {
+            Picture::Held(frame) => return Ok(frame.clone()),
+            Picture::Shared(pictures) => pictures,
+        };
+        let alone = self.info.video.as_ref().is_some_and(|v| decodes_on_one_thread(&v.codec));
+        pictures.get(&self.info.name, 0, alone, |bytes| Self::decode(&self.info.name, bytes)?.video_frame(FrameRequest::full(Tick::ZERO)))
     }
     fn audio(&self, _start: i64, _frames: usize, _sample_rate: u32) -> Result<filmcraft_frame::AudioBuffer> {
         Err(MediaError::NoStream("audio"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::AtomicUsize;
+
+    use super::*;
+
+    const PIXELS: usize = 8 * 6 * 4;
+
+    fn png(shade: u8) -> Vec<u8> {
+        let mut out = std::io::Cursor::new(Vec::new());
+        image::RgbaImage::from_pixel(8, 6, image::Rgba([shade, shade, shade, 255])).write_to(&mut out, image::ImageFormat::Png).unwrap();
+        out.into_inner()
+    }
+
+    /// A photo of one shade in `cache`, and how often its file was read again.
+    fn photo(shade: u8, cache: &Arc<StillCache>) -> (StillSource, Arc<AtomicUsize>) {
+        let (bytes, reads) = (png(shade), Arc::new(AtomicUsize::new(0)));
+        let (file, count) = (Arc::<[u8]>::from(bytes.clone()), reads.clone());
+        let open: Reopen = Arc::new(move || {
+            count.fetch_add(1, Ordering::SeqCst);
+            // long enough for the frames that ask at once to meet
+            std::thread::sleep(Duration::from_millis(30));
+            Ok(Arc::new(crate::reader::MemReader(file.clone())))
+        });
+        (StillSource::decode("a.png", &bytes).unwrap().sharing(Original::File(open), cache.clone()), reads)
+    }
+
+    fn shade(s: &StillSource) -> u8 {
+        s.video_frame(FrameRequest::full(Tick::ZERO)).unwrap().to_rgba8()[0]
+    }
+
+    /// The photos of a project hold no more than the budget together, whatever their number, and
+    /// one that had to go is read from its file again when it is shown.
+    #[test]
+    fn photos_share_a_budget_and_are_read_again_when_shown() {
+        let cache: Arc<StillCache> = Arc::new(FrameCache::new(PIXELS * 5 / 2));
+        let photos: Vec<_> = (0..20).map(|i| photo(i * 10, &cache)).collect();
+        assert!(cache.bytes() <= cache.budget(), "{} bytes", cache.bytes());
+        assert_eq!(photos.iter().map(|(p, _)| shade(p)).collect::<Vec<_>>(), (0..20).map(|i| i * 10).collect::<Vec<u8>>());
+        assert!(cache.bytes() <= cache.budget(), "{} bytes", cache.bytes());
+        // the last one shown is still there
+        let (last, reads) = &photos[19];
+        let before = reads.load(Ordering::SeqCst);
+        assert_eq!((shade(last), reads.load(Ordering::SeqCst)), (190, before));
+        // and those of a closed project are gone
+        drop(photos);
+        assert_eq!(cache.bytes(), 0);
+    }
+
+    /// The next frames of an export all show the same photo: one of them decodes it for the others.
+    #[test]
+    fn frames_that_ask_at_once_decode_a_photo_once() {
+        let cache: Arc<StillCache> = Arc::new(FrameCache::new(PIXELS));
+        let ((a, reads), _b) = (photo(50, &cache), photo(60, &cache));
+        assert_eq!(reads.load(Ordering::SeqCst), 0);
+        let at_once = std::sync::Barrier::new(8);
+        std::thread::scope(|s| {
+            for _ in 0..8 {
+                s.spawn(|| {
+                    at_once.wait();
+                    assert_eq!(shade(&a), 50);
+                });
+            }
+        });
+        assert_eq!(reads.load(Ordering::SeqCst), 1);
+    }
+
+    /// A photo does not keep its file open, or another program could not save over it (Windows),
+    /// and shows what the file holds by the time it is read again.
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn a_photo_leaves_its_file_to_other_programs() {
+        let dir = std::env::temp_dir().join(format!("filmcraft-still-file-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("a.png");
+        std::fs::write(&path, png(70)).unwrap();
+        let reader: SharedReader = Arc::new(crate::reader::FileReader::open(&path).unwrap());
+        let cache: Arc<StillCache> = Arc::new(FrameCache::new(PIXELS));
+        let a = StillSource::decode("a.png", &png(70)).unwrap().sharing(Original::of(&reader), cache.clone());
+        assert_eq!(Arc::strong_count(&reader), 1, "the photo holds the open file");
+        drop(reader);
+        std::fs::write(dir.join("new.png"), png(80)).unwrap();
+        std::fs::rename(dir.join("new.png"), &path).unwrap();
+        assert_eq!(shade(&a), 70, "in memory");
+        let _b = photo(60, &cache);
+        assert_eq!(shade(&a), 80);
+        std::fs::remove_dir_all(&dir).unwrap();
+        // gone and out of memory: an error, not a picture of nothing
+        let _c = photo(60, &cache);
+        assert!(matches!(a.video_frame(FrameRequest::full(Tick::ZERO)), Err(MediaError::Io(_))));
     }
 }

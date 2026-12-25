@@ -175,6 +175,10 @@ impl FilmcraftApp {
         if surface_clicked {
             self.ui.status.clear();
         }
+        // NTMapp: a message set since the bar was drawn shows in the next pass, which nothing else may ask for
+        if show_status_bar && self.ui.status != self.status_seen.0 {
+            ctx.request_repaint();
+        }
     }
 
     /// The text of the status bar's message: the status the app set, which clears after eight
@@ -183,7 +187,9 @@ impl FilmcraftApp {
         let now = ui.input(|i| i.time);
         if self.ui.status != self.status_seen.0 {
             self.status_seen = (self.ui.status.clone(), now);
-        } else if !self.ui.status.is_empty() {
+        }
+        // NTMapp: from its first pass on, or a message that comes while nothing moves stays for good
+        if !self.ui.status.is_empty() {
             if now - self.status_seen.1 > 8.0 {
                 self.ui.status.clear();
             } else {
@@ -217,6 +223,16 @@ impl FilmcraftApp {
     pub(super) fn poll_jobs(&mut self, ctx: &egui::Context) -> Option<filmcraft_engine::Job> {
         use std::sync::atomic::Ordering;
         let running = self.session.jobs.iter().rev().find(|j| !j.progress.finished.load(Ordering::Relaxed)).cloned();
+        // NTMapp: a job can end between this pass's look at the results and here, and say so a moment before its
+        // result is there. A few more passes take it over; a paused app draws none by itself.
+        let ended = self.session.jobs.iter().filter(|j| j.progress.finished.load(Ordering::Relaxed)).count();
+        if self.jobs_ended.0 != ended {
+            self.jobs_ended = (ended, 3);
+        }
+        if self.jobs_ended.1 > 0 {
+            self.jobs_ended.1 -= 1;
+            ctx.request_repaint_after(std::time::Duration::from_millis(150));
+        }
         // Play after rendering previews.
         if let Some((id, from)) = self.watched_render
             && let Some(j) = self.session.jobs.iter().find(|j| j.id == id)
@@ -305,5 +321,45 @@ impl FilmcraftApp {
         if out.closed.is_some() {
             self.ui_error = None;
         }
+    }
+}
+
+#[cfg(test)]
+mod rest_tests {
+    use super::*;
+    use filmcraft_engine::{Job, JobKind};
+    use std::sync::atomic::Ordering;
+
+    /// The wait for the next pass that `poll_jobs` leaves behind, in a pass of its own.
+    fn wait(app: &mut FilmcraftApp, ctx: &egui::Context) -> std::time::Duration {
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            app.poll_jobs(ui.ctx());
+        });
+        output.textures_delta.clear();
+        output.viewport_output[&egui::ViewportId::ROOT].repaint_delay
+    }
+
+    /// The result of a job that ends while the app is paused is taken over by a pass after its end, whichever moment
+    /// it ends at; then the app rests.
+    #[test]
+    fn a_job_that_ends_gets_passes_for_its_result() {
+        let ctx = egui::Context::default();
+        let mut app = FilmcraftApp::new(filmcraft_engine::Session::default(), &ctx);
+        // the first passes of a context ask for more by themselves
+        for _ in 0..5 {
+            wait(&mut app, &ctx);
+        }
+        let long = std::time::Duration::from_secs(5);
+        assert!(wait(&mut app, &ctx) > long, "at rest");
+        let job = Job::new(1, "Job".into(), JobKind::Other);
+        let progress = job.progress.clone();
+        app.session.jobs.push(job);
+        assert!(wait(&mut app, &ctx) <= std::time::Duration::from_millis(150), "while it runs");
+        progress.finished.store(true, Ordering::Relaxed);
+        assert!(wait(&mut app, &ctx) <= std::time::Duration::from_millis(150), "after its end");
+        for _ in 0..4 {
+            wait(&mut app, &ctx);
+        }
+        assert!(wait(&mut app, &ctx) > long, "at rest again");
     }
 }
