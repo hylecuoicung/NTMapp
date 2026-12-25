@@ -77,9 +77,19 @@ fn canvas_mips_preserve_opaque_pixels_and_partial_updates() {
         odd_sides_average_every_texel(&gpu);
     }
     // On the same device (see the top of the file).
+    closing_every_document_frees_the_scratch_mips(&gpu);
     canvas_textures_the_gpu_refuses_leave_it_working(&gpu);
     background_compositor_switch_preserves_pixels(&gpu);
     refused_viewport_page_work_is_caught(&gpu);
+}
+
+/// NTMapp: the pooled scratch levels of the last pictures stayed in GPU memory after every document was closed.
+fn closing_every_document_frees_the_scratch_mips(gpu: &GpuCanvas) {
+    let pooled = || gpu.rs.renderer.read().callback_resources.get::<Resources>().unwrap().mip_scratch.lock().unwrap().len();
+    gpu.retain(&[1, 2]);
+    assert!(pooled() > 0, "an open picture keeps them for its next brush dab");
+    gpu.retain(&[]);
+    assert_eq!(pooled(), 0, "the last picture to close takes them along");
 }
 
 /// #5332 review: viewport page uploads run their texture, buffer and bind group creation and
