@@ -752,7 +752,7 @@ pub(crate) fn run_fired(app: &mut PhotocraftApp, ctx: &egui::Context, fired: &[F
         ctx.request_repaint();
     }
     for f in fired {
-        if f.target.is_some() || held_by_perspective_crop(app, f) {
+        if f.target.is_some() || held_by_perspective_crop(app, f) || held_by_warp(app, f) {
             continue;
         }
         // The chrome toggles come back as the framework's command; the canvas runs its view commands itself.
@@ -906,6 +906,14 @@ fn held_by_perspective_crop(app: &PhotocraftApp, f: &Fired) -> bool {
     crate::tool_shortcuts::tool(id).or(keyed).is_some_and(|tool| crate::tool_shortcuts::uses_default(app, tool))
 }
 
+/// NTMapp: an open Puppet or Perspective Warp runs nothing for the keys the menus' gate does not judge either: a tool's
+/// letter, an opacity digit, a blend mode step. Delete is the warp's ([`run_pressed`]), and a release ends what its
+/// press began.
+fn held_by_warp(app: &PhotocraftApp, f: &Fired) -> bool {
+    let id = bridge_of(&f.command).map_or(f.command.id.as_str(), |(id, _)| id);
+    f.source == FireSource::Key && f.phase != FirePhase::Release && id != EditCommands::Delete.id() && crate::distort_ui::open_warp::blocks(app, id)
+}
+
 /// Selects the tool the key `letter` picks. The group is the tools of that letter the user has not remapped, in the
 /// toolbar layout's order across slots (Edit › Toolbar); the rail's last-used memory is `app.ui.group_tools`, with the group's index among the letters as
 /// the slot. `plain` is a letter press with no Shift step: only those spring (#2672). `at` is the press's input time.
@@ -939,6 +947,10 @@ fn pick_tool(app: &mut PhotocraftApp, letter: char, step: PickStep, plain: bool,
 fn run_pressed(app: &mut PhotocraftApp, ctx: &egui::Context, f: &Fired) {
     let id = f.command.id.as_str();
     let delete = id == EditCommands::Delete.id();
+    // NTMapp: with a warp open Delete removes its picked pins, never the layer behind it.
+    if delete && crate::distort_ui::open_warp::delete_key(app) {
+        return;
+    }
     // A held primary stroke takes the brush size and hardness keys without modifying the stored tip.
     if f.source == FireSource::Key
         && brush_tip_step(id)

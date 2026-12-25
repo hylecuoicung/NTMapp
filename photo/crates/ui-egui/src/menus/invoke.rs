@@ -86,6 +86,10 @@ pub fn invoke(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, params: Va
     {
         authorize(id, &params)?;
     }
+    // NTMapp: an open Puppet or Perspective Warp steps for Undo and Redo, and what changes the document waits for it.
+    if let Some(result) = crate::distort_ui::open_warp::intercept_menu(app, id, &params) {
+        return result;
+    }
     // Ask before committing a pending Type box so cancelling the warning cannot add a history step.
     if matches!(id, "image.mode.grayscale" | "image.mode.bits32")
         && (params.is_null() || params.as_object().is_some_and(|object| object.is_empty()))

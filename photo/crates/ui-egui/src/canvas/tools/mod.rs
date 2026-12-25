@@ -362,6 +362,8 @@ struct Preflight<'a, 'x> {
     dialog: bool,
     /// The selected tool owns the normal canvas, with no dialog or session tool standing in.
     selected_canvas: bool,
+    /// NTMapp: Puppet or Perspective Warp is open on this canvas.
+    warped: bool,
     /// The selection tools' outline is open (a Polygonal or Magnetic Lasso being drawn): an arrow nudges it, not the
     /// layer. Read before the pass takes the families' state out of the app.
     outline_open: bool,
@@ -457,6 +459,11 @@ impl CanvasTool for Preflight<'_, '_> {
         let ToolKey::Nudge { direction, mods, .. } = key else { return false };
         if cx.gesture_id().is_some() {
             return false;
+        }
+        // NTMapp: the arrows move the pins picked in an open Puppet Warp, never the layer behind it.
+        if self.warped {
+            let toward = cx.space().map(|space| space.view.unmap_vec(*direction)).unwrap_or_default();
+            return self.scope.with_app(|app| crate::distort_ui::open_warp::arrow_key(app, toward, mods.shift));
         }
         let time = self.scope.ctx().input(|i| i.time);
         let outline_open = self.outline_open;
@@ -580,10 +587,18 @@ fn with_rig<R>(
     f: impl FnOnce(&mut dyn CanvasTool, ToolHost<'_>) -> R,
 ) -> R {
     let tool = app.ui.tool;
-    let fam = family(tool);
     let primary = host.is_primary(app);
     let scale_ruler = crate::analysis::canvas::scale_ruler_on(app, host);
     let in_gesture = ToolHost::in_gesture(ctx, host.canvas_id());
+    // NTMapp: an open Puppet or Perspective Warp has the canvas: only the tools that move the view run beside its
+    // controls. A gesture that began before it opened ends with its own tool.
+    let warped = !in_gesture && app.session.documents().get(host.idx).is_some_and(|st| crate::distort_ui::open_warp::on(app, st.doc.id));
+    let fam = match family(tool) {
+        moves_view @ (Family::Hand | Family::Zoom | Family::RotateView) => moves_view,
+        _ if warped => Family::Inert,
+        fam => fam,
+    };
+    let stand_ins = stand_ins && !warped;
     // The one Zoom tool keeps the press of the canvas it began on, and its pass advances that press; another
     // canvas (an Arrange tile beside it) runs no Zoom tool until the press ends, or it would take the press's view.
     let zoom_elsewhere = tools.gesture_on.is_some_and(|(_, on)| on != host && ToolHost::in_gesture(ctx, on.canvas_id()));
@@ -743,8 +758,9 @@ fn with_rig<R>(
             scope: &scope,
             inner: selected,
             tool,
-            dialog: dialog_picked || scale_ruler,
-            selected_canvas: primary && !(dialog_picked || scale_ruler || transform_picked || symmetry_picked),
+            dialog: dialog_picked || scale_ruler || warped,
+            selected_canvas: primary && !(dialog_picked || scale_ruler || transform_picked || symmetry_picked || warped),
+            warped,
             outline_open,
             alt_stand_in,
             command_yields,

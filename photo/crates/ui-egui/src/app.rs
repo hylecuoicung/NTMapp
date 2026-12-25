@@ -345,9 +345,11 @@ impl eframe::App for PhotocraftApp {
         if self.ui.text_edit.is_some() && type_tool::editor_has_keys(ctx) {
             type_tool::commit_chord(&mut raw_input.events);
         }
-        // NTMapp: Enter commits a transform and crops whatever the keyboard was last on (`transform_tool::enter`,
-        // `crop_ui::enter`). An open transform is in front of the Crop tool's frame.
-        if !crate::transform_tool::enter::before_input(self, ctx, &mut raw_input.events) {
+        // NTMapp: Enter commits a warp, a transform and a crop whatever the keyboard was last on (`confirm_keys`,
+        // `transform_tool::enter`, `crop_ui::enter`). A warp is in front of the others, a transform of the Crop
+        // tool's frame.
+        if !crate::confirm_keys::before_input(self, ctx, &mut raw_input.events) && !crate::transform_tool::enter::before_input(self, ctx, &mut raw_input.events)
+        {
             crate::crop_ui::enter::before_input(self, ctx, &mut raw_input.events);
         }
         #[cfg(not(target_arch = "wasm32"))]

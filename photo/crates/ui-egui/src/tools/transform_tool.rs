@@ -44,7 +44,7 @@ pub use begin::{
 };
 pub(crate) use begin::{begin_content_aware, begin_from_controls};
 // NTMapp: from upstream #13499.
-pub(crate) use commit::{SAVE_FOR_WEB, before_save, commit_for_save, committing, unsaved_transform};
+pub(crate) use commit::{SAVE_FOR_WEB, before_save, commit_for_save, committing, saves_document, unsaved_transform};
 pub use commit::{apply_click, auto_commit, cancel, commit, end_if_left, follow_edits, intercept, is_enabled, on_job_event};
 #[cfg(test)]
 pub(crate) use draw::styled_composite;

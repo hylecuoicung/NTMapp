@@ -291,7 +291,7 @@ fn finish(app: &mut PhotocraftApp, document: Option<DocId>, layer: LayerId, made
 }
 
 // NTMapp: from upstream #13499.
-fn saves_document(id: &str) -> bool {
+pub(crate) fn saves_document(id: &str) -> bool {
     // NTMapp: from upstream #24995.
     matches!(
         id,
