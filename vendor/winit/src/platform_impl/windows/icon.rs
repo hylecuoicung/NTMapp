@@ -1,6 +1,6 @@
 use std::ffi::c_void;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::{fmt, io, mem};
 
 use cursor_icon::CursorIcon;
@@ -10,8 +10,9 @@ use windows_sys::Win32::Graphics::Gdi::{
     CreateBitmap, CreateCompatibleBitmap, DeleteObject, GetDC, ReleaseDC, SetBitmapBits,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateIcon, CreateIconIndirect, DestroyCursor, DestroyIcon, LoadImageW, SendMessageW, HCURSOR,
-    HICON, ICONINFO, ICON_BIG, ICON_SMALL, IMAGE_ICON, LR_DEFAULTSIZE, LR_LOADFROMFILE, WM_SETICON,
+    CreateIcon, CreateIconIndirect, DestroyCursor, DestroyIcon, GetSystemMetrics, LoadImageW,
+    SendMessageW, HCURSOR, HICON, ICONINFO, ICON_BIG, ICON_SMALL, IMAGE_ICON, LR_DEFAULTCOLOR,
+    LR_DEFAULTSIZE, LR_LOADFROMFILE, SM_CXICON, SM_CXSMICON, SM_CYICON, SM_CYSMICON, WM_SETICON,
 };
 
 use crate::cursor::CursorImage;
@@ -170,6 +171,26 @@ impl fmt::Debug for WinIcon {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> Result<(), fmt::Error> {
         (*self.inner).fmt(formatter)
     }
+}
+
+/// NTMapp: the icon of the program itself, large and small, for the window class: the one that has
+/// the number 1 in it, which `winresource` gives the icon of a build script. 0 in a program without
+/// one. Both are loaded once and stay, as the class does.
+pub fn of_program() -> (HICON, HICON) {
+    static ICONS: OnceLock<(HICON, HICON)> = OnceLock::new();
+    *ICONS.get_or_init(|| {
+        let load = |width, height| unsafe {
+            LoadImageW(
+                util::get_instance_handle(),
+                1 as PCWSTR,
+                IMAGE_ICON,
+                GetSystemMetrics(width),
+                GetSystemMetrics(height),
+                LR_DEFAULTCOLOR,
+            )
+        };
+        (load(SM_CXICON, SM_CYICON), load(SM_CXSMICON, SM_CYSMICON))
+    })
 }
 
 pub fn unset_for_window(hwnd: HWND, icon_type: IconType) {

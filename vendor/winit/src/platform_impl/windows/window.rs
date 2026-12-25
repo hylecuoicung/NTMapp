@@ -1460,6 +1460,10 @@ unsafe fn init(
 }
 
 unsafe fn register_window_class(class_name: &[u16]) {
+    // NTMapp: the taskbar asks a new window for its icon only once. A program that is still busy
+    // with its first frames does not answer in time, and without an icon in the class its button
+    // stayed blank until the window was closed.
+    let (icon, small_icon) = icon::of_program();
     let class = WNDCLASSEXW {
         cbSize: mem::size_of::<WNDCLASSEXW>() as u32,
         style: CS_HREDRAW | CS_VREDRAW,
@@ -1467,12 +1471,12 @@ unsafe fn register_window_class(class_name: &[u16]) {
         cbClsExtra: 0,
         cbWndExtra: 0,
         hInstance: util::get_instance_handle(),
-        hIcon: 0,
+        hIcon: icon,
         hCursor: 0, // must be null in order for cursor state to work properly
         hbrBackground: 0,
         lpszMenuName: ptr::null(),
         lpszClassName: class_name.as_ptr(),
-        hIconSm: 0,
+        hIconSm: small_icon,
     };
 
     // We ignore errors because registering the same window class twice would trigger
