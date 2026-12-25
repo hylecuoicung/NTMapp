@@ -294,6 +294,84 @@ fn running_decoder_continues_through_a_nearby_sync_sample() {
     assert!(s.decodes.load(Ordering::Relaxed) <= 41 + 1);
 }
 
+/// [`Samples`] whose sample `at` never decodes.
+struct Damaged {
+    samples: Samples,
+    at: usize,
+}
+
+struct DamagedDec {
+    dec: Dec,
+    at: i64,
+}
+
+impl VideoDecoder for DamagedDec {
+    fn decode(&mut self, sample: &[u8], pts: i64) -> crate::Result<Vec<DecodedFrame>> {
+        if pts == self.at { Err(CodecError::Decode("damaged".into())) } else { self.dec.decode(sample, pts) }
+    }
+    fn flush(&mut self) -> Vec<DecodedFrame> {
+        self.dec.flush()
+    }
+    fn reset(&mut self) {
+        self.dec.reset();
+    }
+    fn name(&self) -> &str {
+        "damaged"
+    }
+}
+
+impl VideoSamples for Damaged {
+    fn count(&self) -> usize {
+        self.samples.count()
+    }
+    fn pts(&self, i: usize) -> i64 {
+        self.samples.pts(i)
+    }
+    fn sync_before(&self, i: usize) -> usize {
+        self.samples.sync_before(i)
+    }
+    fn sample_at(&self, t: i64) -> Option<usize> {
+        self.samples.sample_at(t)
+    }
+    fn read(&self, i: usize) -> crate::Result<Vec<u8>> {
+        self.samples.read(i)
+    }
+    fn make_decoder(&self) -> crate::Result<Box<dyn VideoDecoder>> {
+        let s = &self.samples;
+        let dec =
+            Dec { delay: s.delay, intra: s.intra, held: VecDeque::new(), draft: false, limited: false, resets: s.resets.clone(), decodes: s.decodes.clone() };
+        Ok(Box::new(DamagedDec { dec, at: self.samples.pts(self.at) }))
+    }
+}
+
+/// Which of the frames `0..n` don't come out, asked for in order; every other one must be right.
+fn lost_frames(s: &Damaged, n: usize) -> Vec<usize> {
+    let c = GopCache::new(None);
+    (0..n)
+        .filter(|&i| match c.frame(s, i as i64 * 1000) {
+            Ok(f) => {
+                assert_eq!(index_of(&f), i);
+                false
+            }
+            Err(_) => true,
+        })
+        .collect()
+}
+
+/// NTMapp: the decoder went on from the damage into the GOPs within 48 samples, and failed on it again.
+#[test]
+fn damage_ends_at_the_next_sync_sample() {
+    let s = Damaged { samples: samples(100, 10, 0, false), at: 13 };
+    assert_eq!(lost_frames(&s, 100), (13..20).collect::<Vec<_>>());
+}
+
+/// NTMapp: a decoder hands a picture out only when it has been fed some samples after it.
+#[test]
+fn pictures_before_the_damage_still_come_out() {
+    let s = Damaged { samples: samples(100, 10, 4, false), at: 13 };
+    assert_eq!(lost_frames(&s, 100), (13..20).collect::<Vec<_>>());
+}
+
 #[test]
 fn intra_frames_decode_in_parallel_once_each() {
     let s = Arc::new(samples(64, 1, 0, true));

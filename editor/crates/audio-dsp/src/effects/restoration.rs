@@ -101,6 +101,8 @@ const MS_WINDOW_S: f32 = 1.5;
 /// Bias compensation of the minimum of smoothed periodograms (≈ +4 dB).
 const MS_BIAS: f32 = 2.5;
 const PSD_SMOOTH: f32 = 0.8;
+/// How many frames hold any one sample.
+const OVERLAP: usize = 4;
 
 #[derive(Clone, Debug)]
 struct NoiseState {
@@ -111,6 +113,10 @@ struct NoiseState {
     frames_in_sub: usize,
     gains: Vec<f32>,
     started: bool,
+    /// NTMapp: the floor is known from sound.
+    learned: bool,
+    /// NTMapp: how many of the next frames still hold samples of digital silence.
+    after_silence: usize,
 }
 
 impl NoiseState {
@@ -123,16 +129,24 @@ impl NoiseState {
             frames_in_sub: 0,
             gains: vec![1.0; bins],
             started: false,
+            learned: false,
+            after_silence: OVERLAP,
         }
     }
     fn reset(&mut self) {
-        self.psd.iter_mut().for_each(|v| *v = 0.0);
+        self.restart();
         self.cur_min.iter_mut().for_each(|v| *v = f32::INFINITY);
         self.ring.iter_mut().for_each(|v| *v = f32::INFINITY);
-        self.gains.iter_mut().for_each(|v| *v = 1.0);
         self.ring_pos = 0;
         self.frames_in_sub = 0;
+        self.learned = false;
+    }
+    /// Begin again with the noise floor learned so far.
+    fn restart(&mut self) {
+        self.psd.iter_mut().for_each(|v| *v = 0.0);
+        self.gains.iter_mut().for_each(|v| *v = 1.0);
         self.started = false;
+        self.after_silence = OVERLAP;
     }
 }
 
@@ -163,7 +177,7 @@ impl DeNoise {
 
     pub fn new(sample_rate: f32, channels: usize) -> Self {
         let n = fft_size(sample_rate);
-        let hop = n / 4;
+        let hop = n / OVERLAP;
         let bins = n / 2 + 1;
         let sub_frames = ((MS_WINDOW_S * sample_rate / hop as f32 / MS_SUBWINDOWS as f32).round() as usize).max(1);
         let ch = channels.max(1);
@@ -201,6 +215,11 @@ impl AudioEffect for DeNoise {
         self.stft.iter_mut().for_each(StftChannel::reset);
         self.noise.iter_mut().for_each(NoiseState::reset);
     }
+    fn reset_learned(&mut self) -> bool {
+        self.stft.iter_mut().for_each(StftChannel::reset);
+        self.noise.iter_mut().for_each(NoiseState::restart);
+        true
+    }
     fn process(&mut self, channels: &mut [&mut [f32]]) {
         let len = block_len(channels);
         let (n, hop, sub_frames) = (self.n, self.hop, self.sub_frames);
@@ -210,6 +229,13 @@ impl AudioEffect for DeNoise {
         stream(&mut self.stft, &mut self.spec, channels, len, Plan { hop, scale, pairing: Pairing::SynthesisOnly }, &mut |ch, _, re, im| {
             let st = &mut states[ch];
             let bins = n / 2 + 1;
+            // NTMapp: digital silence, as around a clip, is not the noise under the sound: it does not
+            // take the place of a floor learned from sound (upstream issue #6673),
+            let silent = (0..bins).all(|k| re[k] == 0.0 && im[k] == 0.0);
+            // and neither are the frames partly over it, which a chain begins with.
+            let learns = if silent { !st.learned } else { st.after_silence == 0 };
+            st.learned |= learns && !silent;
+            st.after_silence = if silent { OVERLAP } else { st.after_silence.saturating_sub(1) };
             let mut accepted = true;
             for k in 0..bins {
                 let p = re[k] * re[k] + im[k] * im[k];
@@ -219,22 +245,25 @@ impl AudioEffect for DeNoise {
                 // would otherwise record its stale zero as the noise floor).
                 if psd.is_finite() {
                     st.psd[k] = psd;
-                    st.cur_min[k] = st.cur_min[k].min(psd);
+                    if learns {
+                        st.cur_min[k] = st.cur_min[k].min(psd);
+                    }
                 } else {
                     accepted = false;
                 }
             }
             // the recursion starts with the first frame that was accepted
             st.started |= accepted;
-            st.frames_in_sub += 1;
-            let rotate = st.frames_in_sub == sub_frames;
+            st.frames_in_sub += usize::from(learns);
+            let rotate = learns && st.frames_in_sub == sub_frames;
             for k in 0..bins {
                 let mut m = st.cur_min[k];
                 for u in 0..MS_SUBWINDOWS {
                     m = m.min(st.ring[u * bins + k]);
                 }
                 let noise = m * MS_BIAS;
-                let target = if st.psd[k] > noise * thr { 1.0 } else { floor };
+                // (a floor not known yet, in the first frames, reduces nothing)
+                let target = if m.is_infinite() || st.psd[k] > noise * thr { 1.0 } else { floor };
                 let g = &mut st.gains[k];
                 let c = if target > *g { 0.7 } else { release };
                 *g += (target - *g) * c;
@@ -331,6 +360,30 @@ mod tests {
         assert!(red < -10.0, "noise reduction only {red} dB");
         let kept = db(tone_amplitude(&y[onn.clone()], 1000.0, SR as f64) / 0.3);
         assert!(kept.abs() < 1.0, "tone changed by {kept} dB");
+    }
+
+    /// NTMapp: a floor learned from the sound stays through digital silence, and through the reset
+    /// before a clip is played.
+    #[test]
+    fn denoise_does_not_take_digital_silence_for_the_noise_floor() {
+        for reset in [false, true] {
+            let mut d = DeNoise::new(SR, 1);
+            d.set_param("reduction", 20.0);
+            let (lat, second) = (d.latency(), SR as usize);
+            let mut rng = Rng::new(21);
+            let mut x: Vec<f32> = (0..second * 7).map(|_| rng.uniform() * 0.02).collect();
+            x[second * 2..second * 4].fill(0.0);
+            let mut y = x.clone();
+            let (learning, playing) = y.split_at_mut(second * 2);
+            d.process(&mut [learning]);
+            if reset {
+                assert!(d.reset_learned());
+            }
+            d.process(&mut [playing]);
+            let head = second * 4 + second / 5..second * 5;
+            let red = db(rms(&y[head.start + lat..head.end + lat]) / rms(&x[head]));
+            assert!(red < -10.0, "reset {reset}: noise reduction only {red} dB at the head");
+        }
     }
 
     #[test]

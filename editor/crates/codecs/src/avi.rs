@@ -585,7 +585,8 @@ impl AviSource {
                 let start = a.starts.get(i).copied().unwrap_or(0).max(0) as u64;
                 let r = d.decode(&data, start);
                 st.last_decoded = Some(i);
-                r.unwrap_or_default()
+                // NTMapp: only a packet that does not decode has no channel at all
+                r.map(|c| if c.is_empty() { vec![Vec::new()] } else { c }).unwrap_or_default()
             }
         };
         let p = Arc::new(decoded);
@@ -678,6 +679,9 @@ impl MediaSource for AviSource {
                 break;
             }
             let pk = self.audio_packet(a, &mut st, ainfo, i)?;
+            if pk.is_empty() {
+                filmcraft_media::damage::mark(); // NTMapp: an export lists the place
+            }
             for (c, dst) in src.iter_mut().enumerate() {
                 let Some(chan) = pk.get(c.min(pk.len().saturating_sub(1))) else { continue };
                 for (k, v) in chan.iter().enumerate() {

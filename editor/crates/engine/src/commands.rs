@@ -1588,7 +1588,8 @@ fn place_items(s: &mut Session, p: &Value, items: &Value) -> Result<Value> {
         return Err(bad("timeline.place", format!("`items` needs 1 to {MAX_PLACE_ITEMS} item ids")));
     }
     let mut at = sequence_time_p(s, p, "", "timeline.place")?.unwrap_or(s.playhead());
-    s.edit_group("Place Clips", |s| {
+    // NTMapp: a group would keep the whole timeline once more for each clip until the last one is placed
+    s.one_undo_step_or_none("Place Clips", |s| {
         let mut placed = Vec::new();
         // "new" adds a track for the first item only; the rest follow it on that track
         let mut base = p.clone();
@@ -1875,7 +1876,8 @@ fn build() -> Vec<CommandSpec> {
             Some("Cmd+N"),
             r#"{"name":str,"width":u32=1920,"height":u32=1080,"fps":f64=23.976,"sampleRate":u32=48000,"video":n=3,"audio":n=3,"mix":"Stereo|Mono|5.1|Adaptive"?,"trackType":"Standard|Mono|5.1|Adaptive"?,"fromItem":itemId?,"fromItems":[itemId]?,"bin":binId?}"#,
             always,
-            |s, p| s.edit_group("New Sequence", |s| {
+            // NTMapp: one copy of the project for the step, however many clips `fromItems` places
+            |s, p| s.one_undo_step_or_none("New Sequence", |s| {
                 let bin = bin_p(s, p, "file.newSequence")?;
                 // `fromItems` is `fromItem` for a list: the first sets the sequence, the rest follow it back to back
                 let mut from_ids: Vec<ItemId> = match p.get("fromItems") {

@@ -275,6 +275,11 @@ progress and stop it:
 - `file.exportMedia` with `wait: true`, an export job in `jobs.list` and each `export.queue.list`
   item carry `offlineMedia`: the offline items the export drew the placeholder for (see §2b), `[]`
   when none. The export itself still succeeds; deciding what to do about it is up to the caller.
+- A file that can't be read for a moment (a drive or the network dropped out) is waited for, and after
+  ten seconds the export fails with the file's name and the time code. Where a file is only damaged,
+  the last good picture is held, or the sound is silent, and the finished job's `result` lists the
+  places in `damaged` (`[{item, name, path, kind, start, end, startSeconds, endSeconds}]`, `kind` as
+  `video` or `audio`).
 - Every job in `jobs.list` carries `kind` (`export`, `quickExport`, `queue`, `preview`, `audioPreview`, or `other`). Every job and every encoding item of `export.queue.list` carries `etaSeconds`: the
   time left at the job's speed over the last 15 seconds, measured between the batches of frames it
   finishes and counting down in between, `null` until a second of progress has been measured (a

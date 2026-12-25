@@ -683,9 +683,11 @@ impl MpegSource {
             }
             _ => read(i)?,
         };
+        // NTMapp: a unit that does not decode has no channel at all, and plays as silence
         let out = match dec.decode(&data) {
+            Ok(v) if v.is_empty() => vec![Vec::new()],
             Ok(v) => v,
-            Err(_) => vec![vec![0.0; a.lens[i] as usize]; a.channels],
+            Err(_) => Vec::new(),
         };
         st.last = Some(i);
         let p = Arc::new(out);
@@ -857,6 +859,9 @@ impl MediaSource for MpegSource {
         while i < a.starts.len() && a.starts[i] < s0 + need {
             if a.starts[i] + a.lens[i] as i64 > s0 {
                 let pk = self.audio_unit(a, &mut st, i)?;
+                if pk.is_empty() {
+                    filmcraft_media::damage::mark(); // NTMapp: an export lists the place
+                }
                 for (c, dst) in src.iter_mut().enumerate() {
                     let Some(chan) = pk.get(c.min(pk.len().saturating_sub(1))) else { continue };
                     for (k, v) in chan.iter().enumerate() {

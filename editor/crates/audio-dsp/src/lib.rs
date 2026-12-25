@@ -133,6 +133,11 @@ pub trait AudioEffect: Send {
     /// Clear all internal state (delay lines, envelopes, filter memories); smoothed parameters
     /// jump to their targets.
     fn reset(&mut self);
+    /// NTMapp: [`Self::reset`] that keeps what the effect has learned of the sound it is to treat (the
+    /// noise floor of DeNoise). False, with nothing done, for an effect that learns nothing.
+    fn reset_learned(&mut self) -> bool {
+        false
+    }
     /// Process one block in place. All channel slices must have the same length (the shortest
     /// length is used otherwise). Zero-length blocks are allowed.
     fn process(&mut self, channels: &mut [&mut [f32]]);

@@ -123,6 +123,8 @@ pub fn log_jobs(s: &mut Session) {
                     out.push((Level::Info, format!("Finished: {}", j.label)));
                     // what the export said about how it ran: hardware encoding asked for, software ran
                     out.extend(report.warnings.iter().map(|w| (Level::Warning, format!("{}: {w}", j.label))));
+                    // NTMapp: where its footage was offline or damaged
+                    out.extend(crate::export_tools::footage_notes(s, j.id).into_iter().map(|n| (Level::Warning, format!("{}: {n}", j.label))));
                 }
                 Err(e) => {
                     if cancelled {

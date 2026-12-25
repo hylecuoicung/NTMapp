@@ -298,7 +298,10 @@ impl PacketDecoder {
                 // A corrupt packet is concealed like a lost one (keeps timing and decoder state).
                 let out = match dec.decode(Some(data)) {
                     Ok(o) => o,
-                    Err(_) => dec.decode(None).map_err(|e| CodecError::Decode(e.to_string()))?,
+                    Err(_) => {
+                        filmcraft_media::damage::mark(); // NTMapp: an export lists the place
+                        dec.decode(None).map_err(|e| CodecError::Decode(e.to_string()))?
+                    }
                 };
                 let out = reorder(out, *order);
                 self.channels = out.len();

@@ -24,6 +24,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::commands::{CommandSpec, always, bad, bool_p, str_p, target_items_p, u64_p};
+use crate::job_media::{Patience, Waiting};
 use crate::{EngineError, Result, Session};
 
 /// A proxy / transcode preset.
@@ -130,7 +131,38 @@ pub fn transcode(
     preset: &Preset,
     progress: &Progress,
 ) -> std::result::Result<Report, String> {
-    transcode_with_file(source, src, range, Dest { path: out, file: None }, preset, progress)
+    transcode_waited(source, src, range, out, preset, (progress, None))
+}
+
+/// NTMapp: [`transcode`] of a source whose file someone waits for.
+pub(crate) fn transcode_waited(
+    source: &ProjectItem,
+    src: SharedSource,
+    range: Option<TimeRange>,
+    out: &str,
+    preset: &Preset,
+    job: (&Progress, Waited<'_>),
+) -> std::result::Result<Report, String> {
+    transcode_with_file(source, src, range, Dest { path: out, file: None }, preset, job)
+}
+
+/// NTMapp: who waits for the file a transcode reads, and the item it does so for.
+pub(crate) type Waited<'a> = Option<(&'a Patience, ItemId)>;
+
+/// NTMapp: the one source a transcode reads.
+struct OneSource<'a> {
+    item: ItemId,
+    source: SharedSource,
+    waited: Waited<'a>,
+}
+
+impl filmcraft_render::SourceProvider for OneSource<'_> {
+    fn source(&self, item: ItemId) -> Option<SharedSource> {
+        (item == self.item).then(|| self.source.clone())
+    }
+    fn read_failure(&self, _item: ItemId) -> Option<String> {
+        self.waited.and_then(|(patience, item)| patience.lost(item))
+    }
 }
 
 /// Output path, plus the already-open file to write into when the caller holds one.
@@ -145,7 +177,7 @@ fn transcode_with_file(
     range: Option<TimeRange>,
     dest: Dest<'_>,
     preset: &Preset,
-    progress: &Progress,
+    (progress, waited): (&Progress, Waited<'_>),
 ) -> std::result::Result<Report, String> {
     let Dest { path: out, file: output_file } = dest;
     let (clip, name) = (source.as_media().ok_or_else(|| format!("{}: not a media item", source.name))?, source.name.as_str());
@@ -244,7 +276,7 @@ fn transcode_with_file(
         ..Default::default()
     };
     let project = Arc::new(p);
-    let provider = move |id: ItemId| (id == item).then(|| src.clone());
+    let provider = OneSource { item, source: src, waited };
     let mut report = filmcraft_export::export(&project, seq, &settings, &provider, progress).map_err(|e| e.to_string())?;
     if let Some(why) = tc_dropped {
         report.warnings.push(format!("{name}: no timecode or reel written, {why}"));
@@ -461,7 +493,7 @@ fn start_job(s: &mut Session, label: String, work: Vec<(ItemId, ReservedOutput, 
         tasks.push((item, source, name, output, pr));
     }
     let id = s.next_job_id();
-    let job = crate::Job::new(id, label, crate::JobKind::Other);
+    let job = crate::Job::new(id, label, crate::JobKind::Media);
     job.progress.total.store(total, std::sync::atomic::Ordering::Relaxed);
     let outputs: Arc<Mutex<Vec<JobOutput>>> = Arc::default();
     let (prog, res, outs) = (job.progress.clone(), job.result.clone(), outputs.clone());
@@ -483,6 +515,7 @@ fn start_job(s: &mut Session, label: String, work: Vec<(ItemId, ReservedOutput, 
         let t0 = web_time::Instant::now();
         let mut bytes = 0;
         let mut warnings = Vec::new();
+        let mut damaged = Vec::new();
         let mut err = None;
         let n = tasks.len();
         for (k, (item, source, name, mut output, pr)) in tasks.into_iter().enumerate() {
@@ -499,24 +532,31 @@ fn start_job(s: &mut Session, label: String, work: Vec<(ItemId, ReservedOutput, 
             // be ordered before the read of the count on a weakly ordered processor and pass for
             // a copy made since a request it came before
             let reads_opened = reads_asked.load(std::sync::atomic::Ordering::Acquire);
-            let (src, origin) = match pool.open_copy(&project, item, &*services, as_of) {
+            // NTMapp: a file that can't be read is waited for: black pictures in a proxy would be kept
+            let patience = Patience::new(services.read_patience(), prog.clone());
+            let services = Waiting { services: services.clone(), patience: patience.clone(), item };
+            let (src, origin) = match pool.open_copy(&project, item, &services, as_of) {
                 Ok(opened) => opened,
                 Err(e) => {
-                    err = Some(format!("{name}: {e}"));
+                    // NTMapp: or it was cancelled while it waited for the file
+                    let cancelled = prog.cancel.load(std::sync::atomic::Ordering::Relaxed);
+                    err = Some(if cancelled { "cancelled".to_string() } else { format!("{name}: {e}") });
                     break;
                 }
             };
             // the length of the file actually transcoded: the stored one may be an older read of it
             let duration = src.info().duration;
-            match transcode_with_file(&source, src, None, Dest { path: &out, file: output.file() }, pr, &prog) {
+            match transcode_with_file(&source, src, None, Dest { path: &out, file: output.file() }, pr, (&prog, Some((&patience, item)))) {
                 Ok(r) => {
                     bytes += r.bytes;
                     warnings.extend(r.warnings);
+                    damaged.extend(r.damaged);
                     output.preserve();
                     outs.lock().unwrap_or_else(|e| e.into_inner()).push(JobOutput { item, path: out, duration, origin, reads_opened });
                 }
                 Err(e) => {
-                    err = Some(format!("{name}: {e}"));
+                    // NTMapp: the message about a file given up on names it already, and a cancel is no failure
+                    err = Some(if e == "cancelled" || patience.lost(item).is_some() { e } else { format!("{name}: {e}") });
                     break;
                 }
             }
@@ -530,9 +570,16 @@ fn start_job(s: &mut Session, label: String, work: Vec<(ItemId, ReservedOutput, 
                 *prog.warnings.lock().unwrap_or_else(|x| x.into_inner()) = warnings;
                 Err(e)
             }
-            None => {
-                Ok(Report { path: String::new(), frames, seconds: secs, bytes, render_fps: frames as f64 / secs.max(1e-6), warnings, ..Default::default() })
-            }
+            None => Ok(Report {
+                path: String::new(),
+                frames,
+                seconds: secs,
+                bytes,
+                render_fps: frames as f64 / secs.max(1e-6),
+                warnings,
+                damaged,
+                ..Default::default()
+            }),
         };
         *prog.status.lock().unwrap_or_else(|e| e.into_inner()) = match &r {
             Ok(_) => format!("Done in {secs:.1}s"),

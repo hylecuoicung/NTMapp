@@ -12,6 +12,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use filmcraft_media::{MediaError, MediaKind};
@@ -20,6 +21,7 @@ use filmcraft_time::{Tick, TimeRange};
 use serde_json::{Value, json};
 
 use crate::commands::{CommandSpec, bad, bool_p, str_p, u64_p};
+use crate::job_media::{Patience, Waiting};
 use crate::media_pool::Identify;
 use crate::proxies::{Preset, preset, unique_path};
 use crate::{EngineError, Result, Session};
@@ -331,8 +333,10 @@ pub fn run(s: &mut Session, p: &Value) -> Result<Value> {
     std::fs::create_dir_all(&dest_dir).map_err(|e| EngineError::Other(format!("{dest}: {e}")))?;
 
     // ---- the job
-    let sources: BTreeMap<ItemId, filmcraft_media::SharedSource> =
-        work.iter().filter(|w| w.range.is_some()).filter_map(|w| s.media.full_res_source(&s.project, w.item, &*s.services).map(|src| (w.item, src))).collect();
+    for w in work.iter().filter(|w| w.range.is_some()) {
+        // NTMapp: opened to know whether it is offline; the job reads a copy of its own
+        s.media.full_res_source(&s.project, w.item, &*s.services);
+    }
     if let Some(w) = work.iter().find(|w| w.range.is_some() && s.media.offline_status(w.item).is_some()) {
         return Err(EngineError::Other(format!("{} is offline; link it before consolidating", w.src_path)));
     }
@@ -342,20 +346,20 @@ pub fn run(s: &mut Session, p: &Value) -> Result<Value> {
         .sum::<u64>()
         + 1;
     let id = s.next_job_id();
-    let job = crate::Job::new(id, format!("Project Manager: {name}"), crate::JobKind::Other);
+    let job = crate::Job::new(id, format!("Project Manager: {name}"), crate::JobKind::Media);
     job.progress.total.store(total, Ordering::Relaxed);
     let (prog, res) = (job.progress.clone(), job.result.clone());
     let prev_dst = crate::previews::dir_for_project(&project_path);
     let services = s.services.clone();
     let media = s.media.clone();
+    let as_of = media.last_change();
     let run = move || {
         let t0 = web_time::Instant::now();
         let r = execute(
             proj,
             work,
-            sources,
             previews.map(|d| (d, prev_dst)),
-            JobEnv { project_path: &project_path, pr, prog: &prog, services: &*services, media: &media },
+            JobEnv { project_path: &project_path, pr, prog: &prog, services: &services, media: &media, as_of },
         );
         let secs = t0.elapsed().as_secs_f64();
         let r = r.map(|(bytes, warnings)| filmcraft_export::Report {
@@ -393,9 +397,11 @@ pub fn run(s: &mut Session, p: &Value) -> Result<Value> {
 struct JobEnv<'a> {
     project_path: &'a str,
     pr: &'a Preset,
-    prog: &'a filmcraft_export::Progress,
-    services: &'a dyn crate::Services,
+    prog: &'a Arc<filmcraft_export::Progress>,
+    services: &'a Arc<dyn crate::Services>,
     media: &'a crate::MediaPool,
+    /// The pool's [`crate::MediaPool::last_change`] when the job took its project.
+    as_of: u64,
 }
 
 #[cfg(test)]
@@ -405,14 +411,8 @@ thread_local! {
     pub(crate) static BEFORE_COLLECT_COPIES: crate::media_pool::SeamCode = crate::media_pool::SeamCode::new(None);
 }
 
-fn execute(
-    mut proj: Project,
-    work: Vec<Work>,
-    sources: BTreeMap<ItemId, filmcraft_media::SharedSource>,
-    previews: Option<(PathBuf, PathBuf)>,
-    env: JobEnv<'_>,
-) -> std::result::Result<(u64, Vec<String>), String> {
-    let JobEnv { project_path, pr, prog, services, media } = env;
+fn execute(mut proj: Project, work: Vec<Work>, previews: Option<(PathBuf, PathBuf)>, env: JobEnv<'_>) -> std::result::Result<(u64, Vec<String>), String> {
+    let JobEnv { project_path, pr, prog, services, media, as_of } = env;
     let mut bytes = 0;
     // how many proxies stayed behind, by why
     let mut behind: BTreeMap<&'static str, usize> = BTreeMap::new();
@@ -449,10 +449,17 @@ fn execute(
             }
             Some(r) => {
                 let source = proj.item(w.item).filter(|i| i.as_media().is_some()).cloned().ok_or("item vanished")?;
-                let src = sources.get(&w.item).cloned().ok_or_else(|| format!("{}: no source", source.name))?;
-                let rep = crate::proxies::transcode(&source, src, Some(r), &w.out, pr, prog)?;
+                // NTMapp: a copy that waits for its file: what it could not read would be missing for good
+                let patience = Patience::new(services.read_patience(), prog.clone());
+                let waiting = Waiting { services: services.clone(), patience: patience.clone(), item: w.item };
+                let (src, _) = media.open_copy(&proj, w.item, &waiting, as_of).map_err(|e| {
+                    // cancelled while it waited for the file
+                    if prog.cancel.load(Ordering::Relaxed) { "cancelled".to_string() } else { format!("{}: {e}", source.name) }
+                })?;
+                let rep = crate::proxies::transcode_waited(&source, src, Some(r), &w.out, pr, (prog, Some((&patience, w.item))))?;
                 bytes += rep.bytes;
                 notes.extend(rep.warnings);
+                notes.extend(rep.damaged.iter().map(ToString::to_string));
                 // the clip now starts at the range start: shift its uses, take the new file's info
                 proj.shift_media_time(w.item, r.start);
                 let b = std::fs::read(&w.out).map_err(|e| format!("{}: {e}", w.out))?;
@@ -474,7 +481,7 @@ fn execute(
                 }
             }
         }
-        let record = crate::media_pool::read_record(&w.out, services, Identify::IfReadable).ok();
+        let record = crate::media_pool::read_record(&w.out, &**services, Identify::IfReadable).ok();
         // A proxy listed by a read of its original goes along only while the source stayed that
         // file across the copy and the copy is that file; its copy then records the original's
         // copy as what it was made from.
@@ -482,7 +489,7 @@ fn execute(
             // a proxy of an older build records nothing it was made from, and goes as it is
             (Some(proxy), None, None) => Some((proxy, None)),
             (Some(proxy), None, Some(pre)) => {
-                let post = crate::media_pool::read_record(&w.src_path, services, Identify::IfReadable).ok();
+                let post = crate::media_pool::read_record(&w.src_path, &**services, Identify::IfReadable).ok();
                 match left_behind(pre, post.as_ref(), record.as_ref()) {
                     None => Some((proxy, record.clone())),
                     Some(why) => {
