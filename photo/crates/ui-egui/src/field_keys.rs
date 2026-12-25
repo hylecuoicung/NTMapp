@@ -96,10 +96,7 @@ fn one_line_field(ctx: &Context) -> Option<Id> {
 
 /// Whether this frame's Escape is for a field of a bar or a panel, which gives the keyboard up with it.
 pub(crate) fn escape_leaves(app: &PhotocraftApp, ctx: &Context, raw: &RawInput) -> bool {
-    raw.events.iter().any(|event| pressed(event) == Some(false))
-        && !elsewhere(app)
-        && one_line_field(ctx).is_some()
-        && !popup_open(app, ctx)
+    raw.events.iter().any(|event| pressed(event) == Some(false)) && !elsewhere(app) && one_line_field(ctx).is_some() && !popup_open(app, ctx)
 }
 
 /// Before the frame reads its input: the keyboard goes to the picture after Enter in a field and as Free Transform

@@ -228,7 +228,7 @@ fn transform_body(body: &mut TransformBody<'_>, ui: &mut egui::Ui) {
 /// NTMapp: from upstream #18639. The Transform section with its `fields`; `None` while it is closed. With a transform
 /// box open (`boxed`) the fields only read: they show their values, and take no keyboard, so Enter and Escape stay the
 /// transform's. `greyed` dims them as well.
-fn boxed_section<R>(ui: &mut egui::Ui, boxed: bool, greyed: bool, fields: impl FnOnce(&mut egui::Ui) -> R) -> Option<R> {
+fn boxed_section<R>(ui: &mut egui::Ui, boxed: bool, greyed: bool, mut fields: impl FnMut(&mut egui::Ui) -> R) -> Option<R> {
     // One nesting with or without a box, so the section and its header keep their ids when a box opens or closes: a
     // closed section stays closed and a focused header toggle keeps its focus.
     let mut body = None;
