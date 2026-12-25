@@ -19,8 +19,8 @@ use filmcraft_time::{FrameRate, TICKS_PER_SECOND, Tick, TimeRange, parse_timecod
 use serde_json::{Value, json};
 
 use crate::commands::{
-    CommandSpec, always, bad, bool_p, clips_p, f64_p, has_project_selection, has_selection, has_seq, item_p, place_item, source_range, str_p, time_p, u64_p,
-    with_links,
+    CommandSpec, always, bad, bool_p, clips_p, f64_p, frame_time_p, has_project_selection, has_selection, has_seq, item_p, place_item, source_range, str_p,
+    time_p, u64_p, with_links,
 };
 use crate::{EngineError, Result, Session};
 

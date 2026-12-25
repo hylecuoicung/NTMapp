@@ -17,7 +17,7 @@ use filmcraft_edit::Edge;
 use filmcraft_project::{CaptionAlign, CaptionAnchor, CaptionFormat, CaptionStyle, CaptionTrack, ClipId, SequenceSettings, TrackId};
 use filmcraft_time::{Tick, TimeDisplay, format_time};
 
-use crate::commands::{CommandSpec, always, bad, bool_p, f64_p, has_seq, str_p, time_p, u64_p};
+use crate::commands::{CommandSpec, always, bad, bool_p, f64_p, frame_time_p, has_seq, str_p, time_p, u64_p};
 use crate::{EngineError, Result, Session};
 
 type Run = fn(&mut Session, &Value) -> Result<Value>;
@@ -376,6 +376,7 @@ pub fn copy(s: &mut Session) -> usize {
     let min = picked.iter().map(|(_, c)| c.start).min().unwrap_or_default();
     s.state.caption_clipboard = picked.into_iter().map(|(ti, c)| (ti, filmcraft_project::Caption { start: c.start - min, ..c })).collect();
     s.state.clipboard.clear();
+    s.state.clipboard_rate = s.sequence_rate();
     s.state.clipboard_markers.clear();
     s.state.clipboard_transitions.clear();
     s.state.caption_clipboard.len()
@@ -388,7 +389,7 @@ pub fn copy(s: &mut Session) -> usize {
 pub fn paste(s: &mut Session, insert: bool) -> Result<Value> {
     let at = s.playhead();
     let clip = s.state.caption_clipboard.clone();
-    let span = clip.iter().map(|(_, c)| c.end()).max().unwrap_or_default();
+    let was = (s.state.clipboard_rate, at);
     let mut by_track: Vec<(TrackId, Vec<filmcraft_project::Caption>)> = Vec::new();
     {
         let q = s.active_sequence().ok_or(EngineError::NoSequence)?;
@@ -402,7 +403,12 @@ pub fn paste(s: &mut Session, insert: bool) -> Result<Value> {
                 None => by_track.push((t.id, vec![c])),
             }
         }
+        // NTMapp: on the frames of this sequence, as the clips of a paste
+        for (_, captions) in &mut by_track {
+            edit::grid::settle_captions(q.settings.frame_rate, was, captions);
+        }
     }
+    let span = by_track.iter().flat_map(|(_, v)| v).map(|c| c.end()).max().unwrap_or(at) - at;
     let ids = s.edit_sequence(if insert { "Paste Insert Captions" } else { "Paste Captions" }, |q, ctx, _| {
         let mut ids = Vec::new();
         for (tid, caps) in &by_track {
@@ -723,7 +729,7 @@ pub fn commands() -> Vec<CommandSpec> {
             },
         ),
         spec("captions.split", "Split Caption", &[], None, r#"{"caption":id?,"time":ticks?}"#, has_captions, |s, p| {
-            let t = time_p(s, p, "").unwrap_or(s.playhead());
+            let t = frame_time_p(s, p, "").unwrap_or(s.playhead());
             let explicit = u64_p(p, "caption").map(ClipId);
             let ids = s.edit_sequence("Split Caption", |q, ctx, st| {
                 let ids = match explicit {

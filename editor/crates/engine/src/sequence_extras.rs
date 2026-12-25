@@ -478,6 +478,12 @@ pub(crate) fn sequence_gaps(q: &Sequence, within: Option<TimeRange>) -> Vec<Time
         }
         cursor = cursor.max(r.end());
     }
+    // NTMapp: a gap may start where sound ends between frames; pictures after it move by whole ones
+    for g in &mut gaps {
+        let end = g.end();
+        *g = TimeRange::from_bounds(end + edit::grid::ripple_shift(q, -g.duration, |_, i| i.start >= end), end);
+    }
+    gaps.retain(|g| !g.is_empty());
     if let Some(w) = within {
         gaps.retain(|g| g.start >= w.start && g.end() <= w.end());
     }

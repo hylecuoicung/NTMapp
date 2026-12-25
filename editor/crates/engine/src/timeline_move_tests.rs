@@ -546,9 +546,11 @@ fn a_move_time_can_be_a_time_object_and_an_unusable_entry_is_named() {
     let mut s = demo();
     let (v_track, v, a_track, a) = pair_in_an_empty_sequence(&mut s, 60.0);
     let rate = s.sequence_rate();
-    for (time, at) in
-        [(json!({"seconds": 2}), Tick::from_seconds_f64(2.0)), (json!({"frame": 48}), rate.tick_of(48)), (json!(rate.tick_of(30).0), rate.tick_of(30))]
-    {
+    for (time, at) in [
+        (json!({"seconds": 2}), rate.snap_nearest(Tick::from_seconds_f64(2.0))),
+        (json!({"frame": 48}), rate.tick_of(48)),
+        (json!(rate.tick_of(30).0), rate.tick_of(30)),
+    ] {
         s.execute("timeline.move", json!({"moves": [{"clip": v.id.0, "track": v_track.0, "time": time}], "linked": false})).unwrap();
         assert_eq!(state(&s, v.id), (v_track, at), "{time}");
         s.execute("edit.undo", json!({})).unwrap();
