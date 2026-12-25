@@ -718,3 +718,64 @@ fn a_floating_window_dragged_by_its_title_row_docks() {
     let dock = &h.state().ui.dock;
     assert!(dock.is_docked(PanelKind::Info), "still floating: {:?}", dock.floating);
 }
+
+/// The tabs of the Project panel's group: the place of each, `None` for one that is in the menu of the More button.
+fn project_tabs(h: &Harness<'_, FilmcraftApp>) -> Vec<(PanelKind, Option<Rect>)> {
+    let tree = WindowHost::of(&h.ctx).access_tree_view(egui::ViewportId::ROOT).expect("an access tree");
+    let place = |panel: PanelKind| {
+        let key = format!("panel.tab.{}", panel.id());
+        tree.keys().into_iter().filter(|node| tree.key_of(*node) == Some(key.as_str())).find_map(|node| tree.bounds_of(node))
+    };
+    tabs_containing(&h.state().ui.dock, PanelKind::Project).into_iter().map(|panel| (panel, place(panel))).collect()
+}
+
+/// NTMapp: the tabs of a crowded group keep their whole names, and the menu behind the More button at their end
+/// holds the ones that don't fit, as in Premiere. On a laptop they read "Pr… Me… Lib…": the library shrinks every
+/// tab, the shown one too. The rule is the one patch of vendor/craft-ui-widgets.
+#[test]
+fn panel_tabs_keep_their_whole_names_on_a_laptop() {
+    let open = |width: f32, height: f32| {
+        let mut h = harness(vec2(width, height), FilmcraftApp::new(demo_session(), &egui::Context::default()));
+        for _ in 0..4 {
+            step(&mut h);
+        }
+        h
+    };
+    // In a window with room for all of them, each tab is as wide as its name wants.
+    let whole: Vec<(PanelKind, f32)> = project_tabs(&open(2600.0, 1300.0))
+        .into_iter()
+        .map(|(panel, tab)| (panel, tab.unwrap_or_else(|| panic!("no room for {panel:?} in the wide window")).width()))
+        .collect();
+    let whole = |panel: PanelKind| whole.iter().find(|(p, _)| *p == panel).map(|(_, width)| *width).expect("a panel of the group");
+    assert!(whole(PanelKind::MediaBrowser) > whole(PanelKind::Info) + 20.0, "the widths go by the names");
+    for (width, height) in [(1366.0, 700.0), (1280.0, 660.0), (1093.0, 560.0)] {
+        let mut h = open(width, height);
+        let tabs = project_tabs(&h);
+        let row = tabs.iter().find(|(panel, _)| *panel == PanelKind::Project).and_then(|(_, tab)| *tab);
+        let row = row.unwrap_or_else(|| panic!("at {width}x{height} the shown panel's tab is in the menu"));
+        for (panel, tab) in &tabs {
+            if let Some(tab) = tab {
+                assert!(
+                    tab.width() > whole(*panel) - 0.6,
+                    "at {width}x{height} the tab of {panel:?} is {} wide, its name needs {}",
+                    tab.width(),
+                    whole(*panel)
+                );
+            }
+        }
+        assert!(tabs.iter().any(|(panel, tab)| *panel == PanelKind::Effects && tab.is_none()), "at {width}x{height} the group isn't crowded");
+        // The More button after the last tab opens the rest, and a pick shows that panel with its whole name.
+        let more = h
+            .query_all_by_label("More tabs")
+            .map(|node| node.rect())
+            .filter(|button| button.center().y > row.top() && button.center().y < row.bottom())
+            .min_by(|a, b| (a.left() - row.right()).abs().total_cmp(&(b.left() - row.right()).abs()))
+            .unwrap_or_else(|| panic!("at {width}x{height} there is no More button"));
+        click_at(&mut h, more.center(), PointerButton::Primary);
+        let item = menu_item(&h, "Effects");
+        click_at(&mut h, item, PointerButton::Primary);
+        assert!(h.state().ui.dock.is_visible(PanelKind::Effects), "at {width}x{height} the menu did not show the Effects panel");
+        let effects = rect(&h, "panel.tab.Effects").width();
+        assert!(effects > whole(PanelKind::Effects) - 0.6, "at {width}x{height} the shown tab is {effects} wide, its name needs {}", whole(PanelKind::Effects));
+    }
+}
