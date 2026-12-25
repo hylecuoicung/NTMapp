@@ -33,9 +33,10 @@ Không tự cắt tiếng hô bằng `transcript.extract` hay bằng thời gian
 
 1. **Chạy thử:** `transcript.trimTakes` với `{"dryRun": true}`. Chưa có gì bị cắt. Đọc kết quả:
    - `clips[].kept`: các đoạn sẽ giữ của từng clip (`text`, và chỉ số chữ `from`, `to`). `removed`: phần sẽ bỏ.
-   - `unsure`: tiếng "cắt", "dừng", "cut"… nằm giữa cảnh, có thể là lời thoại. Lệnh không cắt ở đó.
+   - `unsure`: chữ còn để lại vì chưa chắc là lời thoại hay tiếng của ê-kíp: tiếng "cắt", "dừng", "chuẩn bị"… dính với câu, hoặc chữ đầu của một đoạn không nằm giữa hai tiếng hô. Lệnh không cắt ở đó. Đọc `context` của từng chữ; nếu đúng là tiếng hô thì cắt bằng `keep`.
    - `untouched`: clip không nhận ra tiếng hô nào. Đọc chữ của clip đó bằng `transcript.inspect`: Whisper có thể đã viết tiếng hô theo kiểu khác (ví dụ "ắc xừn", "ách sừn", "kắt").
    - `calls`: các từ lệnh đang coi là tiếng hô (`start` bắt đầu, `ready` chuẩn bị, `end` kết thúc).
+   - `warnings`: track đang khóa đứng yên khi các track khác khép lại. Nếu track khóa có tiếng thoại hoặc hình của chính các take thì lệnh báo lỗi và không cắt gì: hỏi người dùng rồi mở khóa track đó.
    - `note`: clip có tiếng hô nhưng không có chữ nào ở giữa (take không lời, hoặc take bỏ dở). Lệnh để nguyên clip đó.
 2. **Sửa rồi chạy thử lại** cho tới khi `kept` và `removed` đúng:
    - Whisper viết tiếng hô kiểu khác: truyền `"start"`, `"ready"` hoặc `"end"` gồm các từ trong `calls` cộng thêm kiểu viết mới. Danh sách truyền vào thay cho danh sách có sẵn.
