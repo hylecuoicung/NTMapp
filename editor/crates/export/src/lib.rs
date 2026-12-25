@@ -210,3 +210,6 @@ mod hdr_tests;
 
 #[cfg(test)]
 mod ten_bit_tests;
+
+#[cfg(test)]
+mod many_sources_tests;
