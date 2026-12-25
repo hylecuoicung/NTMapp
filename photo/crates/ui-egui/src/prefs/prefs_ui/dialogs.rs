@@ -98,6 +98,9 @@ pub fn invoke(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, params: &V
 
 // ------------------------------------------------------------------ the window
 
+/// NTMapp: what `window_fit` calls the window by.
+pub(super) const WINDOW: &str = "photocraft.preferences";
+
 /// The edits Apply or OK made, as the `values` of `prefs.set` and the paths `prefs.reset` takes.
 type Edits = (Value, Vec<String>);
 
@@ -368,6 +371,9 @@ pub(crate) fn feed(app: &mut PhotocraftApp) {
 /// Carries the window's requests out after a host pass: the answer it ended with, the edits Apply filed, the colour
 /// picker its swatch asked for and the picker's answer. A window that is gone takes its picker with it.
 pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
+    // NTMapp: with its title bar the window is taller than a laptop's screen, and the end of a long page lay under the
+    // taskbar.
+    crate::dialogs::window_fit::run(ctx, WINDOW, window_open(app));
     let (mut batches, mut range_alert) = match app.framework.dialogs.take::<PrefsDialog>() {
         Some(DialogResult::Ok(PrefsAnswer(edits, range_alert))) => (edits, range_alert),
         _ => (Vec::new(), None),
