@@ -5,7 +5,7 @@
 use craft::ui::runtime::commands::{FirePhase, FireSource, Fired};
 use serde_json::{Value, json};
 
-use super::{FilmcraftApp, PanelKind, menus};
+use super::{FilmcraftApp, PanelKind, menus, state::Mode};
 
 impl FilmcraftApp {
     /// Runs the commands fired since the last frame, in order. Called on the first logic pass only: that pass owns the
@@ -77,6 +77,11 @@ impl FilmcraftApp {
             // A held Ctrl+V pastes once: a repeat would paste the same clips again.
             FirePhase::Repeat if id.starts_with("edit.paste") => return true,
             _ => {}
+        }
+        // NTMapp: the Edit page's panels are hidden on the other pages, but one of them still counts as the panel in
+        // focus: Delete, Cut, Paste or a nudge there would change clips nobody sees. The menus still run everything.
+        if self.ui.mode != Mode::Edit && !leaves_the_edit_alone(id) {
+            return true;
         }
         // Backspace in the History panel is its Delete Redoable Actions (it asks first), not the timeline's Clear.
         if self.ui.focused == PanelKind::History && id == "edit.clear" {
@@ -152,6 +157,40 @@ impl FilmcraftApp {
 /// The digit a `toolOpacity.opacity_<name>` command types: `one` to `nine`, `zero`.
 fn digit_of(name: &str) -> Option<u8> {
     ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine"].iter().position(|n| *n == name).map(|n| n as u8)
+}
+
+/// Whether a key may run the command `id` while the Edit page is hidden: one that changes neither the clips nor what is
+/// selected there, or none of the app's own (the framework's, such as those of a list on the page).
+// NTMapp: a list of what may run, so that a command added later is held back until somebody thinks of it.
+fn leaves_the_edit_alone(id: &str) -> bool {
+    const RUNS: [&str; 24] = [
+        "app.",
+        "audio.toggleScrubbing",
+        "edit.copy",
+        "edit.find",
+        "export.",
+        "file.",
+        "help.",
+        "markers.clearIn",
+        "markers.clearOut",
+        "markers.goNext",
+        "markers.goPrev",
+        "markers.goTo",
+        "markers.mark",
+        "mediaBrowser.",
+        "mode.",
+        "panel.",
+        "playback.",
+        "playhead.",
+        "sequence.goTo",
+        "sequence.render",
+        "source.playback.",
+        "tool.",
+        "view.",
+        "window.",
+    ];
+    RUNS.iter().any(|runs| id.starts_with(runs))
+        || !(filmcraft_engine::find_command(id).is_some() || menus::frontend_commands().any(|command| command.id == id))
 }
 
 /// Whether `id` is a transport command.
