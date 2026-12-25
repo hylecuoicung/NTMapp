@@ -457,17 +457,6 @@ fn plan_copy(s: &Session, merged: bool) -> Result<(impl CopyWork, u64)> {
         (CopySource::Layer(surf), None) => rect_pixels(coarse_extent(surf, canvas)),
     };
     let work = move |check: &dyn Fn() -> Result<()>| {
-        // NTMapp: a tile the scratch disk can't give back reads as zeros. The copy is refused, so
-        // the clipboard keeps what it held (and Cut clears nothing).
-        photocraft_compose::discard_unreadable_pixel_caches();
-        let generation = photocraft_raster::spill::read_error_generation();
-        match &source {
-            CopySource::Merged(doc) => doc.scratch_health(),
-            CopySource::Layer(surf) => surf.scratch_health(),
-            CopySource::Shown(shown) => shown.scratch_health(),
-        }
-        .and_then(|()| selection.as_ref().map_or(Ok(()), Surface::scratch_health))
-        .map_err(EngineError::Other)?;
         let clip = match source {
             CopySource::Merged(doc) => {
                 let flat = merged_surface(&doc);
@@ -483,7 +472,6 @@ fn plan_copy(s: &Session, merged: bool) -> Result<(impl CopyWork, u64)> {
                 Clip { components: None, layers, bounds, ..clip }
             }
         };
-        photocraft_raster::spill::check_since(generation).map_err(EngineError::Other)?;
         if clip.bounds.is_empty() {
             return Err(EngineError::Other("Could not copy: the selected area is empty".into()));
         }
