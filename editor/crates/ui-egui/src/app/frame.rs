@@ -208,7 +208,8 @@ impl FilmcraftApp {
                 }
             }
         }
-        if !self.ui.status.is_empty() { self.ui.status.clone() } else { self.hint_text() }
+        // NTMapp: most of these come from the engine as they are, and name the original project.
+        if !self.ui.status.is_empty() { crate::i18n::named(&self.ui.status).into_owned() } else { self.hint_text() }
     }
 
     /// The running job (export / render previews), if any; plays the rendered range when a preview
@@ -285,7 +286,7 @@ impl FilmcraftApp {
             tl!("FilmCraft hit an error").to_string(),
             tl!("Something went wrong while drawing the window. Your project is still open; save it to be safe.").to_string(),
         )
-        .paragraph(msg)
+        .paragraph(crate::i18n::named(&msg).into_owned())
         .automation_key("error")
         .answers([
             FooterButton::new(tl!("Save Project").to_string(), DialogRole::Accept).stays_open(true).key("save").start_place(0),

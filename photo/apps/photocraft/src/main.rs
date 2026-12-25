@@ -511,6 +511,8 @@ fn reserve_ui_threads() {
 }
 
 fn main() -> eframe::Result {
+    // NTMapp: every text says this build's product name, not the original project's.
+    photocraft_ui_egui::i18n::show_product_names();
     let Some(arguments) = prepare_launch() else { return Ok(()) };
 
     // Before anything starts a thread: may re-execute this process with glibc tuned to return

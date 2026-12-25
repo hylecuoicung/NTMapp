@@ -76,7 +76,7 @@ fn run(app: &mut FilmcraftApp, ctx: &egui::Context, command: &'static str, param
 }
 
 fn failed(ctx: &egui::Context, why: String) {
-    let prompt = StandardPrompt::custom(why)
+    let prompt = StandardPrompt::custom(crate::i18n::named(&why).into_owned())
         .title(tl!("Export failed"))
         .button(PromptChoice::Proceed, tl!("OK"))
         .automation_key("export.failed")
