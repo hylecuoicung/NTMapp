@@ -385,10 +385,9 @@ pub fn derive_remap(old: &str, new: &str) -> Option<(String, String)> {
     let (o, n) = (norm(old), norm(new));
     let oc: Vec<&str> = o.split('/').collect();
     let nc: Vec<&str> = n.split('/').collect();
-    let common = |same: fn(&str, &str) -> bool| oc.iter().rev().zip(nc.iter().rev()).take_while(|(a, b)| same(a, b)).count();
     let prefixes = |k: usize| (oc[..oc.len() - k].join("/"), nc[..nc.len() - k].join("/"));
     // NTMapp: names that read the same are the same ([`name_key`])
-    let k = common(|a, b| name_key(a) == name_key(b));
+    let k = oc.iter().rev().zip(nc.iter().rev()).take_while(|(a, b)| name_key(a) == name_key(b)).count();
     if k == 0 {
         return None;
     }
@@ -397,7 +396,7 @@ pub fn derive_remap(old: &str, new: &str) -> Option<(String, String)> {
         return Some((op, np));
     }
     // only the spelling of folders changed: the remap reaches down to the last of them
-    let (op, np) = prefixes(common(|a, b| a == b).max(1));
+    let (op, np) = prefixes(1 + oc.iter().rev().zip(nc.iter().rev()).skip(1).take_while(|(a, b)| a == b).count());
     (op != np).then_some((op, np))
 }
 
