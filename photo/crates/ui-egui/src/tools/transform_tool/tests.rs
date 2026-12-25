@@ -158,6 +158,67 @@ fn editing_the_contents_of_a_dropped_file_keeps_the_layer() {
     assert!(app.transform_preview.is_none(), "the transform preview should end");
 }
 
+/// NTMapp: opening the contents of a placed file while its box is open and moved applies the move first, and the box
+/// folds into the place's step as Enter does.
+#[test]
+fn editing_the_contents_of_a_dropped_file_applies_its_moved_box() {
+    let (mut app, placed, frame, steps) = moved_place();
+    app.background_jobs = false;
+    let parent_id = app.session.active().unwrap().doc.id;
+    app.session.execute("layer.smartObjects.editContents", json!({})).unwrap();
+    let contents_id = app.session.active().unwrap().doc.id;
+    assert_ne!(contents_id, parent_id, "Edit Contents activates the contents");
+    end_if_left(&mut app);
+    assert!(app.ui.transform.is_none() && app.transform_preview.is_none(), "the box closed");
+    assert_eq!(app.session.active().unwrap().doc.id, contents_id, "the contents stay in front");
+    let parent = app.session.documents().iter().find(|st| st.doc.id == parent_id).unwrap();
+    let layer = parent.doc.layer(placed).expect("the placed layer stays");
+    assert_eq!(photocraft_engine::transform_cmds::transform_frame(&parent.doc, layer), frame.translate(8, 0), "moved as the box left it");
+    assert_eq!(parent.history.past_len(), steps + 1, "one step");
+}
+
+/// NTMapp: a large placed file's box is prepared by a job. Another document coming up meanwhile leaves the placed layer
+/// in its own document, without a box; cancelling the preparation takes the place back, as Escape on the box does.
+#[test]
+fn a_large_placed_file_stays_when_another_document_opens_before_its_box() {
+    for cancelled in [false, true] {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        app.session.execute("file.new", json!({"width": 4097, "height": 4096, "background": "transparent"})).unwrap();
+        app.sync_views();
+        // The bounds make the box prepare on the worker, with two painted tiles.
+        app.session
+            .edit("paint opposite corners", |doc, active| {
+                let pixels = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+                for pixel in [photocraft_geom::Rect::new(0, 0, 1, 1), photocraft_geom::Rect::new(4096, 4095, 4097, 4096)] {
+                    pixels.fill_rect(pixel, &[1.0, 0.0, 0.0, 1.0]);
+                }
+                Ok(())
+            })
+            .unwrap();
+        app.session.execute("layer.duplicate", json!({"inPlace": true})).unwrap();
+        app.sync_views();
+        let home = app.session.active().unwrap();
+        let (home_id, placed, steps) = (home.doc.id, home.active_layer.unwrap(), home.history.past_len());
+        // Egui's font atlas needs a width of at least 1024.
+        let ctx = app.ctx().clone();
+        let mut out = ctx.run_ui(egui::RawInput { max_texture_side: Some(1024), ..Default::default() }, |_| {});
+        out.textures_delta.clear();
+        app.background_jobs = true;
+        begin_placed(&mut app, &ctx).unwrap();
+        let job = app.transform_preparing.as_ref().expect("the box is being prepared").job;
+        if cancelled {
+            crate::jobs_ui::cancel(&mut app, job);
+        } else {
+            app.run("file.new", json!({"width": 64, "height": 64})).unwrap();
+        }
+        land_jobs(&mut app);
+        assert!(app.ui.transform.is_none() && app.transform_preparing.is_none(), "cancelled {cancelled}: no box opens");
+        let home = app.session.documents().iter().find(|st| st.doc.id == home_id).unwrap();
+        assert_eq!(home.doc.layer(placed).is_some(), !cancelled, "cancelled {cancelled}: only a cancelled preparation takes the place back");
+        assert_eq!(home.history.past_len(), if cancelled { steps - 1 } else { steps }, "cancelled {cancelled}");
+    }
+}
+
 /// #8492: Preferences ▸ General ▸ Skip Transform when Placing (off by default) places a file
 /// without opening Free Transform on it, as in the reference app.
 #[test]

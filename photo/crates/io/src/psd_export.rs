@@ -12,6 +12,7 @@ use photocraft_raster::{Interrupt, Surface};
 
 use crate::adjust_map;
 use crate::blocks;
+use crate::own_filters::OwnFilters;
 use crate::pixels::{deinterleave, encode_be, psd_depth};
 use crate::psd_import::REGENERATED;
 
@@ -37,7 +38,8 @@ pub(crate) use resources::{
     path_resources, unicode_names_resource,
 };
 use smart::{
-    LINK_KEYS, SmartOut, Source, contents_uuid, effects_unchanged, embed_source_hash, legacy_effects_current, masked, size_from_layer, smart_keys, upsert,
+    LINK_KEYS, SmartOut, Source, contents_uuid, effects_unchanged, embed_source_hash, legacy_effects_current, masked, shows_filters, size_from_layer,
+    smart_keys, upsert,
 };
 
 /// Blocks that define a layer's content as something other than pixels: fill (`SoCo`, `GdFl`,
@@ -619,6 +621,8 @@ impl Ex<'_> {
         // Regenerate the private preview from its typed, source-bound value. Never retain a
         // stale block after source replacement or rasterization.
         raw.retain(|(key, _)| key != &crate::vector_preview::PSD_KEY);
+        // NTMapp: likewise our block of smart filters, which `smart_blocks` writes again beside the record it belongs to.
+        let own_filters = crate::own_filters::take(&mut raw);
         let mut regenerated: Vec<([u8; 4], Vec<u8>)> = Vec::new();
         // `keys` is in the importer's priority order (`psd_raw` came from the first key present),
         // not file order: Photoshop writes `PlLd` before `SoLd`, and overwriting the first match
@@ -662,7 +666,10 @@ impl Ex<'_> {
                 if let Some(preview) = self.smart.vector_preview(sm) {
                     raw.push((crate::vector_preview::PSD_KEY, preview.block.clone()));
                 }
-                let parsed = sm.psd_raw.as_deref().and_then(|d| crate::smart_map::parse_sold(d));
+                let mut parsed = sm.psd_raw.as_deref().and_then(|d| crate::smart_map::parse_sold(d));
+                if let (Some(placed), Some(own), Some(record)) = (&mut parsed, &own_filters, crate::own_filters::record(&raw)) {
+                    crate::own_filters::restore(placed, own, record);
+                }
                 if sm.psd_raw.is_some() && parsed.is_none() && !self.plld_edited(sm) {
                     // Placed-layer data that isn't `SoLd` (a CS2 `PlLd` record, or one we can't
                     // read) and still says what the layer is: kept verbatim.
@@ -827,9 +834,12 @@ impl Ex<'_> {
                 Some(i) => raw[i].1 = data.to_vec(),
                 None => raw.push((*b"SoLd", data.to_vec())),
             }
+            if let Some(own) = &t.own {
+                crate::own_filters::put(raw, own);
+            }
             if !stack.filters.is_empty() {
                 self.smart.keep_fx.insert(t.placed.clone());
-                if masked(sm) {
+                if masked(sm) && shows_filters(blocks::get_desc(&t.descriptor, "filterFX")) {
                     let fmt = self.fmt;
                     if let Some(u) = self.smart.old_fx.iter().find(|i| i.id == t.placed).and_then(|i| crate::smart_map::unfiltered_from_item(i, fmt)) {
                         self.smart.unfiltered.insert(l.id, u);
@@ -843,13 +853,14 @@ impl Ex<'_> {
         let mut warnings = Vec::new();
         // Rebuilding the sampled pixels does not edit an unchanged filter stack. Keep its
         // imported descriptor, including parameters the typed filter does not represent.
+        let same_stack = same_source.filter(|t| t.stack.as_ref() == Some(&stack));
+        let mut left_out = Vec::new();
         let fx = (!stack.filters.is_empty()).then(|| {
-            same_source
-                .filter(|t| t.stack.as_ref() == Some(&stack))
-                .and_then(|t| blocks::get_desc(&t.descriptor, "filterFX"))
-                .cloned()
-                .unwrap_or_else(|| filter_fx(&stack, &l.name, &mut warnings))
+            same_stack.and_then(|t| blocks::get_desc(&t.descriptor, "filterFX")).cloned().unwrap_or_else(|| filter_fx(&stack, &l.name, &mut left_out))
         });
+        // NTMapp: the filters PSD has no form for go into our own block, beside the list just made or kept.
+        let own = same_stack.map_or_else(|| OwnFilters::of(&stack.filters), |t| t.own.clone());
+        let unmix = masked(sm) && shows_filters(fx.as_ref());
         let spec = PlacedSpec {
             idnt: &src.uuid,
             placed: &placed,
@@ -867,6 +878,10 @@ impl Ex<'_> {
         raw.retain(|(k, _)| k == &key || !matches!(k, b"SoLd" | b"SoLE"));
         upsert(raw, b"PlLd", plld, Some(&key));
         upsert(raw, &key, sold, None);
+        match own {
+            Some(own) if crate::own_filters::put(raw, &own) => warnings.extend(own.note()),
+            _ => warnings.append(&mut left_out),
+        }
         if !stack.filters.is_empty() {
             let bounds = sm.cache.as_ref().map_or(self.canvas, |c| c.content_bounds().union(&self.canvas));
             // Shared placements receive distinct IDs, but an unchanged cache needs no source
@@ -874,9 +889,7 @@ impl Ex<'_> {
             let preserved = same_source.filter(|_| reuse_cache).and_then(|t| self.smart.old_fx.iter().find(|i| i.id == t.placed)).cloned();
             let item = if let Some(mut item) = preserved {
                 item.id = placed.clone();
-                if masked(sm)
-                    && let Some(u) = crate::smart_map::unfiltered_from_item(&item, self.fmt)
-                {
+                if unmix && let Some(u) = crate::smart_map::unfiltered_from_item(&item, self.fmt) {
                     self.smart.unfiltered.insert(l.id, u);
                 }
                 Some(item)
@@ -896,7 +909,7 @@ impl Ex<'_> {
                         match unfiltered {
                             Ok(unfiltered) => {
                                 let item = crate::smart_map::feid_item(&placed, &unfiltered, sm.filter_mask.as_ref(), bounds, self.fmt);
-                                if item.is_some() && masked(sm) {
+                                if item.is_some() && unmix {
                                     let u = if unfiltered.format() == self.fmt { unfiltered } else { unfiltered.convert(self.fmt) };
                                     self.smart.unfiltered.insert(l.id, u);
                                 }

@@ -135,7 +135,7 @@ pub fn layered_extension(ext: &str) -> bool {
 
 /// Whether a file in format `ext` (lower-case) holds the whole of `doc`, so it can be the
 /// document's own file: .pcraft always; PSD, PSB and OpenRaster only when they drop nothing (a
-/// smart filter PSD has no form for, [`photocraft_io::psd_losses`]; adjustment layers, styles,
+/// blend mode PSD has no form for, [`photocraft_io::psd_losses`]; adjustment layers, styles,
 /// masks… in OpenRaster, [`photocraft_io::ora_losses`]). A save to a format that doesn't hold the
 /// document is a copy, and File › Save goes through Save As, so an editable original is never
 /// overwritten with less than it had (#3806).
