@@ -483,6 +483,9 @@ pub struct FilmcraftApp {
     pub gpu: Option<GpuState>,
     /// Preview render job being watched (job id, where to start playing when it completes).
     watched_render: Option<(u64, Tick)>,
+    /// NTMapp: how many jobs have ended, and the passes still to come for the last of them
+    /// (`FilmcraftApp::poll_jobs`).
+    jobs_ended: (usize, u8),
     /// Running jobs' texts in the export queue and the Progress panel as last shown.
     steady_texts: panels::SteadyTexts,
     /// Settings last applied to the UI (theme, tooltips, frame cache, audio device).

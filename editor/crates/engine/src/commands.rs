@@ -1299,7 +1299,7 @@ fn import_paths(
         if let Some(lost) = s.media.source_for(&s.project, id, &*s.services).and_then(|src| src.cut_short())
             && let Some(it) = s.project.item(id)
         {
-            errors.push(format!("{}: the file is incomplete, the last {:.1} s are missing: copy it again from the original", it.name, lost.seconds()));
+            errors.push(format!("{}: the file is incomplete, the last {:.1} s are missing: copy it again from the original", it.name, lost.seconds().max(0.1)));
         }
     }
     // Project Settings ▸ Ingest: copy / transcode / create proxies

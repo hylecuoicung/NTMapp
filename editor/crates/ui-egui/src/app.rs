@@ -164,6 +164,7 @@ impl FilmcraftApp {
             transcript_cache: Default::default(),
             gpu: None,
             watched_render: None,
+            jobs_ended: (0, 0),
             steady_texts: Default::default(),
             applied_prefs: None,
             hindi_pref_save_error: None,

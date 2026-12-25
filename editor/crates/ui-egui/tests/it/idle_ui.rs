@@ -80,3 +80,21 @@ fn a_paused_app_rests_in_every_workspace_and_on_the_export_page() {
     busy.extend(d.rests("editing after Export").err());
     assert!(busy.is_empty(), "{}", busy.join("\n"));
 }
+
+/// A message that comes while nothing moves goes away by itself after its eight seconds: each pass that shows it asks
+/// for the next.
+#[test]
+fn a_message_goes_away_from_a_paused_app() {
+    let mut d = Driver::open(demo_session(), builder().with_step_dt(0.5));
+    d.rests("before the message").unwrap();
+    d.app().status("Something ended");
+    for _ in 0..40 {
+        d.frames(1);
+        if d.app().ui.status.is_empty() {
+            return;
+        }
+        let wait = d.harness.output().viewport_output.values().map(|window| window.repaint_delay).min();
+        assert!(wait.is_some_and(|wait| wait <= Duration::from_secs(1)), "nobody wakes the app for the message: {wait:?}");
+    }
+    panic!("the message stays: {}", d.app().ui.status);
+}
