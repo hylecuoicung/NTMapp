@@ -296,12 +296,18 @@ fn saves_document(id: &str) -> bool {
     matches!(
         id,
         "file.save" | "file.saveAs" | "file.saveACopy" | "file.export.exportAs" | "file.export.quickExportAsPng" | "layer.exportAs" | "layer.quickExportAsPng"
-    )
+    ) || prints_document(id)
 }
 
 // NTMapp: from upstream #24995.
 fn opens_export_dialog(id: &str) -> bool {
-    matches!(id, "file.export.exportAs" | "layer.exportAs")
+    matches!(id, "file.export.exportAs" | "layer.exportAs") || prints_document(id)
+}
+
+// NTMapp: a print, like a save, holds what the canvas shows, the open box's change included.
+/// Print, and Print One Copy, which opens Print's dialog when nothing was printed yet.
+fn prints_document(id: &str) -> bool {
+    matches!(id, "file.print" | "file.printOneCopy")
 }
 
 // NTMapp: from upstream #13499.
