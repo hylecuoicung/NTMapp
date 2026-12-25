@@ -673,6 +673,10 @@ fn pan51_panner(app: &mut FilmcraftApp, ui: &mut egui::Ui, cx: &mut Ctx, tr: &Tr
     }
 }
 
+/// NTMapp: the least width of the mixer's footer for the sequence's duration beside the time and the buttons. In a narrower
+/// column the duration lay over the last button.
+const DURATION_ROOM: f32 = 240.0;
+
 fn transport(app: &mut FilmcraftApp, ui: &mut egui::Ui, cx: &mut Ctx) {
     use craft::theme::variant::Tone;
     use craft::timeline::ui::transport::{TransportBar, TransportButton};
@@ -697,11 +701,12 @@ fn transport(app: &mut FilmcraftApp, ui: &mut egui::Ui, cx: &mut Ctx) {
     ];
     let words =
         craft::i18n::WordRows::new().row(craft::i18n::Word::keyed("transport.record", "Record"), tl!("Record (voice-over on the record-enabled track)"));
+    let roomy = ui.available_width() >= DURATION_ROOM;
     let pressed = with_env(
         ui,
         |overrides| overrides.words = Some(WordsOverride::Overlay(words)),
         |ui| {
-            TransportBar::new("Mixer transport", &buttons)
+            let bar = TransportBar::new("Mixer transport", &buttons)
                 .playing(app.playback.playing)
                 .looping(app.playback.looping)
                 .recording(app.voiceover_shown_recording())
@@ -712,12 +717,15 @@ fn transport(app: &mut FilmcraftApp, ui: &mut egui::Ui, cx: &mut Ctx) {
                 // production's footer wrote them; each sample keeps its readout still while the time runs.
                 .leading(|ui, _| {
                     Text::new(time.clone()).tone(Tone::Accent).sample(sample.clone()).show(ui);
-                })
-                .trailing(|ui, _| {
+                });
+            let bar = if roomy {
+                bar.trailing(|ui, _| {
                     Text::new(duration.clone()).sample(sample.clone()).show(ui);
                 })
-                .show(ui)
-                .pressed
+            } else {
+                bar
+            };
+            bar.show(ui).pressed
         },
     );
     if let Some(button) = pressed
