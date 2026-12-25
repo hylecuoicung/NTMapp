@@ -424,8 +424,7 @@ impl<'b> BodyHooks<'b> {
         // A layer whose placement has a position and a size of its own (the user's, or a resizable float's default) shows
         // at that rect (`LayerHost`), so a run that has no rect yet, as a measuring run in the opener's flow, takes the
         // room of that rect: the flow the opener shows it from may have no room left (photocraft#18850). The placement
-        // is read as the host reads it: in screen space, with the container's own tokens. A sized layer hung from its
-        // anchor has no position; the host fits it to the room the anchor leaves, so it keeps the flow's room here.
+        // is read as the host reads it: in screen space, with the container's own tokens.
         if let (Some(overlay), true, ShowAt::Flow) = (overlay_of(props), self.fixed, at)
             && !overlay.is_full_window()
         {
@@ -436,6 +435,13 @@ impl<'b> BodyHooks<'b> {
             let placement = super::placement::shown_placement(ctx, id, props.save.as_ref(), &overlay, None, screen, tokens);
             if let (Some(_), Some(size)) = (placement.pos, placement.size) {
                 return Vec2::from(size);
+            }
+            // NTMapp: from craft-libs #10034, its part for a size the user set (this revision has no opening size).
+            // A sized layer hung from its anchor shows at that size within the room the anchor leaves (`LayerHost`); the
+            // opener's flow may offer no bounded room at all (an options bar's row is unbounded along x), where a body
+            // that fills it would take an infinite width.
+            if let Some(size) = placement.size.map(Vec2::from) {
+                return size.min(Self::layer_room(ctx, env, &overlay).size());
             }
         }
         match (overlay_of(props), self.fixed) {

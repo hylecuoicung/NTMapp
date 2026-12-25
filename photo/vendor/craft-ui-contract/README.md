@@ -38,6 +38,9 @@ revisions of craft-libs.
   closes the app.
 - `src/runtime/pen.rs` and `src/runtime/egui/input.rs`, from craft-libs #9497: pen pressure no
   longer goes in steps.
+- `src/contract/body/size.rs`, from craft-libs #10034, the part for a size the user gave (the pinned
+  revision has no opening size): the app no longer closes when the resized brush picker opens from
+  the options bar.
 
 ## When the folder can go
 
