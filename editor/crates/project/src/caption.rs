@@ -236,13 +236,23 @@ impl CaptionTrack {
     }
 }
 
+/// NTMapp: whether what follows a `<` is a tag: a name (`<i>`, `</font>`, `<v Bob>`) or a WebVTT time
+/// (`<00:01.500>`). Else the `<` is text: "under <500k and over >2M" lost its middle.
+fn opens_tag(rest: &mut std::iter::Peekable<std::str::Chars<'_>>) -> bool {
+    match rest.peek() {
+        Some(c) if c.is_ascii_digit() => rest.clone().take(16).find(|c| !matches!(c, '0'..='9' | ':' | '.')) == Some('>'),
+        Some(c) => c.is_ascii_alphabetic() || matches!(c, '/' | '!' | '>'),
+        None => false,
+    }
+}
+
 /// Strip `<…>` tags and decode the common HTML/WebVTT entities.
 pub fn plain_text(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut chars = s.chars().peekable();
     while let Some(c) = chars.next() {
         match c {
-            '<' => {
+            '<' if opens_tag(&mut chars) => {
                 // A tag runs to the next '>'.  Scan forward once; preserving an unterminated
                 // tag as literal text must not rescan every later opening bracket.
                 let mut literal = String::new();
@@ -322,6 +332,10 @@ mod tests {
         assert_eq!(plain_text("{\\an8}Top"), "Top");
         assert_eq!(plain_text("a < b"), "a < b");
         assert_eq!(plain_text("<v Bob>Hi</v>"), "Hi");
+        assert_eq!(plain_text("One <00:00:01.500>two<c.loud> three</c>"), "One two three");
+        assert_eq!(plain_text("Giá <500k và >100k"), "Giá <500k và >100k");
+        assert_eq!(plain_text("<3 bạn, 5 > 4"), "<3 bạn, 5 > 4");
+        assert_eq!(plain_text("<âm nhạc> <i>x</i>"), "<âm nhạc> x");
     }
 
     #[test]
