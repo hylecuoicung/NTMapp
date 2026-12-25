@@ -33,7 +33,7 @@ GitHub Actions workflows live here, in [`.github/workflows/`](.github/workflows/
 | Workflow | What it does |
 |---|---|
 | NTM Digital Editor: test build, NTM Digital Photo: test build | The installer and portable zip as a workflow artifact; nothing is published. |
-| NTM Digital Editor Release, NTM Digital Photo Release | Sets the version, builds, and publishes a release for the chosen brand (or both, with the same version). Leave the version empty to continue the app's numbering. |
+| NTM Digital Editor Release, NTM Digital Photo Release | Sets the version, builds, and publishes a release for the chosen brand (or both, with the same version). Leave the version empty to continue the app's numbering. Only a commit on main can be released, with a higher version than any published one. After a release, write its version in `<app>/packaging/windows/last-published-<brand>.txt`. |
 
 The `.github/` folders inside `editor/` and `photo/` are upstream's; GitHub does not run them.
 

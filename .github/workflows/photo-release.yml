@@ -49,6 +49,9 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           . ./brand/brand.ps1
+          # NTMapp: a release goes to everyone, so only from a commit that is on main.
+          $place = "$(gh api "repos/$env:GITHUB_REPOSITORY/compare/main...$env:GITHUB_SHA" --jq .status)".Trim()
+          if ($place -notin 'identical', 'behind') { throw "commit $env:GITHUB_SHA is not on main (compared with main: '$place')" }
           $ids = @(Get-BrandIds)
           $version = "$env:INPUT_VERSION".Trim()
           if ($env:GITHUB_REF_TYPE -eq 'tag') {
@@ -71,6 +74,8 @@ jobs:
             gh release view $tag --repo $env:GITHUB_REPOSITORY *> $null
             if ($LASTEXITCODE -eq 0) { throw "release $tag already exists; choose a higher version" }
             $global:LASTEXITCODE = 0
+            # NTMapp: people's copies are only offered a higher version, also than one that was deleted since.
+            & ./photo/packaging/windows/next-version.ps1 -App photo -Brand $b -Check $version | Out-Null
           }
           "brands=[""$($brands -join '","')""]" >> $env:GITHUB_OUTPUT
           "version=$version" >> $env:GITHUB_OUTPUT
@@ -158,3 +163,4 @@ jobs:
           $notes = "$env:PRODUCT $env:VERSION for Windows x64: the installer (.msi), the portable copy (-portable.zip) and their checksums (SHA256SUMS.txt)."
           gh release create $env:TAG @files --repo $env:GITHUB_REPOSITORY @target --title "$env:PRODUCT $env:VERSION" --notes $notes
           if ($LASTEXITCODE -ne 0) { throw 'gh release create failed' }
+          Write-Output "::notice::Write $env:VERSION in photo/packaging/windows/last-published-$env:NTM_BRAND.txt and commit it: the next release must be higher, even when this one is deleted."
