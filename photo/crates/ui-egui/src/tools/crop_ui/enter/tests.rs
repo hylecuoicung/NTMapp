@@ -149,3 +149,37 @@ fn a_ratio_the_canvas_already_has_is_no_crop() {
     assert_eq!(size(&h), CANVAS);
     assert_eq!(lists_open(&h), 0, "Enter opens no list");
 }
+
+/// Home covers the picture, so its Enter and Escape never crop or drop the frame behind it.
+#[test]
+fn enter_and_escape_on_home_leave_the_hidden_crop_alone() {
+    for key in [Key::Enter, Key::Escape] {
+        let mut h = app();
+        pick_ratio(&mut h, "Square");
+        crate::canvas::start_screen::toggle_home(h.state_mut());
+        h.run_steps(6);
+        press(&mut h, key);
+        assert_eq!(size(&h), CANVAS, "{key:?} on Home crops nothing");
+        assert!(bar::commits_shown(h.state()), "{key:?} on Home leaves the crop to make");
+    }
+}
+
+/// Enter in the Notes panel is a new line of the note: the letters after it go into the note, not to the picture.
+#[test]
+fn a_note_keeps_the_keyboard_after_enter() {
+    let mut h = app();
+    write_in_a_note(&mut h);
+    assert_eq!(h.state().ui.tool, Tool::Crop, "no letter picked a tool");
+}
+
+/// Types a letter, Enter and a letter into a new note of the Notes panel, and checks that the note got all three.
+pub(crate) fn write_in_a_note(h: &mut App) {
+    crate::analysis::create_note(h.state_mut(), 40.0, 40.0).expect("a note");
+    h.run_steps(6);
+    h.event(egui::Event::Text("b".into()));
+    h.run_steps(3);
+    press(h, Key::Enter);
+    h.event(egui::Event::Text("e".into()));
+    h.run_steps(3);
+    assert_eq!(h.state().session.active().expect("a document").doc.notes[0].text, "b\ne");
+}
