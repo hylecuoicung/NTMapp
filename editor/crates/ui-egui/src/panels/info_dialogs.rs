@@ -280,7 +280,8 @@ pub(crate) fn show_system_info(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
                 copied = Some(ClipboardHandle::of(ui.ctx()).offer(&[ClipItem::Text(Arc::from(text))]));
             }
         })
-        .answers([FooterButton::new(tl!("Close"), DialogRole::Cancel).key("close")]);
+        // NTMapp: the default answer, so Enter closes the window as Escape does.
+        .answers([FooterButton::new(tl!("Close"), DialogRole::Accept).key("close")]);
     let shown = craft::ui::runtime::env::with_env(ui, super::dialogs::small_window, |ui| prompt.show(ui));
     if shown.picked.is_some() || shown.closed.is_some() || !open {
         app.system_info = None;
