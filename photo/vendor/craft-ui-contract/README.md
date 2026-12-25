@@ -26,6 +26,9 @@ revisions of craft-libs.
 
 - `src/runtime/keys/input.rs`, from craft-libs #7253: the Hand tool no longer stays on after a pan
   with Space.
+- `src/runtime/keys.rs`, `src/runtime/keys/input.rs`, `src/runtime/egui/input.rs` and
+  `src/runtime/windows.rs`, from craft-libs #7767: Alt pressed during a drag no longer moves the
+  keyboard to the menu bar.
 
 ## When the folder can go
 

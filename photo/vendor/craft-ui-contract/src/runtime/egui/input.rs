@@ -424,7 +424,8 @@ pub(crate) struct PointerRelease {
     pub synthesized: bool,
 }
 
-const ALL_BUTTONS: [egui::PointerButton; 5] = [
+// NTMapp: `pub(crate)` from craft-libs #7767.
+pub(crate) const ALL_BUTTONS: [egui::PointerButton; 5] = [
     egui::PointerButton::Primary,
     egui::PointerButton::Secondary,
     egui::PointerButton::Middle,
