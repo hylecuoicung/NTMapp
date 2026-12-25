@@ -510,7 +510,7 @@ pub(crate) fn apply_to_surface_until(id: &str, params: &Value, surf: &Surface, c
         // NTMapp: with the filter's local adjustments, if it has any.
         RAW => {
             let (cr, masks) = (raw_params(id, params).ok()?, raw_masks::stored(id, params).ok()?);
-            Some(raw_masks::surface(surf, canvas, &cr, &masks, &camera_raw::DevelopInputs::default(), stop).unwrap_or_else(|| surf.clone()))
+            Some(raw_masks::surface(surf, canvas, &cr, &masks, &raw_inputs(params), stop).unwrap_or_else(|| surf.clone()))
         }
         _ => None,
     }
@@ -725,6 +725,12 @@ pub fn encoding_gamma(doc: &Document) -> f32 {
         .map_or(0.0, |(_, g)| g)
 }
 
+/// NTMapp: what a develop with Camera Raw parameters `p` reads besides the settings: the transfer curve stored with
+/// them ([`encoding_gamma`] of the document they were set on), which the dialog previews with.
+pub fn raw_inputs(p: &Value) -> camera_raw::DevelopInputs {
+    camera_raw::DevelopInputs { encoding_gamma: num(p, "encodingGamma", 0.0) as f32, ..Default::default() }
+}
+
 fn camera_raw_cmd(s: &mut Session, p: &Value) -> Result<Value> {
     // The document's transfer curve goes with the settings, so a Smart Filter keeps it.
     let mut p = p.clone();
@@ -740,6 +746,7 @@ fn camera_raw_cmd(s: &mut Session, p: &Value) -> Result<Value> {
     cr.validate().map_err(|e| bad(RAW, e))?;
     // NTMapp: the local adjustments beside the settings, strict as well.
     let masks = raw_masks::new(RAW, p)?;
+    let inputs = raw_inputs(p);
     let identity = cr.is_identity() && !camera_raw::masks::active(&masks);
     // The pixel path works on the canvas plus the layer's content in one buffer; a legal
     // 65536×65536 canvas is 2^32 pixels, which overflowed the u32 size arithmetic (#962).
@@ -763,7 +770,7 @@ fn camera_raw_cmd(s: &mut Session, p: &Value) -> Result<Value> {
         false,
         move |surf, canvas, ctx| {
             let area = canvas.union(&surf.content_bounds());
-            raw_masks::surface(surf, area, &cr, &masks, &camera_raw::DevelopInputs::default(), &|| ctx.cancelled()).unwrap_or_else(|| surf.clone())
+            raw_masks::surface(surf, area, &cr, &masks, &inputs, &|| ctx.cancelled()).unwrap_or_else(|| surf.clone())
         },
         move |id, ms| json!({"layer": id.0, "identity": identity, "ms": ms}),
     )
@@ -1362,6 +1369,33 @@ mod tests {
         let d = s.active().unwrap();
         if let LayerContent::Smart(so) = &d.doc.layer(d.active_layer.unwrap()).unwrap().content {
             assert!(so.smart_filters[0].params.get("encodingGamma").is_none());
+        }
+    }
+
+    /// NTMapp: the develop uses the transfer curve kept with the settings, as the dialog's preview does. It was stored
+    /// and never read, so OK and every render of a Smart Filter fell back to the sRGB curve.
+    #[test]
+    fn camera_raw_develops_with_the_stored_transfer_curve() {
+        let settings = json!({"whites": 60, "blacks": -60});
+        for smart in [false, true] {
+            let mut s = session(16);
+            s.execute("edit.assignProfile", json!({"profile": "prophoto-compat"})).unwrap();
+            let d = s.active().unwrap();
+            let (surf, canvas) = (d.doc.layer(d.active_layer.unwrap()).unwrap().surface().unwrap().clone(), d.doc.bounds());
+            let cr = raw_params(RAW, &settings).unwrap();
+            let develop = |encoding_gamma| {
+                let inputs = camera_raw::DevelopInputs { encoding_gamma, ..Default::default() };
+                camera_raw_surface(&surf, canvas, &cr, &inputs).read_region(canvas)
+            };
+            let (own, srgb) = (develop(1.8), develop(0.0));
+            assert_ne!(own, srgb, "the curve matters for these settings");
+            if smart {
+                s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+            }
+            s.execute(RAW, settings.clone()).unwrap();
+            let d = s.active().unwrap();
+            let after = d.doc.layer(d.active_layer.unwrap()).unwrap().surface().unwrap().read_region(canvas);
+            assert_eq!(after, own, "developed with the document's curve (smart object: {smart})");
         }
     }
 

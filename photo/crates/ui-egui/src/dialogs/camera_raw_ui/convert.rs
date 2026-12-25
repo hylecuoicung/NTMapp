@@ -195,8 +195,17 @@ fn open_session(
     let st = app.session.active().ok_or("no document")?;
     let canvas = st.doc.bounds();
     let name = st.doc.layer(layer).map(|l| l.name.clone()).unwrap_or_default();
+    // NTMapp: a Smart Filter is developed with the value stored in it, whatever the document's is now, and its edits
+    // keep that one.
+    let stored = match (target, st.doc.layer(layer).map(|l| &l.content)) {
+        (Target::SmartFilter(index), Some(photocraft_doc::LayerContent::Smart(sm))) => sm.smart_filters.get(index),
+        _ => None,
+    };
     // The engine derives the same value for the command (`lens_cmds::camera_raw_cmd`).
-    let encoding_gamma = photocraft_engine::lens_cmds::encoding_gamma(&st.doc);
+    let encoding_gamma = match stored {
+        Some(filter) => photocraft_engine::lens_cmds::raw_inputs(&filter.params).encoding_gamma,
+        None => photocraft_engine::lens_cmds::encoding_gamma(&st.doc),
+    };
     let (area, w, h) = preview_area(canvas, &surf)?;
     let (proxy, pw, ph, k) = box_proxy(&surf, area, w, h);
     // Coverage at the centre of each proxy block.
