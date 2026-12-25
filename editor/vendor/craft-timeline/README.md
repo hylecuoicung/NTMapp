@@ -32,6 +32,8 @@ and for every craft-libs crate that uses it. The folder is excluded from the wor
   Enter in a time field of a dialog takes the typed time and presses the dialog's default button.
   Set Transition Duration and Marker Properties needed two of them, as the first one only left the
   field.
+- `src/ui/clips.rs`, ours: the host's content can end a clip's name early (`ClipFace::name_end`), so
+  that the editor's "fx" at the end of the name's line and a long name don't lie over each other.
 
 ## When the folder can go
 
