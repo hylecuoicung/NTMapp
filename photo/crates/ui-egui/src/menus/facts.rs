@@ -55,7 +55,7 @@ struct Documents<'a> {
     /// content bounds) follow both (#16252).
     scratch: u64,
     /// A running job greys the commands that would change its document.
-    jobs: (bool, Option<u64>),
+    jobs: (bool, Option<u64>, bool),
     /// Smart Objects › Edit Contents' parent: whether the active document is a smart object's contents.
     smart_child: bool,
     /// Edit › Fade: the document and revision of the step it fades.
@@ -226,7 +226,7 @@ impl<'a> RuleFacts<'a> {
                 active: s.active_tracked(),
                 all: all_revisions(s.documents()),
                 scratch: crate::scratch_reads::generation(),
-                jobs: (s.has_jobs(), s.active_job().map(|job| job.id.0)),
+                jobs: (s.has_jobs(), s.active_job().map(|job| job.id.0), s.active_held()),
                 smart_child: active.is_some_and(|d| s.smart_links.iter().any(|link| link.child == d.doc.id)),
                 fade: s.edit_state.fade.as_ref().map(|fade| (fade.doc, fade.revision)),
                 proofs: s.color().proofs_revision(),
