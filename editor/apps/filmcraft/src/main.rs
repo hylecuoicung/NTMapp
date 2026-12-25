@@ -342,8 +342,6 @@ fn main() -> eframe::Result {
     let os_requests = OsRequests::new();
     #[cfg(target_os = "macos")]
     let _apple_events = craft::platform::open::apple_events::install(os_requests.intake.sender());
-    // NTMapp: right after an install or an update, for the app's picture on the Windows taskbar.
-    std::thread::sleep(ntm_brand::shortcut::wait(ntm_brand::editor::PRODUCT));
     // A panic in a FilmCraft started again for it saved the next mode for the next launch.
     let mut next_saved = false;
     let started = loop {

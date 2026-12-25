@@ -723,8 +723,6 @@ fn main() -> eframe::Result {
         let shown = unclean_notice_shown.clone();
         move || nightly_session::finish_once(&shared, shown.load(std::sync::atomic::Ordering::Relaxed))
     };
-    // NTMapp: right after an install or an update, for the app's picture on the Windows taskbar.
-    std::thread::sleep(ntm_brand::shortcut::wait(ntm_brand::photo::PRODUCT));
     let result = eframe::run_native(
         os_window::name_for(os_window::identity()),
         options,
