@@ -293,7 +293,8 @@ mod tests {
         let key = json!({"clip": clip.0, "effect": index, "param": "speed", "time": time.0});
         refused(&mut s, "effects.moveKeyframe", with(json!({"mediaTime": time.0, "to": time.0 + 1})));
         refused(&mut s, "effects.setKeyframe", with(json!({"mediaTime": time.0, "value": 50.0})));
-        refused(&mut s, "effects.moveKeyframes", json!({"keyframes": [key], "delta": s.sequence_rate().tick_of(5).0}));
+        let delta = s.sequence_rate().tick_of(5).0;
+        refused(&mut s, "effects.moveKeyframes", json!({"keyframes": [key], "delta": delta}));
         refused(&mut s, "effects.setInterpolation", json!({"keyframes": [key], "interp": "hold"}));
         let animated = |s: &Session| s.active_sequence().unwrap().find_item(clip).unwrap().1.effects[index].param("speed").unwrap().is_animated();
         for (command, p) in [

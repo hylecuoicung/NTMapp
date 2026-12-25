@@ -456,10 +456,11 @@ fn show_body(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, clips: &[(Cl
 /// NTMapp: what the disabled Speed row of Time Remapping shows in place of a value: speed keyframes are not
 /// played yet, and this is where the speed of a clip is set.
 fn time_remap_note(ui: &mut egui::Ui) {
-    use craft::ui::contract::{Elide, Show as _, TooltipSpec};
+    use craft::ui::contract::{Show as _, TooltipSpec};
+    use craft::ui::display::{Elide, Text};
 
     let reason = tl!("Time Remapping is not available yet. Use Clip > Speed/Duration to change the speed of the whole clip.");
-    craft::ui::display::Text::new(tl!("Use Speed/Duration"))
+    Text::new(tl!("Use Speed/Duration"))
         .elide(Elide::End)
         .tooltip(TooltipSpec::new(reason).disabled_text(reason))
         .automation_key("effectControls.time_remap.note")
