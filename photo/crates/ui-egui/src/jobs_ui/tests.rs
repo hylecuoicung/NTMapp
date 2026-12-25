@@ -1258,6 +1258,84 @@ fn a_print_that_does_not_finish_holds_the_close_back_once_only() {
     }
 }
 
+/// NTMapp: the answer that let the app quit covers the work of that moment. A print held that quit back: whether it
+/// then fails and leaves the window open, or ends and the close is repeated, work done since is asked about.
+#[test]
+fn a_quit_held_back_by_a_print_asks_about_work_done_since() {
+    for success in [true, false] {
+        let mut h = app_harness();
+        let gate = Arc::new(AtomicBool::new(false));
+        let worker_gate = gate.clone();
+        let started = h
+            .state_mut()
+            .session
+            .start_job(
+                "file.print",
+                json!({}),
+                "Print",
+                false,
+                move |_| {
+                    while !worker_gate.load(Ordering::Relaxed) {
+                        std::thread::sleep(Duration::from_millis(1));
+                    }
+                    if success {
+                        Ok(json!({"sent": true, "spooler": "request id is Office-42", "pdf": null}))
+                    } else {
+                        Err(photocraft_engine::EngineError::Other("queue refused".into()))
+                    }
+                },
+                |_, result| Ok(result),
+            )
+            .unwrap();
+        assert!(matches!(started, Started::Job(_)), "must run on a worker");
+        h.run_steps(2);
+        // The document is unsaved: the close asks, and Don't Save lets the app quit once the print is sent.
+        assert!(press_window_close(h.state_mut()));
+        h.run_steps(3);
+        let ctx = h.ctx.clone();
+        let question = crate::discard_ui::host_id(h.state()).expect("the quit asks first");
+        h.state_mut().framework.dialogs.set_json_field(&ctx, question, "choice", json!("dontSave")).unwrap();
+        crate::dialogs::confirm(h.state_mut(), &ctx, question).unwrap();
+        h.run_steps(2);
+        assert!(h.state().session.documents().is_empty(), "answered");
+        assert!(press_window_close(h.state_mut()), "the quit waits for the print");
+        assert!(h.state().jobs.close_after_saves);
+
+        // Work goes on meanwhile.
+        h.state_mut().run("file.new", json!({"width": 16, "height": 16})).unwrap();
+        h.state_mut().run("layer.new.layer", json!({})).unwrap();
+        assert!(h.state().has_unsaved_work());
+        gate.store(true, Ordering::Relaxed);
+        step_until(&mut h, |app| !app.session.has_jobs());
+        assert!(press_window_close(h.state_mut()), "the next close is held");
+        assert!(h.state().discard.is_some(), "with the question about the new work");
+    }
+}
+
+/// NTMapp: a control client's quit goes ahead without asking, also after a running save held it back. A save that fails
+/// gives that quit up, and closes ask again.
+#[test]
+fn a_control_quit_held_back_by_a_save_does_not_ask_unless_the_save_failed() {
+    for fail in [None, Some("disk full")] {
+        let mut h = app_harness();
+        let gates = Gates { write: Arc::new(AtomicBool::new(true)), ..Gates::default() };
+        h.state_mut().services.save_file = Some(gates.save(fail));
+        // A copy: the document itself stays unsaved.
+        assert_eq!(h.state_mut().write_document("/tmp/photocraft-test/copy.psd".into(), &crate::ExportSettings::default(), true), Ok(None));
+        h.run_steps(2);
+        let (request, _) = crate::control::ControlRequest::new("app.quit", json!({}));
+        let ctx = h.ctx.clone();
+        let crate::control::Reply::Done(reply) = crate::control::handle(h.state_mut(), &ctx, &request) else { panic!("quit replies at once") };
+        assert_eq!(reply["ok"], true, "{reply}");
+        assert!(press_window_close(h.state_mut()), "the quit waits for the save");
+        assert!(h.state().discard.is_none());
+        gates.encode.store(true, Ordering::Relaxed);
+        step_until(&mut h, |app| !app.saving());
+        assert_eq!(press_window_close(h.state_mut()), fail.is_some(), "{fail:?}: closes, unless the save failed");
+        assert_eq!(h.state().discard.is_some(), fail.is_some(), "{fail:?}");
+    }
+}
+
 fn layer_count(app: &PhotocraftApp) -> usize {
     app.session.active().unwrap().doc.layers.len()
 }

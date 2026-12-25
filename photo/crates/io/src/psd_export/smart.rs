@@ -80,6 +80,13 @@ pub(super) fn masked(sm: &photocraft_doc::SmartObject) -> bool {
     sm.filter_mask.as_ref().is_some_and(|m| m.enabled) && sm.filters_enabled && sm.smart_filters.iter().any(|f| f.visible)
 }
 
+/// NTMapp: whether the filter list `fx` of a placed record shows a filter ([`crate::smart_map::FilterStack::shows`]).
+/// Only then do the record's readers mix the filter mask into the layer's pixels, so only then are they stored without
+/// it. A stack with nothing but filters PSD has no form for (Smooth Skin over a selection) shows none.
+pub(super) fn shows_filters(fx: Option<&craft_psd::Descriptor>) -> bool {
+    fx.map(crate::smart_map::filter_stack).is_some_and(|stack| stack.shows())
+}
+
 /// `FEid` data padded to 4 bytes inside the block length: Photoshop counts the padding in the
 /// length and can't open a file whose `FEid` is padded outside it.
 fn padded_fx(fx: &craft_psd::filter_effects::FilterEffects) -> Vec<u8> {

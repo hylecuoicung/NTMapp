@@ -3,11 +3,14 @@
 //! is cancelled or panics removes its temporary file: the earlier file stays as it was, and no half
 //! file is left under the name that was asked for.
 
+use std::collections::HashSet;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
+
+use rayon::prelude::*;
 
 use super::{ExportError, Result};
 
@@ -17,6 +20,9 @@ const PART: &str = ".part";
 const MAX_NAME: usize = 200;
 /// Most symbolic links followed from one path, the limit Linux uses.
 const MAX_LINKS: usize = 40;
+/// How long Windows is asked again for a finished file's place: a virus scanner or a sync program may
+/// hold it, or the file it replaces, for a while after it was closed.
+const PATIENCE: Duration = if cfg!(test) { Duration::from_millis(300) } else { Duration::from_secs(10) };
 
 /// A file on its way to `target`, written under a name of its own beside it. Dropped before
 /// [`Staged::put`] it is removed, so close the file first.
@@ -86,13 +92,29 @@ impl Staged {
     }
 
     /// Put the closed file in its place. When it cannot replace the one that is there, it stays
-    /// beside it under a free name, which the error gives: a whole export is not thrown away.
-    pub(crate) fn put(mut self) -> Result<()> {
+    /// beside it under a free name, which the error gives: a whole export is not thrown away, and
+    /// the earlier file is never written over in place, which an interruption would leave half new.
+    pub(crate) fn put(self) -> Result<()> {
+        self.put_unless(&AtomicBool::new(false))
+    }
+
+    /// [`Staged::put`] for each of `files`. One that cannot take its place keeps none of the others
+    /// from theirs, and after it the others are not waited for.
+    pub(crate) fn put_all(files: Vec<Staged>) -> Result<()> {
+        let given_up = AtomicBool::new(false);
+        let put: Vec<Result<()>> = files.into_par_iter().map(|file| file.put_unless(&given_up)).collect();
+        put.into_iter().collect()
+    }
+
+    /// [`Staged::put`], which waits for the place unless `given_up`, and says there when it did.
+    fn put_unless(mut self, given_up: &AtomicBool) -> Result<()> {
         let temp = std::mem::take(&mut self.temp);
-        let Err(why) = replace(&temp, &self.target) else { return Ok(()) };
-        let free = free_name(&self.target).filter(|free| std::fs::rename(&temp, free).is_ok());
+        let there = std::fs::symlink_metadata(&self.target).is_ok();
+        let Err(why) = place(&temp, &self.target, there, given_up) else { return Ok(()) };
+        let free = free_name(&self.target).filter(|free| std::fs::rename(&temp, free).or_else(|_| copy_new(&temp, free)).is_ok());
         let kept = free.unwrap_or(temp);
-        Err(ExportError::Io(format!("{} could not be replaced ({why}); the finished export is {}", self.target.display(), kept.display())))
+        let failed = if there { "could not be replaced" } else { "could not be written" };
+        Err(ExportError::Io(format!("{} {failed} ({why}); the finished export is {}", self.target.display(), kept.display())))
     }
 }
 
@@ -125,56 +147,111 @@ pub(crate) fn check_writable(path: &str) -> Result<()> {
     OpenOptions::new().write(true).open(path).map(|_| ()).map_err(|e| ExportError::Io(format!("{path}: {e}")))
 }
 
-/// Remove what earlier exports to `target` left beside it when they were killed: nobody holds those
-/// files any more. One written just now may not have been locked yet.
+/// Whether another program has the file at `path` open in a way that keeps it from being replaced, as
+/// a player does that still shows the last export. Only Windows knows this.
+#[cfg(windows)]
+pub fn is_held(path: &str) -> bool {
+    use std::os::windows::fs::OpenOptionsExt;
+    /// The right that replacing a file takes (`DELETE`). Asking for it deletes nothing.
+    const REPLACE: u32 = 0x0001_0000;
+    const ERROR_SHARING_VIOLATION: i32 = 32;
+    OpenOptions::new().access_mode(REPLACE).open(path).is_err_and(|e| e.raw_os_error() == Some(ERROR_SHARING_VIOLATION))
+}
+
+/// Whether another program keeps the file at `path` from being replaced: never here, where an open
+/// file can be.
+#[cfg(not(windows))]
+pub fn is_held(_path: &str) -> bool {
+    false
+}
+
+/// Remove what earlier exports to `target` left beside it when they were killed.
 pub(crate) fn clear_left_over(target: &Path) {
-    let start = temp_start(target);
-    let folder = target.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
-    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    let name = target_name(target);
+    clear(target.parent(), |of| of == name);
+}
+
+/// [`clear_left_over`] for every still of an image sequence exported to `path`
+/// ([`crate::image_sequence_path`]), whatever its number, in one reading of the folder.
+pub(crate) fn clear_left_over_stills(path: &str) {
+    let first = PathBuf::from(crate::image_sequence_path(path, 0, 1));
+    let (Some(stem), Some(ext)) = (Path::new(path).file_stem(), first.extension()) else { return };
+    let (stem, ext) = (stem.to_string_lossy(), format!(".{}", ext.to_string_lossy()));
+    clear(first.parent(), |of| of.strip_prefix(&*stem).and_then(|rest| rest.strip_suffix(ext.as_str())).is_some_and(digits));
+}
+
+/// Remove from `folder` the temporary files of killed exports to the names `ours` picks. An export
+/// keeps at least one of its files locked while it runs, so a process with none locked has ended, and
+/// nobody will want the others it left. One written just now may not have been locked yet.
+fn clear(folder: Option<&Path>, ours: impl Fn(&str) -> bool) {
+    let folder = folder.filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let mut left = Vec::new();
+    let mut running = HashSet::new();
     for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
         let name = entry.file_name();
-        let tag = name.to_str().and_then(|n| n.strip_prefix(start.as_str())).and_then(|n| n.strip_suffix(PART)).and_then(|n| n.split_once('-'));
-        let old = || entry.metadata().is_ok_and(|m| m.is_file() && m.modified().is_ok_and(|t| t.elapsed().is_ok_and(|age| age > Duration::from_secs(10))));
-        let free = || File::open(entry.path()).is_ok_and(|f| f.try_lock().is_ok());
-        if tag.is_some_and(|(process, n)| digits(process) && digits(n)) && old() && free() {
-            let _ = std::fs::remove_file(entry.path());
+        let tag = name.to_str().and_then(|n| n.strip_prefix('.')).and_then(|n| n.strip_suffix(PART)).and_then(|n| n.rsplit_once('.'));
+        let Some((of, (process, n))) = tag.and_then(|(of, tag)| Some((of, tag.split_once('-')?))) else { continue };
+        if !digits(process) || !digits(n) || !ours(of) {
+            continue;
+        }
+        let old = entry.metadata().is_ok_and(|m| m.is_file() && m.modified().is_ok_and(|t| t.elapsed().is_ok_and(|age| age > Duration::from_secs(10))));
+        if old && File::open(entry.path()).is_ok_and(|f| f.try_lock().is_ok()) {
+            left.push((process.to_owned(), entry.path()));
+        } else {
+            running.insert(process.to_owned());
         }
     }
+    for (_, path) in left.iter().filter(|(process, _)| !running.contains(process)) {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+fn digits(s: &str) -> bool {
+    !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())
 }
 
 /// The start of the temporary names of an export to `target`: hidden where a leading dot does that.
 fn temp_start(target: &Path) -> String {
+    format!(".{}.", target_name(target))
+}
+
+/// As much of `target`'s name as its temporary ones hold.
+fn target_name(target: &Path) -> String {
     let name = target.file_name().unwrap_or_default().to_string_lossy();
-    format!(".{}.", &name[..name.floor_char_boundary(MAX_NAME)])
+    name[..name.floor_char_boundary(MAX_NAME)].to_owned()
 }
 
-/// Move the finished `from` over `to`.
-fn replace(from: &Path, to: &Path) -> io::Result<()> {
-    // Windows: a virus scanner may hold a file for a moment after it was closed
-    let mut tries = if cfg!(windows) { 10 } else { 0 };
+/// Give the finished `from` the name `to`. It takes the place of a file that is `there` in one step
+/// or not at all.
+fn place(from: &Path, to: &Path, there: bool, given_up: &AtomicBool) -> io::Result<()> {
+    // with nothing there, `from` alone can be held, and it can be copied all the same
+    let patience = if there { PATIENCE } else { PATIENCE / 10 };
+    let start = web_time::Instant::now();
     let why = loop {
-        match std::fs::rename(from, to) {
+        let why = match std::fs::rename(from, to) {
             Ok(()) => return Ok(()),
-            Err(e) if tries == 0 => break e,
-            Err(_) => std::thread::sleep(Duration::from_millis(100)),
+            Err(why) => why,
+        };
+        let refused = !there && why.kind() == io::ErrorKind::PermissionDenied;
+        if cfg!(not(windows)) || refused || given_up.load(Ordering::Relaxed) || start.elapsed() >= patience {
+            break why;
         }
-        tries -= 1;
+        std::thread::sleep(Duration::from_millis(100));
     };
-    // Windows: a file another program has open, as a player that still shows the last export, can be
-    // written although it cannot be replaced. The new one is whole by now and goes over it at once.
-    if copy_over(from, to).is_err() {
-        return Err(why);
-    }
-    let _ = std::fs::remove_file(from);
-    Ok(())
+    given_up.store(true, Ordering::Relaxed);
+    // some shares let a file be made but not renamed
+    copy_new(from, to).map_err(|_| why)
 }
 
-/// Write the bytes of `from` over those of the file `to`.
-fn copy_over(from: &Path, to: &Path) -> io::Result<()> {
-    let mut from = File::open(from)?;
-    let mut to = OpenOptions::new().write(true).open(to)?;
-    let n = io::copy(&mut from, &mut to)?;
-    to.set_len(n)
+/// Copy `from` to `to`, where there must be no file yet, and remove it. A copy that fails leaves
+/// nothing at `to`.
+fn copy_new(from: &Path, to: &Path) -> io::Result<()> {
+    let mut whole = File::open(from)?;
+    let mut copy = OpenOptions::new().write(true).create_new(true).open(to)?;
+    let copied = io::copy(&mut whole, &mut copy);
+    drop((whole, copy));
+    let _ = std::fs::remove_file(if copied.is_ok() { from } else { to });
+    copied.map(|_| ())
 }
 
 /// `clip.mp4` → the first of `clip_2.mp4`, `clip_3.mp4`, … that no file has.
@@ -258,6 +335,69 @@ mod tests {
         assert!(!now.contains(&".clip.mp4.1-0.part".to_string()), "{now:?}");
         drop(running);
         staged.put().unwrap();
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn the_stills_a_killed_export_left_are_cleared_and_those_of_a_running_one_stay() {
+        let d = folder("left-stills");
+        let left = |name: &str| {
+            let file = File::create(d.join(name)).unwrap();
+            file.set_modified(std::time::SystemTime::now() - Duration::from_secs(3600)).unwrap();
+            file
+        };
+        for name in [".shot000.png.1-0.part", ".shot0012.png.1-1.part", ".shots000.png.1-2.part", ".shot.png.1-3.part", ".shot000.jpg.1-4.part", "shot000.png"]
+        {
+            left(name);
+        }
+        // one still of another process is held open: that export goes on, and so do its other stills
+        let running = left(".shot000.png.2-0.part");
+        running.try_lock().unwrap();
+        left(".shot001.png.2-1.part");
+        clear_left_over_stills(&d.join("shot.png").to_string_lossy());
+        let kept = [".shot.png.1-3.part", ".shot000.jpg.1-4.part", ".shot000.png.2-0.part", ".shot001.png.2-1.part", ".shots000.png.1-2.part", "shot000.png"];
+        assert_eq!(names(&d), kept);
+        drop(running);
+        clear_left_over_stills(&d.join("shot.png").to_string_lossy());
+        assert_eq!(names(&d), [".shot.png.1-3.part", ".shot000.jpg.1-4.part", ".shots000.png.1-2.part", "shot000.png"]);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Where a file can be made but not renamed (some shares), the copy takes the name that was asked
+    /// for, and never that of a file that is there.
+    #[test]
+    fn a_file_that_cannot_be_renamed_is_copied_where_nothing_is_lost() {
+        let d = folder("copy");
+        let (part, target) = (d.join("part"), d.join("clip.mp4"));
+        std::fs::write(&part, b"new").unwrap();
+        std::fs::write(&target, b"earlier").unwrap();
+        assert!(copy_new(&part, &target).is_err());
+        assert_eq!((std::fs::read(&part).unwrap(), std::fs::read(&target).unwrap()), (b"new".to_vec(), b"earlier".to_vec()));
+        std::fs::remove_file(&target).unwrap();
+        copy_new(&part, &target).unwrap();
+        assert_eq!((names(&d), std::fs::read(&target).unwrap()), (vec!["clip.mp4".to_string()], b"new".to_vec()));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A player that still shows the last export keeps it from being replaced: the earlier file stays
+    /// whole and the new one is kept beside it.
+    #[cfg(windows)]
+    #[test]
+    fn a_file_another_program_holds_is_not_written_over() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let d = folder("held");
+        let target = d.join("clip.mp4");
+        std::fs::write(&target, b"earlier").unwrap();
+        // others may read and write it, but not take it away
+        let player = OpenOptions::new().read(true).share_mode(1 | 2).open(&target).unwrap();
+        assert!(is_held(&target.to_string_lossy()));
+        let why = Staged::holding(target.clone(), b"new").unwrap().put().unwrap_err().to_string();
+        assert!(why.contains("could not be replaced") && why.contains("clip_2.mp4"), "{why}");
+        assert_eq!((std::fs::read(&target).unwrap(), std::fs::read(d.join("clip_2.mp4")).unwrap()), (b"earlier".to_vec(), b"new".to_vec()));
+        drop(player);
+        assert!(!is_held(&target.to_string_lossy()));
+        Staged::holding(target.clone(), b"new").unwrap().put().unwrap();
+        assert_eq!(std::fs::read(&target).unwrap(), b"new");
         let _ = std::fs::remove_dir_all(&d);
     }
 

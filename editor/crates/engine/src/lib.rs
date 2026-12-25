@@ -20,6 +20,7 @@ pub mod demo;
 pub mod doc_path;
 pub mod dolby_vision;
 pub mod essential_sound;
+mod export_files;
 pub mod export_tools;
 pub mod graphic_templates;
 pub mod graphics;

@@ -1,6 +1,6 @@
 use super::format::ExportSettings;
 use super::staged::{self, Staged};
-use super::{Arc, ExportError, Mutex, PoisonError, Result, Write, movie_date, pcm};
+use super::{Arc, ExportError, Mutex, Ordering, PoisonError, Progress, Result, Write, movie_date, pcm};
 
 /// Receives in-memory export output: `(path, bytes)` per finished file.
 #[derive(Clone)]
@@ -69,20 +69,22 @@ impl Out {
     }
 
     /// Flush (and hand in-memory output to the sink); returns the file size.
-    pub(crate) fn finish(self, settings: &ExportSettings) -> Result<u64> {
-        self.finish_path(settings, &settings.path)
+    pub(crate) fn finish(mut self, settings: &ExportSettings, progress: &Progress) -> Result<u64> {
+        self.complete()?;
+        not_cancelled(progress)?;
+        self.put(settings, &settings.path)
     }
 
     /// NTMapp: [`Out::finish`] of an MPEG-4 or QuickTime file, which says when it was made.
-    pub(crate) fn finish_movie(mut self, settings: &ExportSettings) -> Result<u64> {
+    pub(crate) fn finish_movie(mut self, settings: &ExportSettings, progress: &Progress) -> Result<u64> {
         if let Some(date) = settings.created {
             movie_date::write_date(&mut self, date).map_err(|e| ExportError::Io(e.to_string()))?;
         }
-        self.finish(settings)
+        self.finish(settings, progress)
     }
 
-    pub(crate) fn finish_path(mut self, settings: &ExportSettings, path: &str) -> Result<u64> {
-        self.complete()?;
+    /// NTMapp: put the [complete](Out::complete) output in its place at `path`.
+    pub(crate) fn put(self, settings: &ExportSettings, path: &str) -> Result<u64> {
         match self {
             Out::File(w, staged) => {
                 // closed before it is moved: Windows moves no open file
@@ -93,6 +95,12 @@ impl Out {
             Out::Mem(c) => write_output(settings, path, c.into_inner()),
         }
     }
+}
+
+/// NTMapp: an error once the export is cancelled. Asked again right before a file takes its place: the
+/// last steps of a big movie take minutes, and a cancelled export keeps the earlier file to the end.
+pub(crate) fn not_cancelled(progress: &Progress) -> Result<()> {
+    if progress.cancel.load(Ordering::Relaxed) { Err(ExportError::Cancelled) } else { Ok(()) }
 }
 
 /// Whether `path` still names the open `file` (the same device and inode). Another process can
@@ -204,6 +212,32 @@ impl Write for SharedBuf {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    /// NTMapp: an export cancelled while its last step runs keeps the earlier file and leaves nothing.
+    #[test]
+    fn an_export_cancelled_at_the_last_step_keeps_the_earlier_file() {
+        let dir = std::env::temp_dir().join(format!("fc-cancelled-late-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("out.wav");
+        std::fs::write(&path, b"earlier").unwrap();
+        let settings = ExportSettings { path: path.to_string_lossy().into_owned(), format: crate::Format::Wav, ..Default::default() };
+        let progress = Progress::default();
+        let export = || {
+            let mut out = Out::create(&settings).unwrap();
+            out.write_all(b"new").unwrap();
+            out
+        };
+        let out = export();
+        progress.cancel.store(true, Ordering::Relaxed);
+        assert!(matches!(out.finish(&settings, &progress), Err(ExportError::Cancelled)));
+        assert_eq!(std::fs::read(&path).unwrap(), b"earlier");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "nothing is left beside it");
+        progress.cancel.store(false, Ordering::Relaxed);
+        assert_eq!(export().finish(&settings, &progress).unwrap(), 3);
+        assert_eq!(std::fs::read(&path).unwrap(), b"new");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn a_displaced_reservation_is_an_error_and_the_replacement_is_kept() {

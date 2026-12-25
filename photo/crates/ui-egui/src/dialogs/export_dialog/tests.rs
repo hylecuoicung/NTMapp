@@ -686,7 +686,7 @@ fn jpeg_export_settings_follow_quality_sampling_cutoff() {
         assert_eq!(options.encode.jpeg_quality, quality);
         assert_eq!(options.encode.jpeg_chroma_subsampling, quality <= 50, "quality {quality}");
     }
-    // Save As retains the codec's existing sampling default.
+    // Save As leaves the sampling to the exporter, which keeps the same cutoff.
     assert!(ExportSettings::default().io_options().encode.jpeg_chroma_subsampling);
 }
 

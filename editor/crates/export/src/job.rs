@@ -645,15 +645,15 @@ impl Exporter {
             }
         }
         let (bytes, extra_files) = match self.mkv.take() {
-            Some(m) => m.finish(&self.settings)?,
+            Some(m) => m.finish(&self.settings, progress)?,
             None => match self.mxf.take() {
-                Some(m) => m.finish(&self.settings)?,
+                Some(m) => m.finish(&self.settings, progress)?,
                 None => {
                     let mux = self.mux.take().ok_or_else(|| ExportError::Encode("internal: the container writer was not created".into()))?;
                     // Upload services and progressive players need the MP4 metadata before media.
                     // The muxer relocates data in bounded chunks and adjusts every sample offset.
                     let w = if self.brand == Brand::Mp4 { mux.finish_faststart() } else { mux.finish() }.map_err(|e| ExportError::Io(e.to_string()))?;
-                    (w.finish_movie(&self.settings)?, Vec::new())
+                    (w.finish_movie(&self.settings, progress)?, Vec::new())
                 }
             },
         };

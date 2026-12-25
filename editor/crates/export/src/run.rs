@@ -1,5 +1,5 @@
 use super::format::{ExportSettings, Format};
-use super::output::{AudioWriter, Out, SharedBuf, write_output, write_side_files};
+use super::output::{AudioWriter, Out, SharedBuf, not_cancelled, write_output, write_side_files};
 use super::staged::{self, Staged};
 use super::still_encode::encode_still_with;
 use super::{
@@ -7,6 +7,7 @@ use super::{
     SourceProvider, Step, Tick, TimeRange, Write, aac_out, audio_out, mp3_out, pcm, pipeline, stepped,
 };
 use filmcraft_project::marked_end;
+use std::path::PathBuf;
 
 /// The range to export (settings → In/Out → whole sequence).
 pub fn export_range(project: &Project, seq: ItemId, settings: &ExportSettings) -> Result<TimeRange> {
@@ -143,7 +144,13 @@ fn export_here(project: &Arc<Project>, seq: ItemId, settings: &ExportSettings, s
     let named = settings.sink.is_none() && settings.output_file.is_none();
     let files = if named { output_files(project, seq, settings) } else { Vec::new() };
     let side_files = settings.side_files.iter().filter(|_| named).map(|(path, _)| path);
-    files.iter().chain(side_files).try_for_each(|file| staged::check_writable(file))?;
+    files.iter().chain(side_files.clone()).try_for_each(|file| staged::check_writable(file))?;
+    // what killed exports left; the other formats look for it as they make their files
+    if named && settings.format.is_image_sequence() {
+        staged::clear_left_over_stills(&settings.path);
+    }
+    let gif = named.then_some(&settings.path).filter(|_| settings.format == Format::Gif);
+    side_files.chain(gif).filter_map(|path| staged::replaceable(path)).for_each(|target| staged::clear_left_over(&target));
     if stepped(settings.format) {
         let mut ex = Exporter::new(project.clone(), seq, settings, progress)?;
         loop {
@@ -222,7 +229,7 @@ fn export_here(project: &Arc<Project>, seq: ItemId, settings: &ExportSettings, s
                     out.seek(SeekFrom::End(0)).map_err(io)?;
                 }
             }
-            let n = out.finish(settings)?;
+            let n = out.finish(settings, progress)?;
             if settings.part_of_batch {
                 progress.done.store(1, Ordering::Relaxed);
             }
@@ -250,6 +257,8 @@ fn export_here(project: &Arc<Project>, seq: ItemId, settings: &ExportSettings, s
             // NTMapp: stills that replace an earlier sequence's wait beside them for the last one: a
             // cancelled export would leave a mix of both that looks complete
             let waiting = (settings.format.is_image_sequence() && !files.is_empty()).then(|| std::sync::Mutex::new(Vec::new()));
+            // held open to the end, which tells other exports that the stills waiting are no leftovers
+            let _running = files.first().filter(|_| waiting.is_some()).map(|still| Staged::create(PathBuf::from(still), false));
             let mut f = f0;
             while f < f1 {
                 if cancelled() {
@@ -305,16 +314,12 @@ fn export_here(project: &Arc<Project>, seq: ItemId, settings: &ExportSettings, s
                 let buf = gif_buf.clone();
                 drop(enc);
                 let data = std::mem::take(&mut *buf.0.lock().unwrap_or_else(PoisonError::into_inner));
+                not_cancelled(progress)?;
                 total = write_output(settings, &settings.path, data)?;
             }
             if let Some(waiting) = waiting {
-                if cancelled() {
-                    return Err(ExportError::Cancelled);
-                }
-                // one that cannot take its place keeps none of the others from theirs
-                let stills = waiting.into_inner().unwrap_or_else(PoisonError::into_inner);
-                let put: Vec<Result<()>> = stills.into_par_iter().map(Staged::put).collect();
-                put.into_iter().collect::<Result<()>>()?;
+                not_cancelled(progress)?;
+                Staged::put_all(waiting.into_inner().unwrap_or_else(PoisonError::into_inner))?;
             }
             (total, count, pipe.watch.damage())
         }

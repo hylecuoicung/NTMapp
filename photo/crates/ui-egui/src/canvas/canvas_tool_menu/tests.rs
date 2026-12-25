@@ -782,6 +782,22 @@ fn pen_shape_menu_enables_shape_ops_and_style_copy_only_when_applicable() {
     assert!(entry_enabled(&app, app.ui.canvas_tool_menu.as_ref().unwrap(), "path.style.pasteFill"));
 }
 
+/// NTMapp: the engine refuses to paint a hidden layer, so the rows are greyed before their dialogs ask anything.
+#[test]
+fn a_hidden_layer_greys_filling_and_stroking_the_path() {
+    let mut app = stroke_app();
+    let layer = app.run("layer.new.layer", json!({})).unwrap()["layer"].as_u64().unwrap();
+    for visible in [true, false] {
+        app.run("layer.setProps", json!({"layer": layer, "visible": visible})).unwrap();
+        assert!(open_here(&mut app, Tool::Pen, [10.0, 10.0]));
+        let menu = app.ui.canvas_tool_menu.as_ref().unwrap();
+        for id in ["path.fill", "path.stroke"] {
+            assert_eq!(entry_enabled(&app, menu, id), visible, "{id}, visible: {visible}");
+        }
+        assert!(entry_enabled(&app, menu, "path.toSelection"));
+    }
+}
+
 #[test]
 fn unfinished_shape_path_disables_actions_that_would_target_the_previous_layer() {
     let mut app = app();
