@@ -3,6 +3,7 @@ use crate::cmd::{
     bad, cmyk_param, color_param, has_doc, has_layer, has_selection, json, layer_copy, layer_panel_option, layer_param, mask_new_layer, merge_group, move_mask,
     parse_blend, pixels, set_clipped, set_mask, set_mask_and_deselect,
 };
+use crate::layer_multi_cmds::{can_merge_down, merge_down_target};
 use photocraft_color::BlendMode;
 
 mod replace_adjustment;
@@ -327,16 +328,10 @@ fn masks() -> Vec<CommandSpec> {
 /// Merge Down, Merge Group and Flatten Image.
 fn merging() -> Vec<CommandSpec> {
     vec![
-        cmd!("layer.mergeDown", "Merge Down", ["Layer"], None, r##"{"layer":id?}"##, has_layer, |s, p| {
+        cmd!("layer.mergeDown", "Merge Down", ["Layer"], None, r##"{"layer":id?}"##, can_merge_down, |s, p| {
             let id = layer_param(s, p)?;
             s.edit("Merge Down", |doc, active| {
-                let path = doc.path_of(id).ok_or(EngineError::NoLayer(id))?;
-                let Some((&idx, parent)) = path.split_last() else { return Err(EngineError::NoLayer(id)) };
-                if idx == 0 {
-                    return Err(EngineError::Other("no layer below to merge into".into()));
-                }
-                let mut below = parent.to_vec();
-                below.push(idx - 1);
+                let below = merge_down_target(doc, id).map_err(|why| EngineError::Other(why.into()))?;
                 let lower = doc.layer_at(&below).ok_or(EngineError::NoLayer(id))?.clone();
                 let upper = doc.layer(id).ok_or(EngineError::NoLayer(id))?.clone();
                 let merged = pixels::merge_down(doc, &lower, &upper);

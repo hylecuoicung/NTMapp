@@ -256,7 +256,9 @@ impl RasterConversion {
     }
 
     pub(super) fn from_profile(mut input: PixelFormat, source: &Profile, output: PixelFormat, destination: &Profile) -> Result<Option<Self>> {
-        if source.same_bytes(destination) {
+        // NTMapp: by colours, not bytes. Photoshop writes a profile in other bytes than ours, and the
+        // round trip that made changes inks (black alone stops being black alone).
+        if source.same_colors(destination) {
             return Ok(None);
         }
         let transform = Transform::new(source, destination, craft_cms::Intent::RelativeColorimetric, true)

@@ -206,8 +206,9 @@ impl PlaceSteps {
         ctx.progress(0.6, "Flattening");
         let mut flatten = Flatten::new(src, banded && self.fine, self.input.fmt, self.input.command())?;
         // NTMapp: from upstream #23746.
-        // Frames and vector sources render through the smart object itself in finish().
-        if self.input.smart && self.input.doc.is_none() {
+        // Frames and vector sources render through the smart object itself in finish(). A picture
+        // placed as plain pixels is converted here too, as nothing converts it later.
+        if !self.input.smart || self.input.doc.is_none() {
             flatten.conversion = crate::smart_cmds::RasterConversion::new(&flatten.doc, self.input.fmt, &self.input.profile)?;
         }
         self.stage = Stage::Flatten(Box::new(flatten));

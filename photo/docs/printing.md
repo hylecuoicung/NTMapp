@@ -5,6 +5,15 @@ position and scale, crop and registration marks, labels, colour handling) and ha
 to a printer. The rendering is `print_cmds.rs` in `photocraft-engine`, shared by the dialog, the
 batch commands and automation (`file.print`, `file.printOneCopy`); this page is about the hand-off.
 
+Print and Print One Copy from the menu or the keyboard apply an open Free Transform first, as Save and
+Export do, so the paper shows what the canvas does. A script is told to commit or cancel it (NTMapp;
+upstream prints the picture from before the box).
+
+The label and the description are 8 pt text in the PDF's own Helvetica when its encoding (WinAnsi)
+has every letter. Otherwise, for Vietnamese or a text of several lines, the text engine draws the whole
+text as outlines with the app's fonts, at most 4000 characters of it (NTMapp; upstream prints `?` for
+each letter WinAnsi lacks).
+
 ## Paper sizes
 
 The Print dialog's named Paper entries and `file.print`'s named `paper` values use the paper table
@@ -78,6 +87,26 @@ is optional and defaults to the system's CUPS; the result is
 with a `note` when no server answers. `"printServer"` on `file.print` sends one job to a named
 server; `"dryRun": true` renders the page and reports the equivalent `lp` command without
 spooling.
+
+## Settings chosen in Properties… (Windows, NTMapp)
+
+A page of only RGB or gray pixels and crop marks is drawn on the printer directly. A picture with an
+embedded colour profile the printer is to manage, a CMYK page, a label or a description goes to the
+printer as a PDF. Both use what was chosen in the driver's own window (Properties…: tray, paper type,
+quality and the rest), with the dialog's Grayscale and Two-sided:
+
+- The PDF's job carries the settings (`craft_print::Job::driver_settings`) and `craft-print` merges them:
+  the job decides the copies, the paper, its orientation, and Grayscale and Two-sided when they are
+  chosen in Print; the driver keeps the rest. Settings on a form of the driver's own that is the page's
+  size, such as a borderless A4 it lists next to the plain one, print on that form. When the driver
+  can't read the settings, or replaces the paper type, resolution or quality in them for this page, the
+  page prints without them and the status line says so. Upstream refuses every such page once settings
+  are chosen.
+- A direct print writes Grayscale and Two-sided into the driver's settings (`dmColor`, `dmDuplex`), and
+  with Grayscale its pixels are gray already, for a driver that has no use for the setting. Left open in
+  Print, what was chosen in Properties… stays. Upstream drops both choices.
+- The copies of a direct print are pages of one document, so with Two-sided the second copy is on the
+  back of the first. As a PDF every copy starts a sheet of its own.
 
 ## Orientation (Windows)
 

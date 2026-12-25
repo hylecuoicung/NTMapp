@@ -1800,7 +1800,8 @@ pub fn entry_enabled(app: &PhotocraftApp, menu: &CanvasToolMenu, command: &str) 
         "path.delete" => has_path && !pending_layer && (pending || menu.path_name.as_deref() != Some("layer")),
         "edit.defineCustomShape" | "path.toSelection" | "path.transform" | "paint.symmetryFromPath" => has_path,
         "view.newGuidesFromShape" => shape && !pending,
-        "path.fill" | "path.stroke" => has_path && can_paint && !pending_layer,
+        // NTMapp: a hidden layer is not painted.
+        "path.fill" | "path.stroke" => has_path && can_paint && !pending_layer && crate::enable_rules::hidden_layer(app, command, &Value::Null).is_none(),
         "path.clippingPath.set" => saved && !pending,
         "layer.combineShapes.unite"
         | "layer.combineShapes.subtractFrontShape"
