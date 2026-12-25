@@ -5,7 +5,7 @@ use egui::accesskit::{NodeId, Role};
 use egui::{Event, Key, Modifiers, ViewportId};
 
 use super::desk::Desk;
-use super::dialogs::{OVERHANG, reach, texts};
+use super::dialogs::{OVERHANG, lists, reach, texts};
 use super::look::{CLOSE, Look, Part};
 use super::menus;
 use super::report::{Report, place};
@@ -57,6 +57,7 @@ fn fits(desk: &mut Desk, panel: &PanelEntry, viewport: ViewportId, report: &mut 
     }
     report.note(&subject, &screen, &format!("it is at {}", place(body.shown)));
     texts(desk, viewport, &subject, &look, top, body.shown, report);
+    lists(&subject, &screen, &look, top, report);
     reach(desk, viewport, &subject, &look, top, report);
 }
 

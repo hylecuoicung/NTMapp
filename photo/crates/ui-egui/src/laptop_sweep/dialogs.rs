@@ -208,12 +208,17 @@ pub(super) fn contents(desk: &mut Desk, subject: &str, viewport: ViewportId, loo
         }
     }
     texts(desk, viewport, subject, look, top, dialog.shown, report);
+    lists(subject, &screen, look, top, report);
+    reach(desk, viewport, subject, look, top, report);
+}
+
+/// Tells the lists of the dialog or panel at `top` that show less of themselves than a person can choose from.
+pub(super) fn lists(subject: &str, screen: &Screen, look: &Look, top: usize, report: &mut Report) {
     for list in look.below(top).iter().filter(|part| part.is_list() && part.shown.is_positive()) {
         if list.shown.height() < LIST && list.laid.height() > list.shown.height() + CLOSE {
-            report.note(subject, &screen, &format!("{} shows only {:.0} points of its {:.0}", list.title(), list.shown.height(), list.laid.height()));
+            report.note(subject, screen, &format!("{} shows only {:.0} points of its {:.0}", list.title(), list.shown.height(), list.laid.height()));
         }
     }
-    reach(desk, viewport, subject, look, top, report);
 }
 
 /// Whether a click on `part` in the main window goes to something in front of `dialog`.

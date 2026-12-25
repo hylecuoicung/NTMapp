@@ -70,14 +70,23 @@ fn words(ctx: &egui::Context) -> (std::sync::Arc<SwatchesWords>, std::sync::Arc<
     (env.words::<SwatchesWords>(), env.words::<PresetWords>())
 }
 
+/// NTMapp: the height in points the panel needs to show its footer, too. On a small laptop it has less, and between the
+/// search row and the footer no swatch was left in view.
+const WITH_FOOTER: f32 = 130.0;
+
 /// The Swatches panel body.
 pub fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let foreground = Srgba::from_array(app.session.tools.foreground);
     let converter = cmyk_converter(app);
+    // The commands of the footer are in the panel's menu and in the menu of a swatch as well.
+    let low = ui.available_height() < WITH_FOOTER;
     let out = {
         let mut panel = SwatchesPanel::new(&app.session.presets().swatches, Bind::bound(&mut app.ui.swatches), foreground);
         if let Some(converter) = &converter {
             panel = panel.cmyk(converter);
+        }
+        if low {
+            panel = panel.footer(None);
         }
         panel.show(ui)
     };

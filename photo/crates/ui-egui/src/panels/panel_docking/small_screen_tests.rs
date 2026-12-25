@@ -4,6 +4,7 @@ use craft::behavior::dock::{Action, Layout, PanelPlace};
 use egui::{Rect, Vec2, vec2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable as _;
+use photocraft_engine::presets::PresetsExt as _;
 use serde_json::json;
 
 use super::{BRUSH_SETTINGS_WIDTH, PhotocraftApp, TRANSIENT_PANEL, apply, planned, show_panel};
@@ -85,4 +86,20 @@ fn brush_settings_opens_wide_until_a_person_gives_it_another_width() {
         h.run_steps(4);
     }
     assert_eq!(chosen(&h), Some(330.0), "the width a person chose stays");
+}
+
+/// What the pictures of the laptop sweep showed: a search row over a footer, and no swatch between them.
+#[test]
+fn swatches_shows_swatches_on_a_small_laptop_and_its_footer_where_there_is_room() {
+    /// What only the footer has.
+    const FOOTER: &str = "Thumbnail size";
+    for (size, roomy) in [(vec2(1093.0, 560.0), false), (vec2(1366.0, 700.0), false), (vec2(1920.0, 1000.0), true)] {
+        let mut h = app(size);
+        show_panel(h.state_mut(), "swatches", Some(true)).expect("it opens");
+        h.run_steps(8);
+        let first = h.state().session.presets().swatches[0].entries[0].name.clone();
+        let shown = h.query_all_by_label(&first).map(|node| node.rect()).fold(Vec2::ZERO, |most, rect| most.max(rect.size()));
+        assert!(shown.y > 10.0 && shown.y > 0.7 * shown.x, "{size:?}: {first} is in view: {shown:?}");
+        assert_eq!(h.query_all_by_label(FOOTER).next().is_some(), roomy, "{size:?}: the footer");
+    }
 }
