@@ -20,7 +20,7 @@
 
 use craft::draw::ui::crop::CropSizeFields;
 use craft::ui::runtime::focus::{self, KeepKeys};
-use craft::ui::runtime::{measure, overlay};
+use craft::ui::runtime::{keys, measure, overlay};
 use egui::{Context, Event, Id, Key, RawInput, ViewportId};
 
 use crate::PhotocraftApp;
@@ -160,7 +160,8 @@ pub(crate) fn show_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui, panel: &str
     let room = ui.max_rect();
     // The window's other panels show bodies of their own, and one of them may hold the field.
     let here = |field: &Id| ctx.read_response(*field).is_some_and(|response| room.contains(response.rect.center()));
-    let ends = || ctx.input(|input| input.raw.events.iter().any(|event| pressed(event).is_some()));
+    // The runtime takes an Escape that goes to a field out of the window's events, and leaves an Enter there.
+    let ends = || !keys::escape_places(&ctx).is_empty() || ctx.input(|input| input.raw.events.iter().any(|event| pressed(event).is_some()));
     let own_window = ctx.viewport_id() != ViewportId::ROOT && !measure::active(&ctx);
     let field = own_window.then(|| one_line_field(&ctx)).flatten().filter(|field| ends() && here(field) && !elsewhere(app));
     let field = field.filter(|_| overlay::open_popups(&ctx).is_empty());

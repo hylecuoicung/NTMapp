@@ -140,11 +140,12 @@ fn every_tool_is_on_screen_on_a_small_laptop_at_every_scaling() {
 fn the_column_arrow_of_a_wrapped_toolbar_switches_the_chosen_width() {
     let mut h = harness(SHORT);
     for (name, columns) in [("Show in two columns", 2), ("Show in one column", 1)] {
-        h.get_by_label(name).click();
+        // By its role: the arrow's tooltip has the same name and shows once the pointer rests on it.
+        h.get_by_role_and_label(egui::accesskit::Role::Button, name).click();
         h.run_steps(8);
         assert_eq!(toolbar_columns(h.state()), Some(columns), "{name} sets the chosen width");
     }
-    assert!(h.query_by_label("Show in two columns").is_some(), "the arrow offers two columns again");
+    assert!(h.query_by_role_and_label(egui::accesskit::Role::Button, "Show in two columns").is_some(), "the arrow offers two columns again");
 }
 
 /// The dock activates the arrow on any release within the click distance, however long the button was held: a slow
