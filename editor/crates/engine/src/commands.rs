@@ -5263,7 +5263,8 @@ fn nest(s: &mut Session, p: &Value) -> Result<Value> {
         for e in &mut v.effects {
             resolve_auto_points(e, (q.settings.width, q.settings.height), (q.settings.width, q.settings.height));
         }
-        let mut a = pr.make_track_item(nid, TrackKind::Audio, start, whole, rate).ok_or_else(|| EngineError::Other("cannot place the nested sequence".into()))?;
+        let mut a =
+            pr.make_track_item(nid, TrackKind::Audio, start, whole, rate).ok_or_else(|| EngineError::Other("cannot place the nested sequence".into()))?;
         // NTMapp: a new clip's length goes to a frame; the nest is as long as what it replaces, also
         // when that ends between two frames, so it neither leaves a gap nor runs into the next clip
         v.duration = whole.duration;
