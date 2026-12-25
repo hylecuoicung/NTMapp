@@ -556,14 +556,20 @@ fn channel_mixer(r: &Reader<'_>, p: &Value, base: Option<&Adjustment>, mode: Col
     Ok(Adjustment::ChannelMixer { matrix, monochrome, cmyk: None })
 }
 
+// NTMapp: from upstream #22001.
+/// The hues Hue/Saturation takes: an absolute hue with Colorize, a shift without.
+pub(crate) fn hue_saturation_bounds(colorize: bool) -> (f32, f32) {
+    if colorize { (0.0, 360.0) } else { (-180.0, 180.0) }
+}
+
 fn hue_saturation(r: &Reader<'_>, base: Option<&Adjustment>) -> Result<Adjustment> {
     let (h, s, l, c, mut ranges) = match base {
         Some(Adjustment::HueSaturation { hue, saturation, lightness, colorize, ranges }) => (*hue, *saturation, *lightness, *colorize, ranges.clone()),
         _ => (0.0, 0.0, 0.0, false, HueRange::defaults()),
     };
     let colorize = r.boolean("colorize", c)?;
-    // Colorize hue is 0..360, a shift is -180..180.
-    let hue = if colorize { r.num("hue", h.rem_euclid(360.0), 0.0, 360.0)? } else { r.num("hue", h, -180.0, 180.0)? };
+    let (hue_min, hue_max) = hue_saturation_bounds(colorize);
+    let hue = r.num("hue", if colorize { h.rem_euclid(hue_max) } else { h }, hue_min, hue_max)?;
     // Turning Colorize on starts at 25% saturation unless one is given, like the dialog's
     // checkbox and Photoshop; an explicit 0 stays 0, which colorizes to grey (#2326).
     let s = if colorize && !c { s.max(25.0) } else { s };
@@ -934,8 +940,8 @@ fn set_levels_gamma(c: &mut LevelsChannel, sample: f32, target: f32) {
 /// colour sample of the image the Levels adjust. RGB: Set Black/White Point move each channel's
 /// input black/white to the sample's value in that channel, so the sample maps to the output
 /// black/white; Set Neutral Gray Point sets each channel's midtone gamma so the channel maps to
-/// the sample's luma, removing the cast while keeping its brightness. The composite record is
-/// kept. Grayscale: Black/White move the composite input; there is no gray picker.
+/// the sample's luma, removing the cast while keeping its brightness. A new white point clears
+/// those channel gammas and keeps the composite. Grayscale picks move only the composite input.
 pub fn levels_eyedropper(base: &Value, picker: CurvesEyedropper, sample: [f32; 3], mode: ColorMode) -> Result<Adjustment> {
     const CMD: &str = "levels eyedropper";
     check_eyedropper(CMD, picker, sample, mode)?;
@@ -955,6 +961,10 @@ pub fn levels_eyedropper(base: &Value, picker: CurvesEyedropper, sample: [f32; 3
         CurvesEyedropper::Black | CurvesEyedropper::White => {
             for (c, v) in per_channel.iter_mut().zip(sample) {
                 set_levels_input(c, v, picker == CurvesEyedropper::Black);
+                // NTMapp: from upstream #25772. A gray pick's cast does not outlive the new white point.
+                if picker == CurvesEyedropper::White {
+                    c.gamma = 1.0;
+                }
             }
         }
         CurvesEyedropper::NeutralGray => {
@@ -1522,3 +1532,7 @@ mod brightness_contrast_limits_tests;
 
 #[cfg(test)]
 mod gradient_map_default_gradient_tests;
+
+#[cfg(test)]
+#[path = "levels_white_eyedropper_gamma_tests.rs"]
+mod levels_white_eyedropper_gamma_tests;
