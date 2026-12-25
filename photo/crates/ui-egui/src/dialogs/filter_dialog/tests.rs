@@ -1765,6 +1765,30 @@ fn replace_color_eyedropper_samples_the_image() {
     assert!(crate::dialogs::canvas_input::armed(&app).is_some());
 }
 
+/// NTMapp: Escape cancels Replace Color although its dropper is armed from the start, before and after a sample.
+#[test]
+fn replace_color_closes_at_one_escape_with_its_dropper_armed() {
+    for sampled in [false, true] {
+        let mut s = photocraft_engine::Session::new();
+        s.execute("file.new", json!({"width": 16, "height": 16, "background": "#00ff00"})).unwrap();
+        let app = PhotocraftApp::new(s, crate::Services::default());
+        let mut h = harness(app, egui::vec2(900.0, 800.0));
+        let id = open(h.state_mut(), REPLACE_COLOR).unwrap();
+        h.run_steps(3);
+        if sampled {
+            assert!(color_eyedropper_sample(h.state_mut(), 4.0, 4.0, egui::Modifiers::NONE));
+            h.run_steps(2);
+        }
+        assert!(crate::dialogs::canvas_input::armed(h.state()).is_some(), "the dropper is armed");
+        let before = history(h.state());
+        h.key_press(egui::Key::Escape);
+        h.run_steps(3);
+        assert!(!is_open(h.state(), id), "Escape cancels it (sampled: {sampled})");
+        assert_eq!(history(h.state()), before, "nothing was applied");
+        assert!(crate::dialogs::canvas_input::armed(h.state()).is_none(), "the dropper went with it");
+    }
+}
+
 /// A press at the document point `(x, y)` with the dialog's eyedropper armed, as the canvas's pick takes it.
 fn color_eyedropper_sample(app: &mut PhotocraftApp, x: f64, y: f64, mods: egui::Modifiers) -> bool {
     let consumed = crate::dialogs::canvas_input::pick_dropper(app, [x, y], craft::keymap::Mods::from_egui(&mods, craft::keymap::Platform::current()));

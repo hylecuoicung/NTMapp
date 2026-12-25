@@ -84,6 +84,8 @@ impl PhotocraftApp {
     fn setup(ctx: &egui::Context, theme: theme::AppTheme, frame: Option<craft::window::policy::Decision>, settings: Option<&std::path::Path>) {
         crate::icons::register();
         theme::install_runtime(ctx, frame, settings);
+        // NTMapp: Enter in a dialog's list is the dialog's (`dialogs::list_keys`).
+        crate::dialogs::list_keys::install(ctx);
         egui_extras::install_image_loaders(ctx);
         theme::apply(ctx, &theme);
         // egui's own ⌘+ / ⌘- / ⌘0 scale the whole interface; PhotoCraft zooms the canvas instead
