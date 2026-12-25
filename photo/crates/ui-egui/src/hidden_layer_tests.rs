@@ -1,8 +1,10 @@
 //! #571: tools leave hidden layers alone, as in Photoshop. Auto-Select never picks a hidden layer,
 //! and painting on or moving a hidden target layer is refused at the press with Photoshop's
 //! "the target layer is hidden" instead of changing pixels nobody can see.
+//!
+//! NTMapp: so do the menus: Clear, Cut, Fill, the adjustments and the filters are greyed on a hidden layer.
 
-use photocraft_doc::LayerId;
+use photocraft_doc::{LayerContent, LayerId};
 use photocraft_geom::Rect;
 use serde_json::json;
 
@@ -112,4 +114,98 @@ fn the_live_gradient_still_works_over_a_hidden_layer() {
     assert!(!app.ui.status.contains("hidden"), "{}", app.ui.status);
     assert_eq!(app.session.active().unwrap().doc.layers.len(), layers + 1, "a Gradient Fill layer was added");
     assert_eq!(bounds(&app, id), Rect::new(8, 8, 24, 24));
+}
+
+/// Menu items that would change the layer's pixels, Smooth Skin, Local Adjustments and Content-Aware Fill among them.
+const EDITS: [&str; 16] = [
+    "edit.clear",
+    "edit.cut",
+    "edit.fill",
+    "edit.fillForeground",
+    "edit.stroke",
+    "edit.contentAwareFill",
+    "image.adjustments.invert",
+    "image.adjustments.levels",
+    "image.autoTone",
+    "image.applyImage",
+    "layer.new.layerViaCut",
+    "filter.blur.gaussianBlur",
+    "filter.smoothSkin",
+    "filter.liquify",
+    "filter.cameraRaw",
+    crate::local_adjust::COMMAND,
+];
+
+fn show(app: &mut PhotocraftApp, id: LayerId, visible: bool) {
+    app.run("layer.setProps", json!({"layer": id.0, "visible": visible})).unwrap();
+}
+
+/// Each is greyed; its menu item and its shortcut say why, open no dialog and change nothing. Shown, the layer takes them.
+#[test]
+fn edits_of_a_hidden_layer_are_greyed_and_say_why() {
+    let (mut app, id) = app(Tool::Move);
+    app.run("select.rect", json!({"x": 10, "y": 10, "width": 8, "height": 8})).unwrap();
+    let ctx = app.ctx().clone();
+    let (doc, n) = (app.session.active().unwrap().doc.clone(), steps(&app));
+    for command in EDITS {
+        assert!(!crate::menus::is_enabled(&app, command), "{command} is greyed");
+        let refused = crate::menus::invoke(&mut app, &ctx, command, json!({})).unwrap_err();
+        assert!(refused.contains("target layer is hidden"), "{command}: {refused}");
+        app.ui.status.clear();
+        crate::shortcut_dispatch::dispatch(&mut app, &ctx, command);
+        assert!(app.ui.status_error && app.ui.status.contains("target layer is hidden"), "{command}: {:?}", app.ui.status);
+        assert!(app.framework.dialogs.open_dialogs().is_empty(), "{command} opens nothing");
+    }
+    // Content-Aware Fill onto a new layer and the like go past the menus: the engine answers for what they change.
+    assert!(app.run("filter.blur.gaussianBlur", json!({"radius": 2})).unwrap_err().contains("target layer is hidden"));
+    assert_eq!((&*app.session.active().unwrap().doc, steps(&app)), (&*doc, n));
+    show(&mut app, id, true);
+    for command in EDITS {
+        assert!(crate::menus::is_enabled(&app, command), "{command} is live on the shown layer");
+    }
+}
+
+/// Inside a hidden group the layer is hidden too; its targeted mask still takes an adjustment, a smart object a filter.
+#[test]
+fn a_targeted_mask_and_a_smart_object_stay_live_when_hidden() {
+    let (mut app, id) = app(Tool::Move);
+    show(&mut app, id, true);
+    app.run("layer.groupLayers", json!({})).unwrap();
+    let group = app.session.active().unwrap().active_layer.unwrap();
+    show(&mut app, group, false);
+    app.run("layer.select", json!({"layer": id.0})).unwrap();
+    assert!(!crate::menus::is_enabled(&app, "image.adjustments.invert"));
+    let ctx = app.ctx().clone();
+    app.run("layer.layerMask.revealAll", json!({})).unwrap();
+    assert!(app.layer_mask_targeted(), "a new mask is the target");
+    assert!(crate::menus::is_enabled(&app, "image.adjustments.invert") && crate::menus::is_enabled(&app, "filter.blur.gaussianBlur"));
+    let before = app.session.active().unwrap().doc.layer(id).unwrap().clone();
+    crate::menus::invoke(&mut app, &ctx, "image.adjustments.invert", json!({})).unwrap();
+    let after = app.session.active().unwrap().doc.layer(id).unwrap().clone();
+    assert!(after.surface() == before.surface() && after.mask != before.mask, "the mask is inverted, not the photo");
+    app.ui.mask_target = false;
+    app.run("channel.target", json!({"channel": "composite"})).unwrap();
+    assert!(!crate::menus::is_enabled(&app, "image.adjustments.invert"), "the pixels are the target again");
+
+    app.run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    for command in ["image.adjustments.invert", "filter.blur.gaussianBlur", "filter.smoothSkin", crate::local_adjust::COMMAND] {
+        assert!(crate::menus::is_enabled(&app, command), "{command} becomes a smart filter");
+    }
+}
+
+/// A filter on a type layer asks to rasterize it; on a hidden one that would throw the text away and then be refused.
+#[test]
+fn a_filter_never_rasterizes_a_hidden_type_layer() {
+    let (mut app, _) = app(Tool::Move);
+    let text = LayerId(app.run("type.create", json!({"text": "Hi", "size": 20, "x": 8, "y": 40})).unwrap()["layer"].as_u64().unwrap());
+    show(&mut app, text, false);
+    let ctx = app.ctx().clone();
+    assert!(!crate::menus::is_enabled(&app, "filter.blur.gaussianBlur"));
+    crate::shortcut_dispatch::dispatch(&mut app, &ctx, "filter.blur.gaussianBlur");
+    assert!(app.ui.status.contains("target layer is hidden"), "{}", app.ui.status);
+    assert!(crate::menus::invoke(&mut app, &ctx, "filter.blur.gaussianBlur", json!({})).is_err());
+    assert!(app.framework.dialogs.open_dialogs().is_empty(), "nothing asks to rasterize it");
+    assert!(matches!(app.session.active().unwrap().doc.layer(text).unwrap().content, LayerContent::Text(_)));
+    show(&mut app, text, true);
+    assert!(crate::menus::is_enabled(&app, "filter.blur.gaussianBlur"), "shown, it asks");
 }

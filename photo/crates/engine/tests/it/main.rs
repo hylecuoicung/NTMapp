@@ -75,6 +75,7 @@ mod define_brush_sampled_number;
 mod duplicate_layer_comps;
 mod duplicate_slices;
 mod duplicate_variables;
+mod edits_of_a_hidden_layer;
 mod empty_selection_combine;
 mod eraser_locked;
 mod explicit_layer_target;
