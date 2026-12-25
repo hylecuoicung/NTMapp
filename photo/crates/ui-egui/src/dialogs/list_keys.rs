@@ -13,13 +13,19 @@
 //! of the next one. The framework has taken an Escape out of the events by then; [`before_input`] sees it before, in the
 //! main window.
 //!
-//! An open list, a menu, a text field and a button keep their keys. In Keyboard Shortcuts and Menus only the drop-down
-//! lists give way: Enter on a row of its table begins to change that row's shortcut.
+//! An open list, a menu, a text field and a button keep their keys. In Keyboard Shortcuts and Menus the drop-down lists
+//! and the tabs give way: Enter on a row of its table begins to change that row's shortcut.
+//!
+//! Preferences opens with the keyboard in its search field, and there it stays when a setting is ticked. The field hands
+//! Enter to the list of pages, so Enter did nothing in that window. It gives way too, until something is searched: the
+//! first Enter after typing, or after an arrow key moved in the list, is still the list's.
 
 use std::sync::Arc;
 
-use craft::ui::runtime::{focus, overlay};
-use egui::{Context, Event, Id, RawInput};
+use craft::behavior::Axis;
+use craft::ui::dialog::StackDialog;
+use craft::ui::runtime::{focus, keys, overlay};
+use egui::{Context, Event, Id, Key, RawInput};
 
 use crate::PhotocraftApp;
 use crate::crop_ui::enter::pressed;
@@ -30,8 +36,19 @@ enum Front {
     #[default]
     Nothing,
     Dialog,
+    Preferences,
     /// Keyboard Shortcuts and Menus.
     Shortcuts,
+}
+
+/// What has the keyboard in a window of a dialog, and gives it up for Enter.
+#[derive(Clone, Copy)]
+enum Holder {
+    /// A list, a row of tabs or a closed drop-down list.
+    List(Id),
+    /// A text field of Preferences. `used`: something was typed in it, or an arrow key moved in the list it searches,
+    /// since it got the keyboard and since the last click and the last Enter.
+    Field { id: Id, used: bool },
 }
 
 /// Where [`before_input`] tells the callbacks what is in front.
@@ -39,9 +56,9 @@ fn front_slot() -> Id {
     Id::unique("photocraft.list-keys.front")
 }
 
-/// Where the list with the keyboard is noted, for the window of the running pass.
-fn list_slot(ctx: &Context) -> Id {
-    Id::unique(("photocraft.list-keys.list", ctx.viewport_id()))
+/// Where the holder of the keyboard is noted, for the window of the running pass.
+fn holder_slot(ctx: &Context) -> Id {
+    Id::unique(("photocraft.list-keys.holder", ctx.viewport_id()))
 }
 
 /// Puts the callbacks around the passes of `ctx`. The app's setup calls it once for a context.
@@ -50,15 +67,24 @@ pub(crate) fn install(ctx: &Context) {
     ctx.on_begin_pass("Enter goes from a list to its dialog", Arc::new(|ui| give_way(ui.ctx())));
 }
 
-/// The list or closed drop-down list of a dialog that has the keyboard.
+/// The list, row of tabs or closed drop-down list of a dialog that has the keyboard.
 fn focused_list(ctx: &Context, front: Front) -> Option<Id> {
     if front == Front::Nothing || !overlay::open_popups(ctx).is_empty() {
         return None;
     }
     let stop = focus::focused_rec(ctx)?.stop;
     let drop_down = stop.keys.type_ahead;
-    let rows = stop.role.space && front == Front::Dialog;
+    let tabs = stop.role.reorder_axis == Axis::X;
+    let rows = stop.role.space && (front != Front::Shortcuts || tabs);
     (!stop.text && (drop_down || rows)).then_some(stop.root)
+}
+
+/// The text field of Preferences that has the keyboard.
+fn focused_field(ctx: &Context, front: Front) -> Option<Id> {
+    if front != Front::Preferences || !overlay::open_popups(ctx).is_empty() {
+        return None;
+    }
+    focus::focused_rec(ctx).filter(|rec| rec.stop.text).and_then(|_| ctx.memory(|memory| memory.focused()))
 }
 
 /// The plain Enter (`true`) or Escape (`false`) of `events`, when it is the one key pressed in them and not a held key's
@@ -69,30 +95,59 @@ fn one_press(events: &[Event]) -> Option<bool> {
     pressed(press).filter(|_| presses.next().is_none())
 }
 
-/// At the end of a pass: which list of the window has the keyboard.
+/// Whether `event` uses a search field: it types, or moves the caret or the row picked in the list.
+fn types(event: &Event) -> bool {
+    match event {
+        Event::Text(_) | Event::Paste(_) | Event::Ime(_) | Event::Cut => true,
+        Event::Key { key, pressed: true, modifiers, .. } => *key != Key::Enter && !(modifiers.ctrl || modifiers.command || modifiers.alt),
+        _ => false,
+    }
+}
+
+/// Whether `event` ends the use of a search field: a click, or the Enter that picked the row.
+fn ends_typing(event: &Event) -> bool {
+    matches!(event, Event::PointerButton { pressed: true, .. } | Event::Key { key: Key::Enter, pressed: true, .. })
+}
+
+/// At the end of a pass: what of the window has the keyboard.
 fn note(ctx: &Context) {
     let front = ctx.data(|data| data.get_temp::<Front>(front_slot())).unwrap_or_default();
-    let (slot, list) = (list_slot(ctx), focused_list(ctx, front));
-    ctx.data_mut(|data| match list {
-        Some(list) => {
-            data.insert_temp(slot, list);
+    let now = focused_list(ctx, front).map(Holder::List).or_else(|| focused_field(ctx, front).map(|id| Holder::Field { id, used: false }));
+    let slot = holder_slot(ctx);
+    ctx.data_mut(|data| match (now, data.get_temp::<Holder>(slot)) {
+        (Some(Holder::Field { id, .. }), Some(Holder::Field { id: held, .. })) if id == held => {}
+        (Some(holder), _) => {
+            data.insert_temp(slot, holder);
         }
-        None => data.remove::<Id>(slot),
+        (None, _) => data.remove::<Holder>(slot),
     });
 }
 
-/// At the start of a pass, before its keys are handed out: a list with the keyboard gives it up for an Enter.
+/// At the start of a pass, before its keys are handed out: what has the keyboard gives it up for an Enter.
 fn give_way(ctx: &Context) {
-    let slot = list_slot(ctx);
-    let Some(list) = ctx.data(|data| data.get_temp::<Id>(slot)) else { return };
-    if ctx.input(|input| one_press(&input.events)) == Some(true) {
-        ctx.memory_mut(|memory| memory.surrender_focus(list));
+    let slot = holder_slot(ctx);
+    let Some(holder) = ctx.data(|data| data.get_temp::<Holder>(slot)) else { return };
+    let (enter, ended, typed) =
+        ctx.input(|input| (one_press(&input.events) == Some(true), input.events.iter().any(ends_typing), input.events.iter().any(types)));
+    let gives = match holder {
+        Holder::List(id) => Some(id),
+        Holder::Field { id, used } => {
+            ctx.data_mut(|data| {
+                data.insert_temp(slot, Holder::Field { id, used: !ended && (used || typed) });
+            });
+            (!used).then_some(id)
+        }
+    };
+    if let Some(id) = gives.filter(|_| enter) {
+        ctx.memory_mut(|memory| memory.surrender_focus(id));
     }
 }
 
 /// Before the main window's pass reads its input: what is in front, for the callbacks, and Escape.
 pub(crate) fn before_input(app: &PhotocraftApp, ctx: &Context, raw: &RawInput) {
-    let front = if app.dialog_open() {
+    let front = if crate::prefs_ui::window_in_front(app) {
+        Front::Preferences
+    } else if app.dialog_open() {
         Front::Dialog
     } else if crate::prefs_ui::shortcuts_open(app) {
         Front::Shortcuts
@@ -105,6 +160,14 @@ pub(crate) fn before_input(app: &PhotocraftApp, ctx: &Context, raw: &RawInput) {
     {
         ctx.memory_mut(|memory| memory.surrender_focus(list));
     }
+}
+
+/// Whether the dialog `D` is in front and nothing in it used this pass's Enter, which is taken then: for a dialog that has
+/// no default button in the framework, asked right after the dialogs were shown.
+pub(crate) fn enter_left<D: StackDialog>(app: &PhotocraftApp, ctx: &Context) -> bool {
+    let dialogs = &app.framework.dialogs;
+    let in_front = dialogs.get::<D>().is_some_and(|dialog| dialogs.stack().top() == Some(dialog.id()));
+    in_front && overlay::open_popups(ctx).is_empty() && keys::take_submit(ctx)
 }
 
 #[cfg(test)]

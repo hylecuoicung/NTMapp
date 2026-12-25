@@ -238,6 +238,21 @@ fn enter_is_ok_and_escape_is_cancel_on_both_tabs() {
     }
 }
 
+/// NTMapp: a click on a tab leaves the keyboard on the row of tabs, and Enter is still OK.
+#[test]
+fn enter_is_ok_after_a_click_on_a_tab() {
+    use egui::accesskit::Role;
+
+    let mut h = harness();
+    crate::prefs_ui::open_shortcuts(h.state_mut(), 0);
+    h.run_steps(5);
+    h.get_by_role_and_label(Role::Tab, "Menus").click();
+    h.run_steps(3);
+    assert!(h.query_all_by_label("Show All Menu Items").next().is_some(), "the click shows the tab");
+    tap(&mut h, Key::Enter, Modifiers::NONE);
+    assert!(!crate::prefs_ui::shortcuts_open(h.state()), "one Enter closes the dialog");
+}
+
 /// NTMapp: the Menus tab scrolls to the last menu item, and only the rows in view are drawn: with all of them in every
 /// frame the dialog crept.
 #[test]

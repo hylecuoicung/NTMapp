@@ -259,6 +259,12 @@ pub fn window_open(app: &PhotocraftApp) -> bool {
     app.framework.dialogs.is_open::<PrefsDialog>()
 }
 
+/// NTMapp: whether the Preferences window is the dialog in front, with no prompt of its own over it.
+pub(crate) fn window_in_front(app: &PhotocraftApp) -> bool {
+    let dialogs = &app.framework.dialogs;
+    dialogs.get::<PrefsDialog>().is_some_and(|window| dialogs.stack().top() == Some(window.id()))
+}
+
 /// The open draft the canvas reads for grid and slice display. Guides stay tied to the saved settings.
 pub(crate) fn overlay_preview(app: &PhotocraftApp) -> Option<GuidesGridAndSlices> {
     app.framework.dialogs.get::<PrefsDialog>()?.doc.as_ref()?.draft().get("guidesGridAndSlices")

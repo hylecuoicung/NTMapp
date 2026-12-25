@@ -211,7 +211,6 @@ impl StackDialog for Customize {
             .ok_label(tl!("Done").to_string())
             .button_place(ButtonPlace::Side)
             .alt_resets(false)
-            .enter_confirms(false)
             .footer_extra(|ui| {
                 ui.horizontal(|ui| {
                     Icon::new(IconSpec::svg(IconId::new("info"))).show(ui);

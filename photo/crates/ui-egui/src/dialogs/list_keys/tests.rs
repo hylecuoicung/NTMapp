@@ -3,9 +3,10 @@
 use craft::draw::ui::crop::CropRatio;
 use craft::ui::runtime::overlay;
 use egui::accesskit::Role;
-use egui::{Key, vec2};
+use egui::{Event, Key, vec2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
+use photocraft_engine::prefs::SavedPrefsExt as _;
 use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
@@ -42,6 +43,14 @@ fn steps(h: &App) -> usize {
 fn size(h: &App) -> Option<String> {
     let mut lists = h.query_all_by_role(Role::ComboBox).filter(|list| list.accesskit_node().label().is_some_and(|label| label.starts_with("Size")));
     lists.next().and_then(|list| list.accesskit_node().value())
+}
+
+/// Opens the dialog of the menu command `id`.
+fn ask(h: &mut App, id: &str) {
+    let ctx = h.ctx.clone();
+    crate::menus::invoke(h.state_mut(), &ctx, id, Value::Null).expect("the dialog opens");
+    h.run_steps(6);
+    assert!(h.state().dialog_open());
 }
 
 /// Opens Ripple, and in it the list of sizes.
@@ -118,4 +127,52 @@ fn enter_confirms_and_escape_cancels_after_a_click_on_a_row() {
         assert!(!h.state().dialog_open(), "{key:?} closes the dialog at once");
         assert_eq!(crate::crop_presets::open_delete(h.state_mut()).is_none(), deleted, "the preset is deleted after Enter alone");
     }
+}
+
+/// Preferences opens with the keyboard in its search field, and a tick leaves it there: one Enter is OK all the same.
+#[test]
+fn enter_is_ok_in_preferences_as_it_opened_and_after_a_tick() {
+    for tick in [false, true] {
+        let mut h = app();
+        let before = h.state().session.prefs_to_json();
+        ask(&mut h, "edit.preferences.general");
+        if tick {
+            h.get_by_role_and_label(Role::CheckBox, "Beep when done").click();
+            h.run_steps(4);
+        }
+        press(&mut h, Key::Enter);
+        assert!(!h.state().dialog_open(), "one Enter closes Preferences, a box ticked: {tick}");
+        assert!(!tick || h.state().session.prefs_to_json() != before, "and OK keeps what was ticked");
+    }
+}
+
+/// The Enter that ends a search takes the page it stands on; the next one is OK.
+#[test]
+fn enter_after_a_search_in_preferences_is_the_lists() {
+    let mut h = app();
+    ask(&mut h, "edit.preferences.general");
+    h.event(Event::Text("cursor".into()));
+    h.run_steps(4);
+    press(&mut h, Key::ArrowDown);
+    press(&mut h, Key::Enter);
+    assert!(h.state().dialog_open(), "the first Enter is the search's");
+    press(&mut h, Key::Enter);
+    assert!(!h.state().dialog_open(), "the second is OK");
+}
+
+/// The Preset Manager has no OK, only Done: Enter is Done after a pick from its list of kinds.
+#[test]
+fn enter_closes_the_preset_manager_after_a_pick() {
+    let mut h = app();
+    ask(&mut h, "edit.presets.presetManager");
+    let kinds = |h: &App| h.query_all_by_role(Role::ComboBox).map(|list| list.accesskit_node().value().unwrap_or_default()).collect::<Vec<_>>();
+    assert!(kinds(&h).iter().any(|kind| kind == "Brushes"), "{:?}", kinds(&h));
+    h.query_all_by_role(Role::ComboBox).find(|list| list.accesskit_node().value().as_deref() == Some("Brushes")).expect("the kinds").click();
+    h.run_steps(4);
+    assert_eq!(lists_open(&h), 1, "a click opens the list");
+    h.query_all_by_label("Patterns").last().expect("the entry").click();
+    h.run_steps(4);
+    assert!(kinds(&h).iter().any(|kind| kind == "Patterns") && lists_open(&h) == 0, "{:?}", kinds(&h));
+    press(&mut h, Key::Enter);
+    assert!(!h.state().dialog_open(), "one Enter closes the Preset Manager");
 }
