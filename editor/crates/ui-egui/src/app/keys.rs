@@ -56,8 +56,15 @@ impl FilmcraftApp {
         // selection once they ran, as production's toolbar did; a shortcut, the palette and automation leave it.
         let from_toolbar = matches!(fired.source, FireSource::Pointer | FireSource::Access);
         match menus::invoke_with_paste(self, ctx, &id, params, pasted) {
-            Ok(_) if from_toolbar && matches!(id.as_str(), "transcript.extract" | "transcript.lift") => self.ui.transcript_sel = None,
-            Ok(_) => {}
+            Ok(done) => {
+                if from_toolbar && matches!(id.as_str(), "transcript.extract" | "transcript.lift") {
+                    self.ui.transcript_sel = None;
+                }
+                // NTMapp: what the command left as it was, like a locked music track
+                if let Some(warnings) = menus::messages(&done, "warnings") {
+                    self.ui.status = warnings;
+                }
+            }
             Err(e) => self.ui.status = e,
         }
     }

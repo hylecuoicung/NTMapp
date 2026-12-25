@@ -836,6 +836,47 @@ fn media_browser_navigation_import_and_columns() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// NTMapp: a file that cannot be read, beside one that can, is named in the status line when the import
+/// comes from the Media Browser: from an entry's menu, and by a drag to the Project panel.
+#[test]
+fn a_media_browser_import_names_the_files_it_could_not_read() {
+    let dir = media_dir("partial");
+    std::fs::write(dir.join("broken.wav"), b"not a sound").unwrap();
+    for drag in [false, true] {
+        let mut d = Driver::with(crate::support::in_browser_dir(Session::default(), &dir));
+        d.ok("ui.set", json!({"workspace": "Editing"}));
+        d.exec("file.newSequence", json!({"name": "Cut"}));
+        d.ok("ui.panel.show", json!({"panel": "Project"}));
+        d.ok("ui.menu.invoke", json!({"id": "window.floatPanel", "params": {"panel": "MediaBrowser", "rect": [700.0, 60.0, 700.0, 400.0]}}));
+        d.exec("mediaBrowser.navigate", json!({"path": dir.to_string_lossy()}));
+        d.wait_for("mediaBrowser.entry.broken.wav");
+        let chosen = ["b-roll.wav", "broken.wav"].map(|n| dir.join(n).to_string_lossy().into_owned());
+        d.exec("mediaBrowser.select", json!({"paths": chosen}));
+        d.frames(2);
+        let before = d.app().session.project.items.len();
+        if drag {
+            let from = d.rect("mediaBrowser.entry.b-roll.wav");
+            let to = d.rect("panel.Project");
+            d.ok(
+                "ui.drag",
+                json!({
+                    "from": {"x": from[0] + 40.0, "y": from[1] + from[3] / 2.0},
+                    "to": {"x": to[0] + to[2] / 2.0, "y": to[1] + to[3] * 0.7},
+                    "steps": 20
+                }),
+            );
+        } else {
+            d.ok("ui.click", json!({"id": "mediaBrowser.entry.b-roll.wav", "button": "right"}));
+            d.frames(3);
+            d.click("mediaBrowser.entryMenu.import");
+        }
+        d.frames(4);
+        assert_eq!(d.app().session.project.items.len(), before + 1, "drag {drag}: the readable file is in");
+        assert!(d.app().ui.status.contains("broken.wav"), "drag {drag}: {:?}", d.app().ui.status);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn media_browser_column_dragged_past_the_header_is_still_saved() {
     let dir = media_dir("resize-out");

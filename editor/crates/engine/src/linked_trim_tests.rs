@@ -57,3 +57,31 @@ fn unlinked_rate_stretch_leaves_the_partner_alone() {
     assert_eq!(state(&s, video).1, before_v.1 + s.sequence_rate().tick_of(12));
     assert_eq!(state(&s, sound).1, before_a.1 + s.sequence_rate().tick_of(12), "the linked audio follows");
 }
+
+/// NTMapp: a clip relinked to a shorter file runs past the end of its media. Dragging its end out,
+/// by less or by more than it is too long, leaves it as it is, and the drag's preview says so.
+#[test]
+fn a_clip_past_the_end_of_its_media_does_not_get_longer() {
+    for (mode, trim_mode) in [("regular", filmcraft_edit::TrimMode::Regular), ("ripple", filmcraft_edit::TrimMode::Ripple)] {
+        for linked in [true, false] {
+            let (mut s, video, sound) = linked_pair();
+            let f = |n: i64| s.sequence_rate().tick_of(n);
+            let frames = [1, 4, -1].map(|n| (n, f(n)));
+            let (len, over) = (f(48), f(45));
+            let item = s.active_sequence().unwrap().find_item(video).unwrap().1.item;
+            match std::sync::Arc::make_mut(&mut s.project).items.get_mut(&item).map(|i| &mut i.kind) {
+                Some(filmcraft_project::ItemKind::Media(m)) => m.info.duration = over,
+                other => panic!("not media: {other:?}"),
+            }
+            for (n, asked) in frames {
+                let gets = asked.min(Tick::ZERO);
+                let shown = crate::commands::trim_delta_linked(&s, video, filmcraft_edit::Edge::Out, trim_mode, asked, linked).unwrap();
+                assert_eq!(shown, gets, "{mode} {n}: the preview");
+                let r = s.execute("timeline.trim", json!({"clip": video.0, "edge": "out", "mode": mode, "deltaFrames": n, "linked": linked})).unwrap();
+                assert_eq!(r["delta"], json!(gets.0), "{mode} {n}");
+                assert_eq!(state(&s, video).1, len + gets, "{mode} {n}");
+                assert_eq!(state(&s, sound).1, if linked { len + gets } else { len }, "{mode} {n}");
+            }
+        }
+    }
+}

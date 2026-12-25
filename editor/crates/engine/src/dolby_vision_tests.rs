@@ -641,6 +641,13 @@ fn a_movie_cut_short_before_its_configuration_changes_imports_with_the_frames_it
     let r = s.execute("file.import", json!({"paths": [write(&dir, "cut-again.mov", &bytes)]})).unwrap();
     assert_eq!(r["items"].as_array().map(Vec::len), Some(1), "{r}");
     assert!(r["errors"][0].as_str().is_some_and(|e| e.contains("cut-again.mov: the file is incomplete")), "{r}");
+    // so does opening it from the Media Browser, which imports it; the second time it is there already
+    let mut s = Session::default();
+    let path = write(&dir, "cut-source.mov", &bytes);
+    let r = s.execute("mediaBrowser.openInSource", json!({"path": path})).unwrap();
+    assert!(r["errors"][0].as_str().is_some_and(|e| e.contains("cut-source.mov: the file is incomplete")), "{r}");
+    let r = s.execute("mediaBrowser.openInSource", json!({"path": path})).unwrap();
+    assert!(r["item"].is_u64() && r.get("errors").is_none(), "{r}");
 }
 
 #[test]
