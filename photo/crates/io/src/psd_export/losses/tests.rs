@@ -99,6 +99,43 @@ fn a_smart_filter_is_lost_when_the_psd_opens_without_it() {
 }
 
 #[test]
+fn stack_modes_video_frames_and_data_sets_are_lost() {
+    let plain = |doc: &Document| {
+        let back = reopened(doc);
+        assert!(lost(&back).is_empty(), "an opened PSD holds what came from it");
+        back
+    };
+    let mut doc = document();
+    let mut stacked = filtered(filter("filter.blur.gaussianBlur", json!({"radius": 2.0}), BlendMode::Normal));
+    doc.layers.push(stacked.clone());
+    assert!(lost(&doc).is_empty(), "{:?}", lost(&doc));
+    let LayerContent::Smart(sm) = &mut stacked.content else { panic!("made as a smart object") };
+    sm.stack_mode = Some(photocraft_doc::StackMode::Median);
+    let mut doc = document();
+    doc.layers.push(stacked);
+    assert!(lost(&doc).iter().any(|l| l.contains("Art") && l.contains("Stack Mode")), "{:?}", lost(&doc));
+    assert!(matches!(&plain(&doc).layers[0].content, LayerContent::Smart(sm) if sm.stack_mode.is_none()));
+
+    for (frames, holds) in [(1, true), (3, false)] {
+        let mut doc = document();
+        let mut clip = Layer::raster("Clip", doc.pixel_format());
+        let frame = photocraft_doc::Surface::new(doc.pixel_format());
+        clip.video = Some(photocraft_doc::VideoData::new(vec![frame; frames], 25.0));
+        doc.layers.push(clip);
+        assert_eq!(lost(&doc).is_empty(), holds, "{:?}", lost(&doc));
+        assert!(plain(&doc).layers[0].video.is_none());
+    }
+
+    let mut doc = document();
+    let name = Layer::raster("Name", doc.pixel_format());
+    let def = photocraft_doc::VariableDef { name: "shown".into(), layer: name.id, kind: photocraft_doc::VarKind::Visibility };
+    doc.layers.push(name);
+    doc.variables.defs.push(def);
+    assert!(lost(&doc).iter().any(|l| l.contains("data sets")), "{:?}", lost(&doc));
+    assert!(plain(&doc).variables.defs.is_empty());
+}
+
+#[test]
 fn an_adjustment_is_lost_only_when_the_psd_opens_without_it() {
     // Every Color Lookup layer made here is tetrahedral, which PSD can't say. The layer stays, so
     // that alone must not turn a save away.
