@@ -774,6 +774,7 @@ fn on_event(app: &mut PhotocraftApp, ctx: &egui::Context, e: JobEvent) {
     crate::transform_tool::on_job_event(app, &e);
     crate::caf_ui::on_job_event(app, &e);
     crate::liquify_ui::on_job_event(app, &e);
+    crate::distort_ui::open_warp::on_job_event(app, &e); // NTMapp
     if crate::prefs_ui::on_recovery_event(app, &e) {
         return;
     }

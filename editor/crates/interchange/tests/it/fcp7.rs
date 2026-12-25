@@ -970,6 +970,20 @@ fn a_transition_handle_follows_the_clips_speed_and_direction() {
     assert_eq!(back, (96, 994, 1.0, true), "reversed");
 }
 
+/// NTMapp: a Premiere speed ramp is not played; the clip comes in at one speed and the report says so.
+#[test]
+fn a_speed_ramp_is_named_in_the_report() {
+    let remap = |varies: u8| {
+        format!(
+            r#"{TAKES_FILE}<filter><effect><name>Time Remap</name><effectid>timeremap</effectid><parameter><parameterid>variablespeed</parameterid><value>{varies}</value></parameter><parameter><parameterid>speed</parameterid><value>100</value></parameter></effect></filter>"#
+        )
+    };
+    for (varies, named) in [(1, true), (0, false)] {
+        let (_, report) = read_takes(&take(1, (0, 96), (0, 96), &remap(varies)));
+        assert_eq!(report.mentions("variable speed"), named, "{report}");
+    }
+}
+
 /// filmcraft#1687, the other way of writing a clip under a transition: `in` .. `out` runs over
 /// the whole transition, as in the format's own example (Final Cut Pro XML Interchange Format,
 /// "Basics", a transition between video clips: a 123..153 centred dissolve between a clip with

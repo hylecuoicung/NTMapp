@@ -158,7 +158,7 @@ fn find_and_find_next_in_the_project_and_timeline() {
     s.execute("markers.add", json!({"seconds": 3.0, "name": "Pickup line"})).unwrap();
     let r = s.execute("edit.find", json!({"scope": "timeline", "text": "pickup", "in": "markers"})).unwrap();
     assert!(r.get("marker").is_some());
-    assert_eq!(s.playhead(), s.sequence_rate().snap(Tick::from_seconds_f64(3.0)));
+    assert_eq!(s.playhead(), s.sequence_rate().snap_nearest(Tick::from_seconds_f64(3.0)));
 }
 
 #[test]
@@ -550,7 +550,7 @@ fn automate_to_sequence_places_clips_with_overlap_and_transitions() {
     assert_eq!(r["placed"], 2, "two markers, two clips");
     let q = s.active_sequence().unwrap();
     let starts: Vec<Tick> = q.video_tracks[0].items.iter().map(|i| i.start).collect();
-    assert_eq!(starts, vec![rate.snap(Tick::from_seconds_f64(10.0)), rate.snap(Tick::from_seconds_f64(20.0))]);
+    assert_eq!(starts, vec![rate.snap_nearest(Tick::from_seconds_f64(10.0)), rate.snap_nearest(Tick::from_seconds_f64(20.0))]);
     // disabled without a Project panel selection
     s.execute("project.select", json!({"items": []})).unwrap();
     assert!(!s.is_enabled("clip.automateToSequence"));

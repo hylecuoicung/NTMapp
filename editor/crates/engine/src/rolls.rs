@@ -3,11 +3,11 @@
 use std::cell::Cell;
 use std::collections::HashMap;
 
-use filmcraft_edit::{EditCtx, EditError, roll_limit};
+use filmcraft_edit::{EditCtx, EditError, grid, roll_limit};
 use filmcraft_project::{ClipId, ItemId, Sequence, Track, TrackItem, Transition};
-use filmcraft_time::Tick;
+use filmcraft_time::{FrameRate, Tick};
 
-use crate::{EngineError, Result, Session};
+use crate::{Result, Session};
 
 /// Two clips that meet at a cut: the outgoing and the incoming one.
 pub type Cut = (ClipId, ClipId);
@@ -24,15 +24,14 @@ pub struct RollLimits<'a> {
     transitions: HashMap<Cut, Vec<&'a Transition>>,
     /// The cuts between linked clips on unlocked tracks, by their time and the links of their two clips.
     linked: HashMap<(Tick, u64, u64), Vec<Cut>>,
-    min_duration: Tick,
+    rate: FrameRate,
 }
 
 impl<'a> RollLimits<'a> {
     /// The cuts of `seq`; a cut takes its linked cuts with it when `follow_links` is on.
     pub fn new(seq: &'a Sequence, follow_links: bool) -> Self {
         READS.set(READS.get() + 1);
-        let mut limits =
-            RollLimits { clips: HashMap::new(), transitions: HashMap::new(), linked: HashMap::new(), min_duration: seq.settings.frame_rate.frame_duration() };
+        let mut limits = RollLimits { clips: HashMap::new(), transitions: HashMap::new(), linked: HashMap::new(), rate: seq.settings.frame_rate };
         for track in seq.all_tracks() {
             for item in &track.items {
                 limits.clips.entry(item.id).or_insert((track, item));
@@ -80,13 +79,18 @@ impl<'a> RollLimits<'a> {
     /// left in each clip. 0 when a cut would roll by another amount (a clip whose Out point is past the end of its
     /// media rolls the other way).
     pub fn clamp(&self, cuts: &[Cut], delta: Tick, ctx: &EditCtx) -> Result<Tick> {
-        let mut d = delta;
-        for &cut in cuts {
-            let x = self.limit(cut, d, ctx)?;
-            if x.abs() < d.abs() {
-                d = x;
+        // NTMapp: a picture's cut goes to a frame, the last one that every cut reaches
+        let picture = cuts.iter().filter_map(|cut| self.clips.get(&cut.1)).find(|(track, _)| grid::holds_pictures(track)).map(|(_, item)| item.start);
+        let d = grid::settle(self.rate, picture, delta, |wanted| {
+            let mut d = wanted;
+            for &cut in cuts {
+                let x = self.limit(cut, d, ctx)?;
+                if x.abs() < d.abs() {
+                    d = x;
+                }
             }
-        }
+            Ok(d)
+        })?;
         if d != Tick::ZERO {
             for &cut in cuts {
                 if self.limit(cut, d, ctx)? != d {
@@ -102,16 +106,16 @@ impl<'a> RollLimits<'a> {
         let durations = |id: ItemId| crate::media_duration(&s.project, &s.media, id);
         let starts = |id: ItemId| crate::media_start(&s.project, id);
         let mut next = s.project.next_id;
-        let ctx = EditCtx { next_id: &mut next, media_duration: &durations, media_start: &starts, min_duration: self.min_duration };
+        let ctx = EditCtx { next_id: &mut next, media_duration: &durations, media_start: &starts, min_duration: self.rate.frame_duration() };
         self.clamp(&self.cuts(left, right), delta, &ctx)
     }
 
-    fn limit(&self, cut: Cut, delta: Tick, ctx: &EditCtx) -> Result<Tick> {
+    fn limit(&self, cut: Cut, delta: Tick, ctx: &EditCtx) -> filmcraft_edit::Result<Tick> {
         let clip = |id: ClipId| {
             let (track, item) = self.clips.get(&id).ok_or(EditError::NoItem(id))?;
             if track.locked { Err(EditError::Locked) } else { Ok(*item) }
         };
         let transitions = self.transitions.get(&cut).into_iter().flatten().copied();
-        roll_limit(clip(cut.0)?, clip(cut.1)?, transitions, delta, ctx).map_err(EngineError::from)
+        roll_limit(clip(cut.0)?, clip(cut.1)?, transitions, delta, ctx)
     }
 }

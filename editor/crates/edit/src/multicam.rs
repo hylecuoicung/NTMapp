@@ -7,9 +7,9 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use filmcraft_project::{ClipId, ItemId, MulticamSel, Sequence, Track, TrackId, TrackItem, TrackKind};
-use filmcraft_time::{Tick, TimeRange};
+use filmcraft_time::{FrameRate, Tick, TimeRange};
 
-use crate::{EditCtx, EditError, Result, remove_orphan_transitions, split_track_at, split_track_item};
+use crate::{Edge, EditCtx, EditError, Result, grid, move_edge, remove_orphan_transitions, split_track_at, split_track_item};
 
 /// Whether `it` is a multi-camera clip (enabled or not).
 pub fn is_multicam(it: &TrackItem) -> bool {
@@ -256,6 +256,51 @@ pub fn flatten_items(outer: &TrackItem, source_track: &Track, ctx: &mut EditCtx,
         out.push(it);
     }
     Ok(out)
+}
+
+/// Settle the cuts of the pieces (from [`flatten_items`]; `true` for a picture) that one multi-camera
+/// clip and its linked sound became. The cameras' own cuts can fall between the frames of a sequence
+/// of another rate. A picture's cut then goes to the next frame, the first one that shows what
+/// follows it, so every frame shows what it showed before; the sound that is cut there goes with it.
+/// What each piece shows stays in place. A piece may end up empty (no frame showed it).
+// NTMapp: picture cuts lie on frames, see `grid`
+pub fn settle_pieces(rate: FrameRate, pieces: &mut [(bool, &mut TrackItem)]) {
+    let cuts: HashSet<Tick> = pieces.iter().filter(|p| p.0).flat_map(|(_, it)| [it.start, it.end()]).filter(|t| !grid::on_frame(rate, *t)).collect();
+    for (_, it) in pieces.iter_mut() {
+        let [start, end] = [it.start, it.end()].map(|t| if cuts.contains(&t) { grid::snap_up(rate, t) } else { t });
+        if start != it.start {
+            move_edge(it, Edge::In, start - it.start, true);
+        }
+        if end != it.end() {
+            move_edge(it, Edge::Out, end - it.end(), false);
+        }
+    }
+}
+
+/// Link the pieces that one multi-camera clip and its linked sound became. The clips of one camera
+/// are linked as they are in the source sequence. A piece without a partner (the sound comes from
+/// another camera than the picture) is linked with what plays at its time, as the cut's picture and
+/// sound were.
+// NTMapp: a flattened cut is still one unit to select, move and delete
+pub fn link_pieces(pieces: &mut [(bool, &mut TrackItem)], ctx: &mut EditCtx) {
+    let links: Vec<Option<u64>> = pieces.iter().map(|p| p.1.link).collect();
+    for i in 0..pieces.len() {
+        if links[i].is_some() && links.iter().filter(|l| **l == links[i]).count() > 1 {
+            continue;
+        }
+        let (picture, range) = (pieces[i].0, pieces[i].1.range());
+        let partners: Vec<usize> = (0..pieces.len()).filter(|&k| pieces[k].0 != picture && pieces[k].1.range().overlaps(&range)).collect();
+        for k in partners {
+            let link = pieces[i].1.link.unwrap_or_else(|| ctx.alloc());
+            pieces[i].1.link = Some(link);
+            let was = pieces[k].1.link;
+            for (n, (_, it)) in pieces.iter_mut().enumerate() {
+                if n == k || (was.is_some() && it.link == was) {
+                    it.link = Some(link);
+                }
+            }
+        }
+    }
 }
 
 /// Replace a multi-camera clip on `track` by `pieces` (from [`flatten_items`]); pieces whose
