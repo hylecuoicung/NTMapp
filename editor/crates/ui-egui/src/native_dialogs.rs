@@ -112,6 +112,30 @@ impl FilmcraftApp {
         cfg!(not(target_arch = "wasm32")) && self.native_dialog_open() && self.save_prompt.is_none()
     }
 
+    /// NTMapp: notes the keys let go of while a file dialog is open, before the runtime drops the window's `events` with
+    /// the rest of its input. Without it the Enter or Ctrl+I that opened the dialog counted as held down afterwards: the
+    /// next Enter was a repeat, which answers no dialog, and Ctrl stayed on until it was pressed again.
+    pub(crate) fn let_go_of_keys(&self, ctx: &egui::Context, events: &[egui::Event]) {
+        if !self.dialog_holds_input() {
+            return;
+        }
+        ctx.input_mut(|input| {
+            for event in events {
+                match event {
+                    egui::Event::Key { key, pressed: false, .. } => {
+                        input.keys_down.remove(key);
+                    }
+                    egui::Event::ModifiersChanged(modifiers) => input.modifiers = *modifiers,
+                    egui::Event::WindowFocused(false) => {
+                        input.keys_down.clear();
+                        input.modifiers = egui::Modifiers::NONE;
+                    }
+                    _ => {}
+                }
+            }
+        });
+    }
+
     /// Shows the native panels the host's `Files` was asked for and settles their answers, once per pass after the UI
     /// (craft-dialogs' `FilePanels::pump_with`), over the main window, which is the panels' parent. The Replace question
     /// and the in-app chooser a pick falls back to open on the main window's dialog host. Without this nothing reads

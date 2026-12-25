@@ -608,3 +608,29 @@ fn file_menu_image_sequence_import_uses_the_shown_bin() {
     };
     assert_eq!(project.item(*id).unwrap().as_media().unwrap().info.kind, filmcraft_media::MediaKind::ImageSequence);
 }
+
+/// NTMapp: the window's input is dropped while a file dialog is open, the release of the key that opened it included. The
+/// next Enter then counted as held down, which answers no dialog, and Ctrl stayed on.
+#[test]
+fn keys_let_go_while_a_file_dialog_is_open_are_not_held_after_it() {
+    let mut d = Driver::new();
+    let enter = |pressed| egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed, repeat: false, modifiers: egui::Modifiers::NONE };
+    let send = |d: &mut Driver, event: egui::Event| {
+        d.harness.input_mut().events.push(event);
+        d.frames(3);
+    };
+    for asked in 1..=2 {
+        d.menu("file.exportAaf");
+        send(&mut d, enter(true));
+        assert_eq!(d.files.requests().len(), asked, "Enter is OK, which asks for the file");
+        send(&mut d, enter(false));
+        d.answer(Picked::Cancelled);
+    }
+    let ctrl = egui::Modifiers { ctrl: true, command: true, ..egui::Modifiers::NONE };
+    send(&mut d, egui::Event::ModifiersChanged(ctrl));
+    d.menu("file.import");
+    assert!(d.app().pending_pick());
+    send(&mut d, egui::Event::ModifiersChanged(egui::Modifiers::NONE));
+    d.answer(Picked::Cancelled);
+    assert!(d.harness.ctx.input(|input| input.modifiers.is_none()), "Ctrl was let go");
+}
