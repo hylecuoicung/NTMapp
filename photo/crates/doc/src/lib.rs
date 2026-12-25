@@ -530,6 +530,13 @@ impl Default for TextLayer {
 }
 
 impl TextLayer {
+    /// NTMapp: how much larger the layer shows its type than its own points: the scale of its transform (1 for a
+    /// degenerate one). A 12 pt layer scaled 200% reads 24 pt.
+    pub fn shown_scale(&self) -> f32 {
+        let m = self.transform.m;
+        let k = (m[0] * m[3] - m[1] * m[2]).abs().sqrt() as f32;
+        if k.is_finite() && k > 1e-3 { k } else { 1.0 }
+    }
     /// Character runs covering exactly `text.len()` bytes, each on a char boundary.
     pub fn char_runs(&self) -> Vec<text::TextRun> {
         let base = text::CharStyle { font_family: self.font_family.clone(), size_pt: self.size_pt, color: self.color, ..Default::default() };
