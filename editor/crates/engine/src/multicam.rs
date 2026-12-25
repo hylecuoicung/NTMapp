@@ -24,7 +24,7 @@
 //!
 //! Sync methods are described in [`crate::sync`].
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use filmcraft_edit as edit;
@@ -38,7 +38,7 @@ use filmcraft_time::{FrameRate, Tick, TimeRange};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::commands::{CommandSpec, always, bad, bool_p, clips_p, has_selection, has_seq, item_p, str_p, time_p, track_p, u64_p, with_links};
+use crate::commands::{CommandSpec, always, bad, bool_p, clips_p, frame_time_p, has_selection, has_seq, item_p, str_p, time_p, track_p, u64_p, with_links};
 use crate::sync::{self, Method, SyncClip};
 use crate::{EngineError, MediaPool, Result, Session};
 
@@ -300,7 +300,7 @@ fn offset_p(p: &Value, rate: FrameRate) -> Tick {
 }
 
 /// Run `f` on sequence `seq_id` of `p` with an edit context (ids, media durations), then check it.
-fn seq_edit<R>(p: &mut Project, seq_id: ItemId, media: &Arc<MediaPool>, f: impl FnOnce(&mut Sequence, &mut EditCtx) -> Result<R>) -> Result<R> {
+pub(crate) fn seq_edit<R>(p: &mut Project, seq_id: ItemId, media: &Arc<MediaPool>, f: impl FnOnce(&mut Sequence, &mut EditCtx) -> Result<R>) -> Result<R> {
     let snapshot = Arc::new(p.clone());
     let snap = snapshot.clone();
     let media = media.clone();
@@ -844,6 +844,12 @@ fn flatten(s: &mut Session, p: &Value) -> Result<Value> {
     if targets.is_empty() {
         return Err(EngineError::Other("select multi-camera clips to flatten".into()));
     }
+    // NTMapp: one cut is a multi-camera clip and its linked sound; what it becomes is linked with each
+    // other, and not with the other cuts that show the same camera
+    let mut cuts: BTreeMap<std::result::Result<u64, ClipId>, Vec<&(TrackKind, usize, TrackItem)>> = BTreeMap::new();
+    for t in &targets {
+        cuts.entry(t.2.link.ok_or(t.2.id)).or_default().push(t);
+    }
     let project = s.project.clone();
     let media = s.media.clone();
     let n = targets.len();
@@ -866,28 +872,9 @@ fn flatten(s: &mut Session, p: &Value) -> Result<Value> {
             }
         }
         let new_ids = seq_edit(pr, seq_id, &media, |seq, ctx| {
-            let mut links = HashMap::new();
             let mut out = Vec::new();
-            for (kind, ti, it) in &targets {
-                let Some(nested) = project.sequence(it.item) else { continue };
-                let mut pieces: Vec<(TrackId, TrackItem)> = Vec::new();
-                match kind {
-                    TrackKind::Video => {
-                        let angle = it.multicam.map(|m| m.angle as usize).unwrap_or(0);
-                        if let Some(nt) = nested.angle_video_track_index(angle).and_then(|i| nested.video_tracks.get(i)) {
-                            let dest = seq.video_tracks[*ti].id;
-                            pieces.extend(edit::multicam::flatten_items(it, nt, ctx, &mut links)?.into_iter().map(|x| (dest, x)));
-                        }
-                    }
-                    TrackKind::Audio => {
-                        for (k, at) in audible(nested, it).iter().enumerate() {
-                            let Some(nt) = nested.audio_tracks.iter().find(|x| x.id == *at) else { continue };
-                            let Some(dest) = seq.audio_tracks.get(ti + k).map(|t| t.id) else { continue };
-                            pieces.extend(edit::multicam::flatten_items(it, nt, ctx, &mut links)?.into_iter().map(|x| (dest, x)));
-                        }
-                    }
-                }
-                out.extend(edit::multicam::replace_with(seq, it.id, pieces, ctx)?);
+            for cut in cuts.values() {
+                out.extend(flatten_cut(&project, seq, cut, ctx)?);
             }
             Ok(out)
         })?;
@@ -895,6 +882,43 @@ fn flatten(s: &mut Session, p: &Value) -> Result<Value> {
         Ok(new_ids)
     })?;
     Ok(json!({"flattened": n, "clips": ids.iter().map(|c| c.0).collect::<Vec<_>>()}))
+}
+
+/// Replace the clips of one cut (kind, track index and clip) by the camera clips they show and play.
+fn flatten_cut(project: &Project, seq: &mut Sequence, cut: &[&(TrackKind, usize, TrackItem)], ctx: &mut EditCtx) -> Result<Vec<ClipId>> {
+    let mut links = HashMap::new();
+    let mut flat: Vec<(ClipId, Vec<(TrackId, TrackItem)>)> = Vec::new();
+    for (kind, ti, it) in cut {
+        let Some(nested) = project.sequence(it.item) else { continue };
+        let mut pieces: Vec<(TrackId, TrackItem)> = Vec::new();
+        match kind {
+            TrackKind::Video => {
+                let angle = it.multicam.map(|m| m.angle as usize).unwrap_or(0);
+                if let Some(nt) = nested.angle_video_track_index(angle).and_then(|i| nested.video_tracks.get(i)) {
+                    let dest = seq.video_tracks[*ti].id;
+                    pieces.extend(edit::multicam::flatten_items(it, nt, ctx, &mut links)?.into_iter().map(|x| (dest, x)));
+                }
+            }
+            TrackKind::Audio => {
+                for (k, at) in audible(nested, it).iter().enumerate() {
+                    let Some(nt) = nested.audio_tracks.iter().find(|x| x.id == *at) else { continue };
+                    let Some(dest) = seq.audio_tracks.get(ti + k).map(|t| t.id) else { continue };
+                    pieces.extend(edit::multicam::flatten_items(it, nt, ctx, &mut links)?.into_iter().map(|x| (dest, x)));
+                }
+            }
+        }
+        flat.push((it.id, pieces));
+    }
+    let picture: HashSet<TrackId> = seq.video_tracks.iter().map(|t| t.id).collect();
+    let mut pieces: Vec<(bool, &mut TrackItem)> = flat.iter_mut().flat_map(|f| &mut f.1).map(|(t, it)| (picture.contains(t), it)).collect();
+    edit::multicam::settle_pieces(seq.settings.frame_rate, &mut pieces);
+    edit::multicam::link_pieces(&mut pieces, ctx);
+    let mut out = Vec::new();
+    for (clip, mut pieces) in flat {
+        pieces.retain(|p| p.1.duration > Tick::ZERO);
+        out.extend(edit::multicam::replace_with(seq, clip, pieces, ctx)?);
+    }
+    Ok(out)
 }
 
 /// Audio tracks of `nested` a multi-camera audio clip plays.
@@ -953,7 +977,7 @@ pub(crate) fn close_held(s: &mut Session) -> Result<Value> {
 const RECORD_LABEL: &str = "Record Multi-Camera";
 
 fn record_start(s: &mut Session, p: &Value) -> Result<Value> {
-    let t = time_p(s, p, "").unwrap_or(s.playhead());
+    let t = frame_time_p(s, p, "").unwrap_or(s.playhead());
     let pass = s.mcrec.pass + 1;
     s.mcrec = Recorder { seq: s.state.active_sequence, start: t, pass, key: format!("multicam-record-{pass}"), ..Default::default() };
     Ok(json!({"recording": true, "start": t.0}))
@@ -982,7 +1006,7 @@ fn apply_pass(s: &mut Session, end: Tick) -> Result<usize> {
 
 fn cut(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "multicam.cut";
-    let t = time_p(s, p, "").or(s.mcrec.held.filter(|_| s.mcrec.active())).unwrap_or(s.playhead());
+    let t = frame_time_p(s, p, "").or(s.mcrec.held.filter(|_| s.mcrec.active())).unwrap_or(s.playhead());
     if !s.mcrec.active() || s.mcrec.seq != s.state.active_sequence {
         // stopped: switch the clip at the playhead
         return switch_angle(s, p);
@@ -1026,7 +1050,7 @@ fn cut_to_camera(s: &mut Session, p: &Value) -> Result<Value> {
     if s.mcrec.active() && s.mcrec.seq == s.state.active_sequence {
         return cut(s, p);
     }
-    let t = time_p(s, p, "").unwrap_or(s.playhead());
+    let t = frame_time_p(s, p, "").unwrap_or(s.playhead());
     let (_, clip) = multicam_clip_at(s, t).ok_or_else(|| EngineError::Other("no multi-camera clip at the playhead".into()))?;
     let angle = angle_p(s, p, clip.item, cmd)?;
     let q = s.active_sequence().ok_or(EngineError::NoSequence)?;
@@ -1048,7 +1072,7 @@ fn record_stop(s: &mut Session, p: &Value) -> Result<Value> {
     if !s.mcrec.active() {
         return Ok(json!({"recording": false, "cuts": 0}));
     }
-    let t = time_p(s, p, "").or(s.mcrec.held).unwrap_or(s.playhead());
+    let t = frame_time_p(s, p, "").or(s.mcrec.held).unwrap_or(s.playhead());
     let n = s.mcrec.cuts.len();
     if bool_p(p, "hold").unwrap_or(false) {
         s.mcrec.held = Some(t);

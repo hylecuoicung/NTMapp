@@ -87,7 +87,8 @@ fn demo_through_edit() -> (Driver, u64) {
     let session = demo_session();
     let seq = session.active_sequence().expect("sequence");
     let it = seq.video_tracks[0].items.first().expect("a V1 clip").clone();
-    let mid = it.start + Tick((it.end().0 - it.start.0) / 2);
+    // on a frame, where the razor cuts
+    let mid = seq.settings.frame_rate.snap(it.start + Tick((it.end().0 - it.start.0) / 2));
     let mut d = Driver::new(session);
     d.exec("timeline.razor", json!({"time": mid.0, "track": "V1"}));
     let seq = d.harness.state().session.active_sequence().expect("sequence").clone();
