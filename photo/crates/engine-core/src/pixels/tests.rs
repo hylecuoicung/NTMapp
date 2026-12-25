@@ -332,7 +332,8 @@ fn mixing_through_a_selection_matches_sampling_it_per_pixel() {
                 let m = photocraft_raster::from_rgba_into(&fmt, mixed, &mut enc);
                 expected.extend_from_slice(&enc[..m]);
             }
-            assert_eq!(mix_through_selection(&fmt, r, &orig, &edited, Some(&sel)), expected, "{sel_fmt:?} over {fmt:?}");
+            let stored: Vec<f32> = orig.iter().flat_map(|p| from_rgba(&fmt, *p)).collect();
+            assert_eq!(mix_through_selection(&fmt, r, &stored, &orig, &edited, Some(&sel)), expected, "{sel_fmt:?} over {fmt:?}");
         }
     }
     // Without a selection the edit is taken whole; an empty rectangle mixes nothing.
@@ -340,8 +341,8 @@ fn mixing_through_a_selection_matches_sampling_it_per_pixel() {
     let fmt = PixelFormat::RGBA8;
     let mut enc = [0.0f32; 8];
     let m = photocraft_raster::from_rgba_into(&fmt, px[0], &mut enc);
-    assert_eq!(mix_through_selection(&fmt, Rect::new(0, 0, 1, 1), &[[0.0; 4]], &px, None), enc[..m].to_vec());
-    assert!(mix_through_selection(&fmt, Rect::EMPTY, &[], &[], None).is_empty());
+    assert_eq!(mix_through_selection(&fmt, Rect::new(0, 0, 1, 1), &[0.0; 4], &[[0.0; 4]], &px, None), enc[..m].to_vec());
+    assert!(mix_through_selection(&fmt, Rect::EMPTY, &[], &[], &[], None).is_empty());
 }
 
 /// One `fmt` pixel holding `ch`, after `adj` through an optional `k`-strength selection.
@@ -548,7 +549,7 @@ fn a_selection_with_a_nonzero_default_over_distant_blocks_visits_only_stored_til
 fn full_coverage_keeps_the_edit_over_huge_hdr_values() {
     let fmt = PixelFormat::RGBA32F;
     for (o, a) in [(1.0e8_f32, 0.5_f32), (1.0e6, 0.1), (-1.0e6, 0.9)] {
-        let out = mix_through_selection(&fmt, Rect::new(0, 0, 1, 1), &[[o, o, o, 1.0]], &[[a, a, a, 1.0]], None);
+        let out = mix_through_selection(&fmt, Rect::new(0, 0, 1, 1), &[o, o, o, 1.0], &[[o, o, o, 1.0]], &[[a, a, a, 1.0]], None);
         assert_eq!(out[..3], [a, a, a], "{a} over {o}");
     }
 }
