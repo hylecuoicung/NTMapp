@@ -65,6 +65,10 @@ fn framed_layers(app: &PhotocraftApp, pressed: bool) -> Vec<&photocraft_doc::Lay
         || app.ui.transform.is_some()
         || app.canvas_tools.mover.dragging()
         || (!pressed && crate::shape_controls::editing(app))
+        // NTMapp: from upstream #24353. A Blur Gallery dialog's canvas presses are its pins': the box would sit above
+        // them and transform the layer. So are the presses on the mask handles of our Local Adjustments window.
+        || crate::blur_pins::gallery_open(app)
+        || crate::local_adjust::top_window(app).is_some()
     {
         return Vec::new();
     }

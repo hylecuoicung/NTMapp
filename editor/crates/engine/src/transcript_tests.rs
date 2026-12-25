@@ -160,6 +160,56 @@ fn remove_fillers_pauses_and_create_captions() {
     q.check().unwrap();
 }
 
+/// NTMapp: a marker on a later shot stays on it when words are cut out before it. Extract follows
+/// Ripple Sequence Markers, as Sequence ▸ Extract does; the tools that make many cuts always
+/// take the markers along.
+#[test]
+fn markers_follow_the_cuts_of_the_transcript_tools() {
+    let (mut s, item, _) = session();
+    s.execute("transcript.generate", json!({"items": [item.0]})).unwrap();
+    s.execute("markers.clearAll", json!({})).unwrap();
+    let shot = |s: &Session| s.active_sequence().unwrap().audio_tracks[0].items.iter().find(|it| it.item != item).map(|it| it.start).unwrap();
+    let marker = |s: &Session| s.active_sequence().unwrap().markers[0].start;
+    let at = shot(&s);
+    s.execute("markers.add", json!({"time": at.0, "name": "shot"})).unwrap();
+    let extract = ("transcript.extract", json!({"from": 1}));
+    for (ripple, (cmd, p), follows) in [
+        (false, ("transcript.removePauses", json!({"minSeconds": 1.0})), true),
+        (false, ("transcript.removeFillers", json!({})), true),
+        (false, extract.clone(), false),
+        (true, extract, true),
+    ] {
+        s.execute("markers.rippleSequenceMarkers", json!({"on": ripple})).unwrap();
+        s.execute(cmd, p).unwrap();
+        assert!(shot(&s) < at, "{cmd} closed a gap");
+        assert_eq!(marker(&s), if follows { shot(&s) } else { at }, "{cmd}, ripple markers {ripple}");
+        s.execute("edit.undo", json!({})).unwrap();
+        assert_eq!((shot(&s), marker(&s)), (at, at));
+    }
+}
+
+/// NTMapp: words read from a locked track cannot be cut out of the others alone: sound and
+/// picture would part from there on.
+#[test]
+fn the_transcript_tools_do_not_cut_around_a_locked_dialogue_track() {
+    let (mut s, item, _) = session();
+    s.execute("transcript.generate", json!({"items": [item.0]})).unwrap();
+    s.execute("timeline.setTrack", json!({"track": "A1", "locked": true})).unwrap();
+    let before = s.project.to_json();
+    for (cmd, p) in
+        [("transcript.removePauses", json!({"minSeconds": 1.0})), ("transcript.removeFillers", json!({})), ("transcript.extract", json!({"from": 1}))]
+    {
+        let e = s.execute(cmd, p).unwrap_err().to_string();
+        assert!(e.contains("A1") && e.contains("locked"), "{cmd}: {e}");
+    }
+    assert_eq!(s.project.to_json(), before);
+    // the music may stay where it is; the result names its track
+    s.execute("timeline.setTrack", json!({"track": "A1", "locked": false})).unwrap();
+    s.execute("timeline.setTrack", json!({"track": "A2", "locked": true})).unwrap();
+    let r = s.execute("transcript.removeFillers", json!({})).unwrap();
+    assert!(r["warnings"][0].as_str().is_some_and(|w| w.contains("A2")), "{r}");
+}
+
 #[test]
 fn set_delete_and_models() {
     let (mut s, item, _) = session();

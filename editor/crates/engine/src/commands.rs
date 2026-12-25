@@ -1301,7 +1301,7 @@ fn import_paths(
                         Err(e) => errors.push(format!("{path}: {e}")),
                     }
                 } else if let Some(fmt) = crate::interchange::detect(&path, &b) {
-                    match crate::interchange::import(s, &path, &b, fmt, bin) {
+                    match crate::interchange::import(s, &path, &b, fmt, bin, image_sequence_rate) {
                         Ok(r) => {
                             sequences.extend(r["sequences"].as_array().cloned().unwrap_or_default());
                             reports.push(r);
@@ -1888,8 +1888,7 @@ fn marker_list_mut(s: &mut Session) -> Result<(ItemId, Tick)> {
 
 /// Builds the command registry shared by the UI, CLI and control interfaces.
 fn build() -> Vec<CommandSpec> {
-    const FILE_IMPORT_ARGS: &str =
-        r#"{"paths":[str],"bin":binId?,"imageSequence":bool?,"fps":f64? (image sequence only),"replace":bool?,"force":bool? (with replace)}"#;
+    const FILE_IMPORT_ARGS: &str = r#"{"paths":[str],"bin":binId?,"imageSequence":bool?,"fps":f64? (image sequence, or an EDL that does not say its rate),"replace":bool?,"force":bool? (with replace)}"#;
     let mut v = vec![
         // ================= File =================
         cmd!("file.newProject", "Project…", ["File", "New"], Some("Cmd+Alt+N"), r#"{"name":str?,"path":str?,"force":bool?}"#, always, new_project),
@@ -2193,17 +2192,26 @@ fn build() -> Vec<CommandSpec> {
             let path = s.path.clone().ok_or_else(|| bad("file.revert", "project was never saved"))?;
             let keep = s.state.active_sequence;
             // Revert discards the edits on purpose
-            let r = open_project(s, &path, true)?;
+            let r = open_project(s, &path, true, None)?;
             if let Some(k) = keep.filter(|k| s.project.sequence(*k).is_some()) {
                 s.state.active_sequence = Some(k);
                 s.state.open_sequences = vec![k];
             }
             Ok(r)
         }),
-        cmd!("file.open", "Open Project…", ["File"], Some("Cmd+O"), r#"{"path":str,"force":bool?}"#, always, |s, p| {
-            let path = str_p(p, "path").ok_or_else(|| bad("file.open", "need `path`"))?.to_string();
-            open_project(s, &path, bool_p(p, "force").unwrap_or(false))
-        }),
+        cmd!(
+            "file.open",
+            "Open Project…",
+            ["File"],
+            Some("Cmd+O"),
+            r#"{"path":str,"force":bool?,"fps":f64? (an EDL that does not say its rate)}"#,
+            always,
+            |s, p| {
+                let path = str_p(p, "path").ok_or_else(|| bad("file.open", "need `path`"))?.to_string();
+                let fps = fps_p(p, "file.open")?;
+                open_project(s, &path, bool_p(p, "force").unwrap_or(false), fps)
+            }
+        ),
         cmd!("file.recover", "Recover Unsaved Changes…", ["File"], None, r#"{"id":str?}"#, has_recovery, |s, p| recover(s, str_p(p, "id"))),
         cmd!("file.discardRecovery", "Discard Unsaved Changes", [], None, r#"{"id":str?,"all":bool?}"#, has_recovery, |s, p| {
             let all = bool_p(p, "all").unwrap_or(false);
@@ -2661,7 +2669,7 @@ fn build() -> Vec<CommandSpec> {
                     None => None,
                 };
                 let sel = with_links(s, &clips_p(s, p));
-                s.edit_sequence("Speed/Duration", |q, ctx, _| {
+                s.edit_sequence("Speed/Duration", |q, ctx, st| {
                     // a clip and its linked partners on other tracks change as one edit, so a ripple
                     // moves the later clips once
                     let place = |q: &filmcraft_project::Sequence, c: ClipId| q.find_item(c).map(|(t, i)| (t, i.link));
@@ -2684,7 +2692,12 @@ fn build() -> Vec<CommandSpec> {
                         if unlocked.is_empty() {
                             return Err(edit::EditError::Locked.into());
                         }
+                        let before: Vec<(ClipId, TimeRange)> = unlocked.iter().filter_map(|c| Some((*c, q.find_item(*c)?.1.range()))).collect();
                         edit::set_speed_group(q, &unlocked, speed, reverse, ripple, ctx)?;
+                        // NTMapp: the later clips moved, so the markers on them do too
+                        if ripple && st.ripple_sequence_markers {
+                            crate::sequence_tools::markers_follow_speed(q, &before);
+                        }
                     }
                     for c in &sel {
                         // a linked partner on a locked track keeps its speed (above) and how its sound
@@ -6027,10 +6040,10 @@ pub(crate) fn install_project(s: &mut Session, mut proj: filmcraft_project::Proj
     crate::project_tools::warn_untrusted_scratch(s);
 }
 
-fn open_project(s: &mut Session, path: &str, discard: bool) -> Result<Value> {
+fn open_project(s: &mut Session, path: &str, discard: bool, fps: Option<FrameRate>) -> Result<Value> {
     // NTMapp: a timeline document is no project file; it opens as a new project.
     if crate::interchange::has_extension(path) {
-        return open_timeline(s, path, discard);
+        return open_timeline(s, path, discard, fps);
     }
     let loaded = crate::project_import::read(&*s.services, path)?;
     let (from, migrated) = (loaded.schema_version, loaded.migrated());
@@ -6063,20 +6076,21 @@ fn open_project(s: &mut Session, path: &str, discard: bool) -> Result<Value> {
 /// Import brings them into an open project. Open Project used to call such a file a damaged
 /// project, so the app could not open what it had written itself.
 ///
-/// The document is read before the open project is replaced: one that cannot be read leaves the
-/// project as it was.
-fn open_timeline(s: &mut Session, path: &str, discard: bool) -> Result<Value> {
+/// The document is read, and the sound it embeds written beside it, before the open project is
+/// replaced: where one of the two cannot be done the project stays as it was. `fps` is the rate of an
+/// EDL that does not say it.
+fn open_timeline(s: &mut Session, path: &str, discard: bool, fps: Option<FrameRate>) -> Result<Value> {
     let bytes = s.services.read_file(path).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
     let format = crate::interchange::detect(path, &bytes).ok_or_else(|| {
         EngineError::Other(format!("{path}: not a project, and not a timeline this app reads (XML, EDL, FCPXML, OTIO, AAF, OMF, Premiere project)"))
     })?;
-    crate::interchange::check(path, &bytes, format)?;
+    let document = crate::interchange::read(s, path, &bytes, format, fps)?;
     let name = std::path::Path::new(path).file_stem().map(|n| n.to_string_lossy().into_owned()).filter(|n| !n.trim().is_empty());
     // As Open Project on a project file: unsaved changes are kept as an auto-save version first,
     // and where they cannot be, the open is refused unless `discard` says to drop them.
     let made = s.execute("file.newProject", json!({"name": name.unwrap_or_else(|| "Untitled".to_string()), "force": discard}))?;
     let snapshot = made.get("snapshot").cloned().unwrap_or(Value::Null);
-    let imported = crate::interchange::import(s, path, &bytes, format, None)?;
+    let imported = crate::interchange::place(s, document, None)?;
     // The document as it opened is where this project starts: no undo back to an empty project,
     // and nothing unsaved to ask about until it is edited.
     s.history = Default::default();

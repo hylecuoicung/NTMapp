@@ -61,6 +61,32 @@ fn faster_with_ripple_moves_later_clips_once() {
     }
 }
 
+/// NTMapp: with Ripple Sequence Markers on, a marker on a later clip goes with it, one on the clip
+/// stays on its moment, and one before it stays. Without the switch, or without `ripple`, none moves.
+#[test]
+fn markers_follow_a_speed_change_with_ripple() {
+    for (speed, middle, next) in [(200, 60, 72), (50, 96, 144)] {
+        let mut s = Session::default();
+        let [_, (picture2, _), (picture3, _)] = three_clips(&mut s);
+        for frame in [24, 72, 96] {
+            s.execute("markers.add", json!({"frame": frame})).unwrap();
+        }
+        let rate = s.sequence_rate();
+        let marks = |s: &Session| s.active_sequence().unwrap().markers.iter().map(|m| rate.frame_at(m.start)).collect::<Vec<_>>();
+        for (switch, ripple) in [(false, true), (true, false)] {
+            s.execute("markers.rippleSequenceMarkers", json!({"on": switch})).unwrap();
+            // slower without ripple has no room: the clip then keeps its length
+            s.execute("clip.speedDuration", json!({"clips": [picture2.0], "speed": speed, "ripple": ripple})).unwrap();
+            assert_eq!(marks(&s), [24, 72, 96], "switch {switch}, ripple {ripple}");
+            s.execute("edit.undo", json!({})).unwrap();
+        }
+        s.execute("markers.rippleSequenceMarkers", json!({"on": true})).unwrap();
+        s.execute("clip.speedDuration", json!({"clips": [picture2.0], "speed": speed, "ripple": true})).unwrap();
+        assert_eq!(rate.frame_at(range(&s, picture3).0), next);
+        assert_eq!(marks(&s), [24, middle, next], "{speed} %");
+    }
+}
+
 /// A clip that is not in the sequence is an error and nothing changes, also next to one that is.
 #[test]
 fn speed_on_a_missing_clip_is_an_error() {

@@ -812,7 +812,12 @@ pub fn enter_warp(app: &mut PhotocraftApp, ctx: &egui::Context) {
     if warps_type(app) {
         return enter_type_warp(app, ctx);
     }
-    let existing = app.session.active().and_then(|d| d.doc.layer(LayerId(layer)).and_then(photocraft_engine::warp_cmds::smart_warp_doc_space));
+    // NTMapp: from upstream #29028. Only an untouched box edits the stored warp.
+    let existing = app
+        .session
+        .active()
+        .filter(|_| untouched)
+        .and_then(|d| d.doc.layer(LayerId(layer)).and_then(|l| photocraft_engine::warp_cmds::smart_warp_to_edit(&d.doc, l)));
     if untouched && existing.is_some() {
         finish_preview(app, ctx, true);
     }
