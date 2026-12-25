@@ -14,6 +14,7 @@ use filmcraft_project::marked_end;
 use serde_json::json;
 
 use crate::FilmcraftApp;
+use crate::dock::PanelKind;
 use crate::panels::monitor::Which;
 use crate::panels::monitor_time::StripCtx;
 use crate::panels::monitor_view::{self, ZOOMS};
@@ -162,7 +163,7 @@ fn settings(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which) {
         Divider::horizontal().show(ui);
         if which == Which::Program {
             // production's row only set a flag; here it opens and closes the Video Scopes panel
-            let scopes = crate::dock::PanelKind::LumetriScopes;
+            let scopes = PanelKind::LumetriScopes;
             let open = app.ui.dock.contains(&scopes);
             let (command, params) =
                 if open { ("window.closePanel".to_string(), json!({"panel": scopes.id()})) } else { (crate::menus::panel_command_id(scopes), json!({})) };
@@ -249,7 +250,8 @@ fn timecode(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which, strip: &Str
         .large()
         .automation_key(format!("{prefix}.timecode"))
         .show(ui);
-    super::time_display::menu(app, ui, &field.response, &format!("{prefix}.timecode"));
+    let panel = if which == Which::Source { PanelKind::Source } else { PanelKind::Program };
+    super::time_display::menu(app, ui, &field.response, &format!("{prefix}.timecode"), panel);
     if let Some(time) = field.edit.events.landed() {
         // Source's clock keeps its own anchor and would put the old time back: it stops first, as Source's other
         // seeks do

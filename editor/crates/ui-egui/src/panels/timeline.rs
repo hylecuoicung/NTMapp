@@ -16,6 +16,7 @@ use filmcraft_project::{ItemId, Label, Sequence};
 use filmcraft_time::TimeRange;
 
 use crate::FilmcraftApp;
+use crate::dock::PanelKind;
 use crate::panels::labels;
 use crate::state::Tool;
 
@@ -416,7 +417,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     }
     edits::apply(app, &ctx, output.edits);
     if let Some(time) = output.toolbar.as_ref().and_then(|toolbar| menus::time_field(ui, response.rect, toolbar)) {
-        super::time_display::menu(app, ui, &time, "timeline.timecode");
+        super::time_display::menu(app, ui, &time, "timeline.timecode", PanelKind::Timeline);
     }
     menus::show(app, ui, &response);
 }
