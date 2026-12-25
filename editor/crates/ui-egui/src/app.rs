@@ -108,6 +108,7 @@ impl FilmcraftApp {
             system_info: None,
             updates_rt: Default::default(),
             native_dialog: None,
+            held_keys: Default::default(),
             textures: HashMap::new(),
             thumb_used: HashMap::new(),
             #[cfg(not(target_arch = "wasm32"))]
@@ -555,7 +556,7 @@ impl eframe::App for FilmcraftApp {
         crate::framework::restore_dropped_paste_press(ctx, raw_input);
         // NTMapp: before anything reads the events, so nothing sees the keys a render or export holds back
         crate::job_dialog::hold_keyboard(self, ctx, raw_input);
-        self.let_go_of_keys(ctx, &raw_input.events);
+        self.let_go_of_keys(&mut raw_input.events);
         // NTMapp: and before the pass gives them to a control
         dialog_keys::release_clicked(ctx, &raw_input.events, self.ui.mixer_show_hide_open || self.ui.export.quick_open);
         crate::framework::note_press_suffix(ctx, &raw_input.events);
