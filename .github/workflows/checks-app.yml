@@ -74,6 +74,16 @@ jobs:
           repository: storytold/craft-fonts
           ref: ${{ env.FONTS_REF }}
           path: craft-fonts
+      # the interface in other languages: only the Photo app has it, and some of its tests need it
+      - id: words
+        shell: bash
+        run: if [ -f craft-i18n.rev ]; then echo "rev=$(tr -d '[:space:]' < craft-i18n.rev)" >> "$GITHUB_OUTPUT"; echo "CRAFT_I18N_DIR=$GITHUB_WORKSPACE/craft-i18n" >> "$GITHUB_ENV"; fi
+      - uses: actions/checkout@v4
+        if: ${{ steps.words.outputs.rev != '' }}
+        with:
+          repository: storytold/craft-i18n
+          ref: ${{ steps.words.outputs.rev }}
+          path: craft-i18n
       - name: Install Linux packages
         run: sudo apt-get update -q && sudo apt-get install -qy --no-install-recommends $LINUX_PACKAGES
       - name: More swap for the big test programs
@@ -157,6 +167,16 @@ jobs:
           repository: storytold/craft-fonts
           ref: ${{ env.FONTS_REF }}
           path: craft-fonts
+      # the interface in other languages: only the Photo app has it, and some of its tests need it
+      - id: words
+        shell: bash
+        run: if [ -f craft-i18n.rev ]; then echo "rev=$(tr -d '[:space:]' < craft-i18n.rev)" >> "$GITHUB_OUTPUT"; echo "CRAFT_I18N_DIR=$GITHUB_WORKSPACE/craft-i18n" >> "$GITHUB_ENV"; fi
+      - uses: actions/checkout@v4
+        if: ${{ steps.words.outputs.rev != '' }}
+        with:
+          repository: storytold/craft-i18n
+          ref: ${{ steps.words.outputs.rev }}
+          path: craft-i18n
       - name: Install Rust
         run: rustup toolchain install && rustup show active-toolchain
       - uses: taiki-e/install-action@v2
