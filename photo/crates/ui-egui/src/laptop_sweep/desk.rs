@@ -8,6 +8,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use craft::host::ScriptedFiles;
+use craft::print::Printer;
 use craft::ui::dialog::DialogId;
 use craft::ui::runtime::windows::WindowHost;
 use craft::window::system::FakeSystem;
@@ -20,6 +21,7 @@ use egui::{ViewportCommand, ViewportId, ViewportIdMap, ViewportInfo};
 use egui_kittest::{Harness, HarnessBuilder};
 use photocraft_doc::{Document, LayerId};
 use photocraft_engine::Session;
+use photocraft_engine::print_cmds::{PrintExt as _, Spooler};
 
 use super::Screen;
 use super::look::{Look, Text, rect, texts};
@@ -252,6 +254,9 @@ fn services(files: &Arc<ScriptedFiles>, links: &Rc<Cell<usize>>) -> crate::Servi
     let opened = Rc::clone(links);
     crate::Services {
         files: Some(files.clone()),
+        import: Some(Box::new(|name, bytes, options| {
+            photocraft_io::import_with_options(name, bytes, options).map(|read| (read.document, read.warnings)).map_err(|error| error.to_string())
+        })),
         export: Some(Box::new(|_, _, _| Ok((b"file".to_vec(), Vec::new())))),
         open_url: Some(Box::new(move |_| {
             opened.set(opened.get() + 1);
@@ -262,8 +267,11 @@ fn services(files: &Arc<ScriptedFiles>, links: &Rc<Cell<usize>>) -> crate::Servi
 }
 
 /// The app over `session` on `ctx`, running its background work in the frame that asks for it, and drawing the canvas
-/// with `device` where there is one.
-fn app(ctx: &egui::Context, session: Session, services: crate::Services, device: &Device) -> Box<PhotocraftApp> {
+/// with `device` where there is one. It has one printer, which takes every job and prints nothing.
+fn app(ctx: &egui::Context, mut session: Session, services: crate::Services, device: &Device) -> Box<PhotocraftApp> {
+    let printer = || Printer { name: "Studio".into(), default: true, two_sided: None, description: String::new() };
+    *session.printer_source_mut() = Some(Arc::new(move || vec![printer()]));
+    *session.print_spooler_mut() = Some(Spooler { name: "laptop sweep", preferred: true, run: Arc::new(|_| Ok("Studio".into())) });
     let mut app = PhotocraftApp::with_context(ctx.clone(), session, services);
     app.background_jobs = false;
     if let Some(device) = device.borrow().as_ref() {
@@ -581,11 +589,12 @@ impl Desk {
         let session = match self.copies.get(scene.name) {
             Some(copies) => copies.session(),
             None => {
-                let session = scene.session(report);
-                if let Some(copies) = Copies::of(scene, &session) {
-                    self.copies.insert(scene.name, copies);
+                let made = scene.session(report);
+                // The first start is a copy like the later ones, so that a command is enabled on all of them or on none.
+                match Copies::of(scene, &made) {
+                    Some(copies) => self.copies.entry(scene.name).or_insert(copies).session(),
+                    None => made,
                 }
-                session
             }
         };
         let hooks = services(&self.files, &self.links);

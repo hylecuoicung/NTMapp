@@ -112,7 +112,9 @@ pub(super) fn texts(desk: &Desk, viewport: ViewportId, subject: &str, look: &Loo
     let shortened = |text: &Text| text.words.ends_with('…') && !look.parts.iter().any(|part| part.name.trim() == text.words);
     for (at, text) in texts.iter().enumerate() {
         let words: String = text.words.chars().take(60).collect();
-        if let Some(part) = holder(look, top, text).filter(|part| text.laid.height() > part.laid.height() + TALLER) {
+        // The last row a list has room for may stand in it in part.
+        let in_row = |part: &Part| part.is_row() || look.has_above(part, Part::is_row);
+        if let Some(part) = holder(look, top, text).filter(|part| text.laid.height() > part.laid.height() + TALLER && !in_row(part)) {
             let (needs, has) = (text.laid.height(), part.laid.height());
             report.fault(
                 subject,

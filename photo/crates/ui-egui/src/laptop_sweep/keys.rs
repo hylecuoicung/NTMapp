@@ -159,6 +159,13 @@ fn press(desk: &mut Desk, viewport: ViewportId, key: Key) {
     desk.frames(2);
 }
 
+/// Whether one of `answers` can confirm the dialog now. "Done" beside a button that does more, as in Print, only puts
+/// the dialog away.
+fn able(answers: &[&Part]) -> bool {
+    let confirming: Vec<&&Part> = answers.iter().filter(|part| !matches!(part.name.as_str(), "Cancel" | "Close")).collect();
+    confirming.iter().any(|part| part.enabled && (part.name != "Done" || confirming.len() == 1))
+}
+
 /// Everything the window tells a person in words: where a refusal shows.
 fn told(desk: &mut Desk, viewport: ViewportId) -> HashSet<String> {
     let words = [Role::Label, Role::Heading, Role::Paragraph, Role::Status, Role::Alert];
@@ -204,13 +211,13 @@ fn enter(desk: &mut Desk, begun: &Begun, touch: Touch, stop: &Stop<'_>, report: 
     }
     let now = told(desk, begun.viewport);
     let new: Vec<&str> = now.difference(&before).map(String::as_str).collect();
-    let able = buttons(&look, desk.part_of(begun.front, &look)).iter().any(|part| part.enabled && part.name != "Cancel" && part.name != "Close");
+    let able = able(&buttons(&look, desk.part_of(begun.front, &look)));
     let keyboard = look.focused().map_or_else(|| "nothing".to_owned(), Part::title);
     press(desk, begun.viewport, Key::Enter);
     if desk.front() != Some(begun.front) {
         report.fault(subject, &screen, &format!("Enter confirms it only when it is pressed twice{after}"));
     } else if !able {
-        report.note(subject, &screen, &format!("Enter does nothing{after}; no button but Cancel or Close is enabled"));
+        report.note(subject, &screen, &format!("Enter does nothing{after}; the button that confirms it is disabled"));
     } else if new.is_empty() {
         report.fault(subject, &screen, &format!("Enter does nothing{after}; the keyboard is on {keyboard}"));
     } else {

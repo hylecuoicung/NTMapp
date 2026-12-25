@@ -30,6 +30,14 @@ const ESC_KEEPS: &[(&str, &str)] = &[
     ("pen path", "each point is a step of its own; Esc ends the path and leaves it drawn, as in Photoshop"),
 ];
 
+/// What Enter ends without a change to the picture, and why that is right.
+const ENTER_KEEPS: &[(&str, &str)] = &[("symmetry", "the line the strokes are mirrored at is an option of the brush, not a part of the picture")];
+
+/// Whether `pending` is one of `known`.
+fn is_one(known: &[(&str, &str)], pending: &Pending) -> bool {
+    known.iter().any(|(name, _)| *name == pending.name)
+}
+
 /// An operation a tool or a command leaves open until it is applied or cancelled.
 pub(super) struct Pending {
     pub(super) name: &'static str,
@@ -194,6 +202,9 @@ pub(super) const PENDING: &[Pending] = &[
             invoke(desk, "edit.perspectiveWarp")?;
             desk.frames(SETTLING);
             drag(desk, [420.0, 320.0], [860.0, 600.0]);
+            crate::perspective_ui::control(desk.state(), &json!({"mode": "warp"}))?;
+            desk.frames(SETTLING);
+            drag(desk, [860.0, 600.0], [910.0, 640.0]);
             Ok(())
         },
         open: |app| app.distort.perspective.is_some(),
@@ -469,11 +480,11 @@ fn answers(desk: &mut Desk, pending: &Pending, report: &mut Report) {
             let change = before.difference(&desk.kept());
             let fault = match (key, ended, change) {
                 (Key::Escape, false, _) => format!("Esc does not cancel it{after}"),
-                (Key::Escape, true, Some(change)) if !ESC_KEEPS.iter().any(|(name, _)| *name == pending.name) => {
+                (Key::Escape, true, Some(change)) if !is_one(ESC_KEEPS, pending) => {
                     format!("Esc cancels it{after}, but {change}")
                 }
                 (Key::Enter, false, _) => format!("Enter does not apply it{after}"),
-                (Key::Enter, true, None) => format!("Enter ends it{after} without a change"),
+                (Key::Enter, true, None) if !is_one(ENTER_KEEPS, pending) => format!("Enter ends it{after} without a change"),
                 _ => continue,
             };
             report.fault(pending.name, &screen, &fault);
