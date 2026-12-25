@@ -207,3 +207,77 @@ fn mean_stack_uses_tagged_cmyk_frames_in_srgb() {
     let actual = render(&dst, &sm).unwrap().unwrap().rgba(2, 2);
     assert!(max_diff(&[expected], &[actual]) <= 1.1 / 255.0, "expected {expected:?}, got {actual:?}");
 }
+
+/// NTMapp: a document reopened from `name`, with its smart object selected.
+fn saved_and_reopened(s: &Session, name: &str) -> Session {
+    let options = photocraft_io::ExportOptions { tiff_layers: true, ..Default::default() };
+    let saved = photocraft_io::export(&s.active().unwrap().doc, name, &options).unwrap();
+    let mut reopened = crate::session();
+    reopened.add_document(photocraft_io::import(name, &saved.bytes).unwrap().document, None);
+    let smart_layer = |(_, _, l): (_, _, &Layer)| matches!(l.content, LayerContent::Smart(_)).then_some(l.id);
+    let id = reopened.active().unwrap().doc.walk().into_iter().find_map(smart_layer).unwrap();
+    reopened.select_layer(id).unwrap();
+    reopened
+}
+
+/// NTMapp: outside a filter mask a reopened file shows the unfiltered pixels the writer renders from the contents. They
+/// were left in the contents' own colours, and after Convert to Profile in the document's old ones.
+#[test]
+fn contents_of_another_profile_keep_their_colours_outside_the_filter_mask_of_a_saved_file() {
+    let mut photo = Document::new("photo", Size::new(W as u32, H as u32), ColorMode::Rgb, SampleType::U8);
+    photo.icc_profile = Some(Builtin::DisplayP3.profile().to_bytes());
+    let mut pixels = Surface::new(photo.pixel_format());
+    pixels.fill_rect(Rect::new(0, 0, W, H / 2), &[0.8, 0.3, 0.2, 1.0]);
+    pixels.fill_rect(Rect::new(0, H / 2, W, H), &[0.4, 0.6, 0.3, 1.0]);
+    photo.layers.push(Layer::new("photo", LayerContent::Raster(pixels)));
+    let bytes = Arc::new(encode_source(&photo).unwrap());
+
+    let cache = |s: &Session| active_smart(s).cache.unwrap();
+    let same = |a: &Surface, b: &Surface, what: &str| {
+        // The masked half and the other one, away from the mask's edge.
+        for (x, y) in [(8, 8), (8, H - 8), (W - 8, 8), (W - 8, H - 8)] {
+            let (a, b) = (a.pixel(x, y), b.pixel(x, y));
+            assert!(a.len() == b.len() && a.iter().zip(&b).all(|(a, b)| (a - b).abs() <= 4.0 / 255.0), "{what} at {x},{y}: {a:?}, {b:?}");
+        }
+    };
+    for name in ["x.psd", "x.tif"] {
+        let mut s = session(8);
+        s.execute("edit.assignProfile", json!({"profile": "srgb"})).unwrap();
+        s.edit("Place", |doc, active| {
+            let source = SmartSource::Embedded { file_name: "photo.pcraft".into(), bytes: bytes.clone() };
+            let layer = Layer::new("Photo", LayerContent::Smart(SmartObject::new(source, Affine::IDENTITY, None)));
+            let id = layer.id;
+            doc.layers.push(layer);
+            *active = Some(id);
+            assert!(refresh(doc, id)?);
+            Ok(())
+        })
+        .unwrap();
+        s.execute("select.rect", json!({"x": 0, "y": 0, "width": W / 2, "height": H})).unwrap();
+        s.execute("filter.blur.gaussianBlur", json!({"radius": 2})).unwrap();
+        s.execute("select.deselect", json!({})).unwrap();
+        assert!(active_smart(&s).filter_mask.is_some());
+        assert!(cache(&s).pixel(W - 8, 8)[0] > 0.84, "the canvas shows the contents in sRGB");
+        let mut reopened = saved_and_reopened(&s, name);
+        same(&cache(&reopened), &cache(&s), name);
+
+        // One never saved, and one as it was opened, whose file keeps the unfiltered pixels it came with.
+        for s in [&mut s, &mut reopened] {
+            for (command, profile) in [("assignProfile", "adobe-rgb-compat"), ("convertToProfile", "srgb"), ("convertToProfile", "coated-cmyk")] {
+                let what = format!("{name}, {command} {profile}");
+                let mut params = json!({"profile": profile});
+                if command == "convertToProfile" {
+                    params["dither"] = json!(false);
+                }
+                s.execute(&format!("edit.{command}"), params).unwrap();
+                let again = saved_and_reopened(s, name);
+                same(&cache(&again), &cache(s), &what);
+                assert!(active_smart(&again).filter_mask.is_some(), "{what}");
+                let d = s.active().unwrap();
+                let (mut doc, id) = ((*d.doc).clone(), d.active_layer.unwrap());
+                assert!(refresh(&mut doc, id).unwrap());
+                same(doc.layer(id).unwrap().surface().unwrap(), &cache(s), &format!("{what}, rendered again"));
+            }
+        }
+    }
+}

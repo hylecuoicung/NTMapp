@@ -43,6 +43,7 @@ pub mod blocks;
 pub mod camera_raw_xmp;
 mod channel_map;
 pub mod comps_map;
+pub mod contents_colors;
 pub mod doc_path;
 pub mod effects_map;
 pub mod export_estimate;
@@ -109,7 +110,9 @@ pub use png_steps::PngImport;
 // Re-exported for the `flat_open_bench` example, which times the tile-building phase of a flat open.
 #[doc(hidden)]
 pub use flat::image_to_document;
-pub use psd_export::{PsdExportOptions, document_to_psd, document_to_psd_with, losses as psd_losses};
+pub use psd_export::{
+    PsdExportOptions, convert_filter_caches, document_to_psd, document_to_psd_with, losses as psd_losses,
+};
 pub use psd_import::{psd_to_document, psd_to_document_with};
 
 /// Errors from import/export.

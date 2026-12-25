@@ -101,6 +101,7 @@ fn export_supported_document(
     let mut ex = Ex {
         ctl: *ctl,
         fmt,
+        profile: crate::contents_colors::raster_profile(doc),
         dpi: doc.resolution_dpi,
         document: opts.document_path.clone(),
         read_linked_files: opts.read_linked_files,

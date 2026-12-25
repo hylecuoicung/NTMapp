@@ -1588,6 +1588,7 @@ pub(crate) fn change_depth(doc: &mut Document, depth: SampleType) {
     }
     if let Some(icc) = next_icc {
         doc.icc_profile = Some(icc);
+        crate::lens_cmds::follow_transfer_curve(doc);
     }
     doc.depth = depth;
 }

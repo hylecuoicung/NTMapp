@@ -37,6 +37,7 @@ pub(crate) use resources::{
     global_block, guides_resource, imported_clipping_flatness_edit, imported_resource_data, keep_imported_resource, legacy_name, pascal_names_resource,
     path_resources, unicode_names_resource,
 };
+pub use smart::convert_filter_caches;
 use smart::{
     LINK_KEYS, SmartOut, Source, contents_uuid, effects_unchanged, embed_source_hash, legacy_effects_current, masked, shows_filters, size_from_layer,
     smart_keys, upsert,
@@ -136,6 +137,8 @@ struct Ex<'c> {
     /// cancelled save stops within a band (#5333).
     ctl: Interrupt<'c>,
     fmt: PixelFormat,
+    /// NTMapp: the document's colours, which the contents of its smart objects are rendered in.
+    profile: std::sync::Arc<craft_cms::Profile>,
     /// Document resolution (for generated type-layer data).
     dpi: f32,
     /// The document's own file, which linked smart objects are resolved against.
@@ -1064,7 +1067,7 @@ impl Ex<'_> {
     }
 
     /// The composite of the source `uuid` (an embedded file of this export or of the imported
-    /// document) in the document's pixel format, its top-left at the origin; decoded once.
+    /// document) in the document's pixel format and colours, its top-left at the origin; decoded once.
     fn source_composite(&mut self, uuid: &str) -> Option<(std::sync::Arc<Surface>, photocraft_geom::Rect)> {
         if let Some(c) = self.smart.composites.get(uuid) {
             return c.clone();
@@ -1082,21 +1085,11 @@ impl Ex<'_> {
                 file.and_then(|f| crate::import(&f.file_name, &f.bytes).ok()).map(|r| r.document)
             }
         };
-        let c = doc.map(|d| {
-            let mut s = Surface::new(self.fmt);
-            let fmt = self.fmt;
-            let _ = photocraft_compose::render_bands(&d, d.bounds(), 0, |band| -> Result<(), ()> {
-                let mut vals = Vec::with_capacity(band.px.len() * fmt.channels());
-                let mut v = [0.0f32; 5];
-                for p in &band.px {
-                    let n = photocraft_raster::from_rgba_into(&fmt, *p, &mut v);
-                    vals.extend_from_slice(&v[..n]);
-                }
-                s.write_region(band.rect, &vals);
-                Ok(())
-            });
-            s.prune();
-            (std::sync::Arc::new(s), d.bounds())
+        // NTMapp: in the document's colours, as the canvas renders the contents.
+        let c = doc.and_then(|d| {
+            let conversion = crate::contents_colors::RasterConversion::new(&d, self.fmt, &self.profile).ok()?;
+            let s = crate::contents_colors::composite_in_blocks(&d, self.fmt, conversion.as_ref());
+            Some((std::sync::Arc::new(s), d.bounds()))
         });
         self.smart.composites.insert(uuid.to_string(), c.clone());
         c

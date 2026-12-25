@@ -85,10 +85,11 @@ fn stack_image_classified(
     let surface = match destination {
         Some(profile) => {
             let conversion = if cmyk {
-                RasterConversion::from_profile(PixelFormat::RGBA32F, craft_cms::Builtin::Srgb.profile(), fmt, profile)?
+                RasterConversion::from_profile(PixelFormat::RGBA32F, craft_cms::Builtin::Srgb.profile(), fmt, profile)
             } else {
-                RasterConversion::new(&doc, fmt, profile)?
-            };
+                RasterConversion::new(&doc, fmt, profile)
+            }
+            .map_err(EngineError::Other)?;
             match conversion {
                 Some(conversion) => conversion.stack(&buf),
                 None => buffer_to_surface(&buf, fmt),
