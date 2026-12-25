@@ -1,6 +1,6 @@
 //! The one held-OK loop of every hosted form dialog.
 
-use craft::ui::contract::LeastWidth;
+use craft::ui::contract::{LeastWidth, Props as _};
 use craft::ui::dialog::{Dialog, DialogResult, PromptChoice, StackDialog, StandardPrompt};
 use craft::ui::patterns::form_dialogs::{HostedParamDialog, ParamResult};
 use serde_json::{Value, json};
@@ -315,7 +315,10 @@ impl StackDialog for ColorEditor {
         use craft::ui::sections::{DialogRole, FooterButton};
         let shown = Dialog::new(self.title.clone())
             .opened(Bind::bound(&mut self.open))
-            .buttons([FooterButton::new(tl!("Cancel"), DialogRole::Cancel), FooterButton::new(tl!("OK"), DialogRole::Accept)])
+            // NTMapp: keys for its answers, and Enter is its OK, as in every dialog
+            .automation_key("formColor")
+            .buttons([FooterButton::new(tl!("Cancel"), DialogRole::Cancel).key("cancel"), FooterButton::new(tl!("OK"), DialogRole::Accept).key("ok")])
+            .close_on_enter(true)
             .show(ui, |ui, _| {
                 let output = color_picker::show(ui, "formColor", &mut self.value, None, self.layout);
                 if let Some(event) = ColorEditorEvent::of(&output, self.value) {

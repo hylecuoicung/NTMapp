@@ -176,6 +176,8 @@ impl StackDialog for PresetManagerDialog {
             .resizable(true)
             .least_width(LeastWidth::ListDialog)
             .buttons(buttons)
+            // NTMapp: Enter is its OK, as in every dialog; after a typed name it saves under that name
+            .close_on_enter(true)
             .footer(tools)
             .show(ui, |ui, _| {
                 let out = PresetBrowser::new(tl!("Presets"), Bind::bound(&mut self.state), &source)
@@ -223,11 +225,17 @@ impl StackDialog for PresetManagerDialog {
                 }
                 Row::new().show(ui, |ui, _| {
                     Text::new(tl!("Save current settings as:")).show(ui);
-                    TextField::new(tl!("Preset name"), Bind::bound(&mut self.save_name))
+                    let entered = TextField::new(tl!("Preset name"), Bind::bound(&mut self.save_name))
                         .placeholder(tl!("Preset name"))
                         .automation_key("presetManager.saveName")
-                        .show(ui);
-                    if Button::new(tl!("Save")).enabled(!self.save_name.trim().is_empty()).automation_key("presetManager.save").show(ui).clicks > 0 {
+                        .submits()
+                        .show(ui)
+                        .submitted;
+                    let named = !self.save_name.trim().is_empty();
+                    if entered && !named && selected_valid {
+                        activate = self.selected.clone();
+                    }
+                    if Button::new(tl!("Save")).enabled(named).automation_key("presetManager.save").show(ui).clicks > 0 || (entered && named) {
                         let name = self.save_name.trim().to_owned();
                         self.selected = Some(name.clone());
                         self.requests.push(Request::Save(name));

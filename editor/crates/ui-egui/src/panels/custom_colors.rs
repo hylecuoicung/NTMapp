@@ -182,6 +182,8 @@ impl StackDialog for AddCustomColorDialog {
         let dialog = Dialog::new(tl!("Add Custom Color"))
             .automation_key(key)
             .buttons(buttons)
+            // NTMapp: Enter adds the colour, as it runs the default button of every dialog
+            .close_on_enter(true)
             .initial_focus(craft::ui::runtime::focus::Initial::Keep)
             .refusal(move || reason.clone());
         let shown = craft::ui::runtime::env::with_env(ui, plain_modal, |ui| {

@@ -1060,6 +1060,8 @@ fn show_color_dialog(ui: &mut Ui, picking: &mut Option<ColorPick>) -> Option<(St
         .automation_key("settings.color")
         .opened(craft::ui::contract::Bind::bound(&mut open))
         .buttons([FooterButton::new(tl!("Cancel"), DialogRole::Cancel).key("cancel"), FooterButton::new(tl!("OK"), DialogRole::Accept).key("ok")])
+        // NTMapp: Enter is its OK, as in every dialog
+        .close_on_enter(true)
         .show(ui, |ui, _| {
             let _ = crate::widgets::color_picker::show(ui, "settings.color.picker", &mut pick.value, None, craft::color_ui::ui::ColorPickerLayout::Compact);
         });

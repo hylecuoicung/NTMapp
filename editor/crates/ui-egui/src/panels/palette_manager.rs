@@ -156,7 +156,8 @@ impl StackDialog for PaletteManagerDialog {
         let (edit_at, remove_at) = (Cell::new(None), Cell::new(None));
         // Half-typed hex digits hold Save off, as production's Save waited for a colour.
         let parsed = Cell::new(true);
-        let mut dialog = Dialog::new(title).automation_key("palette").buttons(buttons).refusal(move || reason.clone());
+        // NTMapp: Enter is Done, and Save while a colour is edited, as it runs the default button of every dialog
+        let mut dialog = Dialog::new(title).automation_key("palette").buttons(buttons).close_on_enter(true).refusal(move || reason.clone());
         if was_editing {
             // Production's editor focused nothing at the open.
             dialog = dialog.initial_focus(craft::ui::runtime::focus::Initial::Keep).settle_buttons(|_, buttons| {

@@ -13,6 +13,7 @@ use craft::ui::list::{List, ListRow};
 use craft::ui::popover::Popover;
 use craft::ui::primitives::IconSpec;
 use craft::ui::primitives::Wrap;
+use craft::ui::runtime::overlay::CloseReason;
 use craft::ui::style::TypeRole;
 use craft::ui::text::TextField;
 use std::borrow::Cow;
@@ -119,8 +120,10 @@ pub fn quick_export(app: &mut FilmcraftApp, ui: &mut egui::Ui, opener: &egui::Re
         // Production hangs it under the header's export button with its right edge at the button's.
         .overlay(|overlay| overlay.place(Place::anchored(Anchor::Response, Side::Below, Align::End)))
         .least_width(LeastWidth::Popover)
-        .max_width(LeastWidth::Popover);
-    let _ = popover.show(ui, |ui, _| {
+        .max_width(LeastWidth::Popover)
+        // NTMapp: Enter is its Export, as it runs the default button of every dialog
+        .close_on_enter(!busy);
+    let shown = popover.show(ui, |ui, _| {
         Row::new().fill_width().align(RowAlign::SpaceBetween).show(ui, |ui, _| {
             Text::new(tl!("Quick Export")).role(TypeRole::Title).show(ui);
             close = Button::new(tl!("Close")).automation_key("quickExport.close").show(ui).clicked();
@@ -180,6 +183,7 @@ pub fn quick_export(app: &mut FilmcraftApp, ui: &mut egui::Ui, opener: &egui::Re
                 .clicked();
         });
     });
+    go |= shown.output.closed == Some(CloseReason::Enter);
     if let Some(name) = typed {
         app.ui.export.quick_path =
             if name.contains(['/', '\\']) { name } else { std::path::Path::new(&folder).join(name.trim()).to_string_lossy().to_string() };
