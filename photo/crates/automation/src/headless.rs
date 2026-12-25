@@ -412,6 +412,10 @@ impl Headless {
         let mut warnings = match &self.filesystem {
             Filesystem::Denied => return Err(AutomationError::BadRequest("automation filesystem access is not granted: write authority is absent".into())),
             Filesystem::TrustedLocal => {
+                // NTMapp: over the document's own file a linked smart object whose file is gone fails the save, as it
+                // does the desktop's: written as pixels, the link would be gone from the only copy.
+                let same = |own: &Path| own == target || matches!((own.canonicalize(), target.canonicalize()), (Ok(own), Ok(target)) if own == target);
+                let opts = &ExportOptions { require_linked_files: stored_path.as_deref().is_some_and(|own| same(Path::new(own))), ..opts.clone() };
                 let writer = self.writers.entry(doc.id.0).or_default();
                 // Export warnings of a failed write stay in `pending_diagnostics`, whatever the
                 // renderer does with `push_diagnostic`.
