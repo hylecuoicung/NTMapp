@@ -141,6 +141,20 @@ fn enter_is_ok_in_show_or_hide_tracks() {
     }
 }
 
+/// A field in a row of a list reads the first Escape as the way back to its row.
+#[test]
+fn escape_in_a_field_of_a_row_closes_the_dialog() {
+    let mut d = Driver::demo();
+    let title = d.exec("graphics.newText", json!({"text": "Title"}))["clip"].clone();
+    d.exec("timeline.select", json!({"clips": [title]}));
+    d.menu("file.exportGraphicsTemplate");
+    let field = "exportTemplate.control.0.name";
+    d.click(field);
+    assert_eq!(d.focused_key().as_deref(), Some(field), "premise: the click is in the field");
+    d.tap(Key::Escape);
+    assert!(!d.has(field), "one Escape closes the dialog");
+}
+
 /// A field of a popup keeps the first Escape for what was typed in it.
 #[test]
 fn escape_in_the_duration_closes_the_settings_of_a_transition() {

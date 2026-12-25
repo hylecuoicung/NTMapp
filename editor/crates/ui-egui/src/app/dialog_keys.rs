@@ -39,11 +39,13 @@ pub(crate) fn release_clicked(ctx: &egui::Context, events: &[egui::Event], popov
 }
 
 /// Whether the clicked control `rec` may read `key` itself: Enter as a press of it, Escape as whatever it takes back
-/// first. Not text, nor a control that says the key is its own.
+/// first. Not text, unless it is Escape in a field of a list's row, which reads that as the way back to its row; nor a
+/// control that says the key is its own.
 fn reads(rec: &StopRec, key: Key) -> bool {
     let stop = &rec.stop;
-    !(stop.host || stop.text || focus::takes_letters(&stop.keys) || stop.keys.claims_chord(&Chord::plain(key)))
-        && (key == Key::Escape || stop.keys.activate.enter())
+    let text = stop.text || focus::takes_letters(&stop.keys);
+    let in_row = key == Key::Escape && stop.group.is_some();
+    !(stop.host || (text && !in_row) || stop.keys.claims_chord(&Chord::plain(key))) && (key == Key::Escape || stop.keys.activate.enter())
 }
 
 /// Whether a dialog is the front layer, or with `popover` a popover, with no list or menu open over it and no drag under
