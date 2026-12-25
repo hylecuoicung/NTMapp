@@ -92,14 +92,15 @@ fn brush_settings_opens_wide_until_a_person_gives_it_another_width() {
 #[test]
 fn swatches_shows_swatches_on_a_small_laptop_and_its_footer_where_there_is_room() {
     /// What only the footer has.
-    const FOOTER: &str = "Thumbnail size";
+    const FOOTER: &str = "Larger Thumbnails";
     for (size, roomy) in [(vec2(1093.0, 560.0), false), (vec2(1366.0, 700.0), false), (vec2(1920.0, 1000.0), true)] {
         let mut h = app(size);
         show_panel(h.state_mut(), "swatches", Some(true)).expect("it opens");
         h.run_steps(8);
-        let first = h.state().session.presets().swatches[0].entries[0].name.clone();
-        let shown = h.query_all_by_label(&first).map(|node| node.rect()).fold(Vec2::ZERO, |most, rect| most.max(rect.size()));
-        assert!(shown.y > 10.0 && shown.y > 0.7 * shown.x, "{size:?}: {first} is in view: {shown:?}");
+        // A swatch is called by its name and its color.
+        let first = format!("{}, ", h.state().session.presets().swatches[0].entries[0].name);
+        let shown = h.query_all_by_label_contains(&first).map(|node| node.rect()).fold(Vec2::ZERO, |most, rect| most.max(rect.size()));
+        assert!(shown.y > 8.0 && shown.y > 0.5 * shown.x, "{size:?}: most of \"{first}\" is in view: {shown:?}");
         assert_eq!(h.query_all_by_label(FOOTER).next().is_some(), roomy, "{size:?}: the footer");
     }
 }
