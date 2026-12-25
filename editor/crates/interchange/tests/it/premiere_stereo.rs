@@ -277,13 +277,12 @@ fn a_nested_sequence_has_its_stereo_clips_as_pairs() {
     let xml = premiere(&p, s);
     let doc = parse(&xml);
     let nested = doc.descendants().find(|n| n.has_tag_name("sequence") && text(*n, &["name"]) == "scene" && child(*n, "media").is_some()).expect("the nest");
-    for seq in [top(&doc), nested] {
+    // the nest's own sound is a pair in the outer sequence too, as Premiere Pro writes it
+    for (seq, pairs) in [(top(&doc), 2), (nested, 1)] {
         let paired: Vec<_> = tracks(seq, "audio").into_iter().filter(|t| half(*t).is_some()).map(|t| clips(t).len()).collect();
-        assert_eq!(paired, [1, 1], "one stereo clip, on two tracks, in \"{}\"\n{xml}", text(seq, &["name"]));
+        assert_eq!(paired, vec![1; 2 * pairs], "each stereo clip on two tracks in \"{}\"\n{xml}", text(seq, &["name"]));
         assert_links_resolve(&doc, seq, &xml);
     }
-    // the nest's own sound is one clip item, as before
-    assert_eq!(clips(tracks(top(&doc), "audio")[0]).len(), 1, "{xml}");
 
     let back = read(&xml);
     let from_plain = read(&plain(&p, s));

@@ -537,7 +537,10 @@ impl Exporter<'_> {
 
     fn track(&mut self, t: &Track, kind: TrackKind, sub: Option<u32>) -> Vec<CItem> {
         // exportable clips with their sources
-        let clips: Vec<(&TrackItem, usize)> = t.items.iter().filter_map(|c| self.source_of(c, kind, sub).map(|s| (c, s))).collect();
+        // NTMapp: a clip that is switched off plays nothing, and neither format can say so: a gap.
+        let off = t.items.iter().filter(|c| !c.enabled).count();
+        self.report.push_n(crate::Level::Warning, "a clip that is switched off (Enable) was left out as a gap", u32::try_from(off).unwrap_or(u32::MAX));
+        let clips: Vec<(&TrackItem, usize)> = t.items.iter().filter(|c| c.enabled).filter_map(|c| self.source_of(c, kind, sub).map(|s| (c, s))).collect();
         let idx_of: HashMap<ClipId, usize> = clips.iter().enumerate().map(|(i, (c, _))| (c.id, i)).collect();
         let mut tin: Vec<Option<(Side, &Transition)>> = vec![None; clips.len()];
         let mut tout: Vec<Option<(Side, &Transition)>> = vec![None; clips.len()];
