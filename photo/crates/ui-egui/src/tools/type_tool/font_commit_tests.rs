@@ -538,6 +538,15 @@ fn the_text_has_the_keyboard_again_after_a_pick_in_the_bar() {
     h.query_all_by_label("Center text").next().expect("the bar's button").click();
     h.run();
     typed_on(&mut h, id, "an alignment picked");
+    h.get_all_by_role_and_label(Role::ColorWell, "Text color").next().expect("the bar's colour").click();
+    h.run_steps(6);
+    let picker = crate::color_picker_ui::top(h.state()).expect("the Color Picker opens");
+    crate::color_picker_ui::testing::set_color(h.state_mut(), picker, "#ff0000");
+    h.run_steps(2);
+    h.get_by_label("OK").click();
+    h.run_steps(8);
+    assert!(!h.state().dialog_open(), "OK closes it");
+    typed_on(&mut h, id, "a colour picked");
     h.key_press(Key::Escape);
     h.run();
     assert!(h.state().ui.text_edit.is_none(), "Escape ends the edit");

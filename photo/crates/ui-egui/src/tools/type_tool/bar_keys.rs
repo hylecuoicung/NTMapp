@@ -8,7 +8,8 @@
 //! So the keyboard goes to the text before the frame after the pick reads its input: once the list a row was picked from
 //! has closed, after Enter entered a field's value, and after a click on a control that takes no typing. It stays in a
 //! field that was clicked to type in, in an open list, menu or dialog, on a control reached with Tab, and on a list
-//! closed with Escape before anything was picked.
+//! closed with Escape before anything was picked. A dialog a click opened (the text's colour) gives it to the text when
+//! it closes.
 
 use craft::ui::runtime::focus::{self, FocusTarget};
 use craft::ui::runtime::overlay;
@@ -30,7 +31,7 @@ enum Used {
     Settled(u8),
 }
 
-/// The frames a list may take to close after a pick.
+/// The frames a list may take to close after a pick, or the text to get the keyboard.
 const CLOSING: u8 = 3;
 
 /// Where [`before_input`] notes it for the frames after.
@@ -42,11 +43,17 @@ fn slot() -> egui::Id {
 /// its own is left alone: this window cannot give the keyboard to it.
 pub(crate) fn before_input(app: &PhotocraftApp, ctx: &egui::Context, events: &[Event]) {
     let used = ctx.data_mut(|data| data.remove_temp::<Used>(slot()));
-    if app.ui.text_edit.is_none() || app.ui.chrome.home.is_some() || app.dialog_open() || app.ui.palette.open {
+    if app.ui.text_edit.is_none() || app.ui.chrome.home.is_some() || app.ui.palette.open {
+        return;
+    }
+    if app.dialog_open() {
+        if used.is_some() {
+            ctx.data_mut(|data| data.insert_temp(slot(), Used::Settled(CLOSING)));
+        }
         return;
     }
     let popups = overlay::open_popups(ctx);
-    let (done, kept) = match used {
+    let (done, mut kept) = match used {
         Some(Used::Settled(_)) if popups.is_empty() => (true, None),
         Some(Used::Settled(frames)) => (false, Some(Used::Settled(frames.saturating_sub(1)))),
         Some(Used::Clicked) => (popups.is_empty() && app.canvas_keys.by_pointer() && !ctx.text_edit_focused(), None),
@@ -58,6 +65,11 @@ pub(crate) fn before_input(app: &PhotocraftApp, ctx: &egui::Context, events: &[E
         && let Some(editor) = super::keypad_enter::editor_in_main_window(ctx)
     {
         let _ = focus::request(ctx, FocusTarget::Id(editor));
+        // A dialog that has just closed can still hand the keyboard back to the control that opened it.
+        kept = match used {
+            Some(Used::Settled(frames)) if frames > 0 => Some(Used::Settled(frames - 1)),
+            _ => None,
+        };
     }
     let mut now = kept;
     for event in events {
