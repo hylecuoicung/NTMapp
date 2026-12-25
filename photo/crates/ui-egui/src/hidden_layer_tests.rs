@@ -210,3 +210,17 @@ fn a_filter_never_rasterizes_a_hidden_type_layer() {
     show(&mut app, text, true);
     assert!(crate::menus::is_enabled(&app, "filter.blur.gaussianBlur"), "shown, it asks");
 }
+
+/// Content-Aware Move with Transform On Drop puts up no box over a move that would be refused at its Enter.
+#[test]
+fn a_content_aware_move_on_a_hidden_layer_opens_no_box() {
+    let (mut app, id) = app(Tool::ContentAwareMove);
+    app.run("select.rect", json!({"x": 10, "y": 10, "width": 8, "height": 8})).unwrap();
+    app.ui.tool_options.cam_transform_on_drop = true;
+    crate::retouch_ui::finish_content_aware_move(&mut app, [12.0, 12.0], [18.0, 16.0]);
+    assert!(app.ui.cam_transform.is_none());
+    assert!(app.ui.status_error && app.ui.status.contains("target layer is hidden"), "{}", app.ui.status);
+    show(&mut app, id, true);
+    crate::retouch_ui::finish_content_aware_move(&mut app, [12.0, 12.0], [18.0, 16.0]);
+    assert!(app.ui.cam_transform.is_some(), "shown, the box comes up");
+}

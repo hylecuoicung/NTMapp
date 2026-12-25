@@ -72,6 +72,8 @@ fn edits() -> Vec<(&'static str, Value)> {
         ("layer.new.layerViaCut", json!({})),
         ("path.fill", json!({"color": "#0000ff"})),
         ("path.stroke", json!({"tool": "brush", "size": 5, "color": "#0000ff"})),
+        ("paint.contentAwareMove", json!({"offset": [14, 8]})),
+        ("paint.remove", json!({"points": [[14, 12], [22, 16]], "size": 6})),
         ("filter.blur.gaussianBlur", json!({"radius": 3})),
         ("filter.cameraRaw", json!({"exposure": 1.0})),
         ("filter.render.clouds", json!({})),
@@ -93,6 +95,20 @@ fn a_hidden_layer_is_refused_and_a_shown_one_is_edited() {
             s.execute(cmd, p).unwrap_or_else(|e| panic!("{cmd}, in a group: {in_group}, shown again: {e}"));
             assert!(pixels(&s, id) != before, "{cmd}, in a group: {in_group}: the shown layer stays as it was");
         }
+    }
+}
+
+/// Red Eye and the Pattern Stamp may find nothing to change in the photo, so only the refusal is held here.
+#[test]
+fn red_eye_and_the_pattern_stamp_are_refused_too() {
+    for (cmd, p) in [("paint.redEye", json!({"x": 16, "y": 14})), ("paint.patternStamp", json!({"points": [[14, 12], [22, 16]], "size": 6}))] {
+        let (mut s, id, _) = hidden(false);
+        let before = pixels(&s, id);
+        let e = s.execute(cmd, p.clone()).unwrap_err().to_string();
+        assert!(e.contains(HIDDEN), "{cmd}: {e}");
+        assert!(pixels(&s, id) == before, "{cmd}");
+        show(&mut s, id, true);
+        s.execute(cmd, p).unwrap_or_else(|e| panic!("{cmd}, shown again: {e}"));
     }
 }
 
@@ -162,6 +178,7 @@ fn what_keeps_the_hidden_pixels_still_runs() {
     for (cmd, p) in [
         ("edit.contentAwareFill", json!({"output": "new"})),
         ("filter.render.tree", json!({"newLayer": true})),
+        ("paint.remove", json!({"points": [[14, 12], [22, 16]], "size": 6, "newLayer": true})),
         ("filter.filterGallery", json!({"list": true})),
         ("edit.copy", json!({})),
         ("layer.new.layerViaCopy", json!({})),

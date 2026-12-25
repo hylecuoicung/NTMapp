@@ -5,7 +5,8 @@
 //! channel's own visibility instead.
 //!
 //! NTMapp: so do the other commands that change the target layer's pixels ([`edit_refusal`]): Clear
-//! and Cut, Fill and Stroke, the Auto corrections, adjustments, filters and plug-ins.
+//! and Cut, Fill and Stroke, the Auto corrections, adjustments, filters and plug-ins, Red Eye,
+//! Content-Aware Move, Remove and the Pattern Stamp.
 
 use photocraft_doc::{Document, Layer, LayerContent, LayerId};
 use serde_json::Value;
@@ -109,7 +110,7 @@ fn hidden_alpha(st: &DocState, index: usize) -> bool {
     st.doc.channels.get(index).is_some_and(|channel| channel.spot.is_none() && !st.channel_view.alpha_shown(index))
 }
 
-/// NTMapp: whether `id`, which is not a painting tool, changes the pixels of `layer` (on a shape or type layer its
+/// NTMapp: whether `id`, which is not in [`GATED`], changes the pixels of `layer` (on a shape or type layer its
 /// colour) with these `params`, their target filled in. A mask, an alpha channel or the Quick Mask that the command
 /// edits in place of the layer is not the layer, nor is a new layer that it makes. A smart object keeps its pixels too:
 /// it takes a smart filter, which can be taken off again.
@@ -126,6 +127,9 @@ fn edits_layer(layer: &Layer, id: &str, params: &Value) -> bool {
         "edit.contentAwareFill" => matches!(text("output"), None | Some("current")),
         "edit.clear" | "edit.fill" | "image.applyImage" => pixels,
         _ if FILL_KEY_IDS.contains(&id) => pixels,
+        // Clicks and drags that [`GATED`] leaves out. Remove fills a new layer above a smart object.
+        "paint.redEye" | "paint.contentAwareMove" | "paint.patternStamp" => pixels,
+        "paint.remove" => pixels && !on("newLayer") && !matches!(layer.content, LayerContent::Smart(_)),
         "filter.convertForSmartFilters" | "image.adjustments.hdrToning" => false,
         // Queries.
         "image.adjustments.blackWhite.auto" | "image.adjustments.colorLookup.list" => false,
@@ -140,7 +144,7 @@ fn edits_layer(layer: &Layer, id: &str, params: &Value) -> bool {
     }
 }
 
-/// NTMapp: why command `id` with `params`, which is not a painting tool, must not run: it would change a hidden layer,
+/// NTMapp: why command `id` with `params`, which is not in [`GATED`], must not run: it would change a hidden layer,
 /// which nobody can see. The interface greys the command for the same reason.
 pub fn edit_refusal(s: &Session, id: &str, params: &Value) -> Option<&'static str> {
     let st = s.active()?;
