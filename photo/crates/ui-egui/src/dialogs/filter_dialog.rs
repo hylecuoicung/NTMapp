@@ -35,6 +35,10 @@ pub(crate) use rows::{REPLACE_COLOR, replace_color_sample};
 
 const MATCH_COLOR: &str = "image.adjustments.matchColor";
 pub(crate) const SCALE_EFFECTS: &str = "layer.layerStyle.scaleEffects";
+/// NTMapp: what a script or a recorded step gives Shape Blur (`SHAPE_BLUR`) instead of one of its own shapes. Its dialog
+/// has no row for them: as number fields they sent a 0 each, which the command refuses, so OK never blurred.
+const OWN_SHAPE: &[&str] = &["shapeId", "shapeName", "shapePath", "shapeOriginType"];
+const SHAPE_BLUR: &str = "filter.blur.shapeBlur";
 const CONVERT_PROFILE: &str = "edit.convertToProfile";
 const CONVERT_DITHER_ENABLED: &str = "__convertDitherEnabled";
 const CONVERT_FLATTEN_ENABLED: &str = "__convertFlattenEnabled";
@@ -313,10 +317,13 @@ fn document_derived(command: &str, key: &str) -> bool {
 /// New Artboard from Layers hides Background and Color, and a step recorded with another
 /// background still makes that artboard.
 pub(crate) fn hidden_values(command: &str, recorded: &Value) -> Map<String, Value> {
-    if command != "layer.new.artboardFromLayers" {
-        return Map::new();
-    }
-    ["background", "color"].into_iter().filter_map(|key| recorded.get(key).map(|value| (key.to_owned(), value.clone()))).collect()
+    let hidden: &[&str] = match command {
+        "layer.new.artboardFromLayers" => &["background", "color"],
+        // NTMapp: a step recorded with a shape of its own still blurs with that.
+        SHAPE_BLUR => OWN_SHAPE,
+        _ => return Map::new(),
+    };
+    hidden.iter().filter_map(|&key| recorded.get(key).map(|value| (key.to_owned(), value.clone()))).collect()
 }
 
 /// Add the `hidden` values to the editor's answer `params`, unless the answer already has the key.
@@ -353,6 +360,9 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
                 return false;
             }
             if command == "layer.new.artboardFromLayers" && matches!(p.key.as_str(), "background" | "color") {
+                return false;
+            }
+            if command == SHAPE_BLUR && OWN_SHAPE.contains(&p.key.as_str()) {
                 return false;
             }
             !(matches!(

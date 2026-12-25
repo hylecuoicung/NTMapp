@@ -1742,6 +1742,26 @@ fn artboard_from_layers_opens_at_the_selected_layers_size() {
     assert_eq!((boards[0].1, boards[0].2.rect), ("Artboard 1", photocraft_geom::Rect::new(10, 5, 30, 35)));
 }
 
+/// NTMapp: OK in Shape Blur blurs. What a script gives it instead of one of its own shapes stood in the dialog as number
+/// fields, and the command refused the 0 each of them sent. A recorded step keeps the shape it has.
+#[test]
+fn shape_blur_blurs_from_its_dialog() {
+    let mut app = new_app();
+    app.run("file.new", json!({"width": 32, "height": 32})).unwrap();
+    app.run("select.rect", json!({"x": 8, "y": 8, "width": 16, "height": 16})).unwrap();
+    app.run("edit.fill", json!({"color": "#ff0000"})).unwrap();
+    app.run("select.deselect", json!({})).unwrap();
+    let steps = history(&app);
+    let id = open(&mut app, SHAPE_BLUR).unwrap();
+    assert!(ok(&mut app, id), "OK closes the dialog");
+    assert_eq!(history(&app), steps + 1, "it blurred: {}", app.ui.status);
+
+    let path = json!({"subpaths": [{"closed": true, "knots": [[0, 0], [1, 0], [1, 1]]}]});
+    let mut answer = command_params(SHAPE_BLUR, &DialogFields::new());
+    add_hidden_values(&mut answer, &hidden_values(SHAPE_BLUR, &json!({"radius": 5, "shapePath": path.clone()})));
+    assert_eq!(answer["shapePath"], path, "the recorded shape goes with the answer");
+}
+
 /// #4143: Replace Color shows the From colour (defaulting to the foreground) and its canvas
 /// eyedropper samples the merged image into the dialog.
 #[test]
