@@ -22,6 +22,7 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime};
 
 use base64::Engine as _;
 use craft::update::msi_context::{MsiScope, scope_arguments};
@@ -60,6 +61,8 @@ const HELPER_SECONDS: i64 = 60 * 60;
 /// NTMapp: the folder beside a portable copy's exe for the old files that a running program kept busy during an
 /// update, until a later start removes them ([`remove_replaced`]).
 const REPLACED_FOLDER: &str = "replaced-by-update";
+/// NTMapp: how long after the installer's end the first window opens ([`settle_time`]).
+const SETTLE: Duration = Duration::from_secs(5);
 
 /// How this copy is installed, when this updater can replace it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -473,6 +476,32 @@ pub(crate) fn take_outcome(path: &Path) -> Option<Outcome> {
     let _ = std::fs::remove_file(path);
     let text = String::from_utf8_lossy(&bytes);
     serde_json::from_str(text.trim_start_matches('\u{feff}')).ok()
+}
+
+/// NTMapp: how much longer the first window waits, `age` after the helper wrote `result`. An installer has only just
+/// put the new Start menu shortcut in place, and a window that opens before Windows has read it keeps a blank icon on
+/// the taskbar until the app is closed. A portable copy has no shortcut, and a failed install brought no new one.
+fn settle_time(result: &str, age: Duration) -> Duration {
+    let last = serde_json::from_str::<Outcome>(result.trim_start_matches('\u{feff}'));
+    if last.is_ok_and(|last| last.ok && last.kind == "msi") { SETTLE.saturating_sub(age) } else { Duration::ZERO }
+}
+
+/// NTMapp: sleeps for the [`settle_time`] of the update installed just now, if there was one. For the program's
+/// start, right before its window: it blocks. The helper of the version before this one may have started it, so the
+/// wait is here and not in the helper.
+pub fn wait_for_the_new_shortcut() {
+    if !cfg!(windows) {
+        return;
+    }
+    let path = work_dir().join(RESULT_FILE);
+    let Ok(written) = std::fs::metadata(&path).and_then(|file| file.modified()) else { return };
+    // A time still to come (the clock was set back) says nothing.
+    let (Ok(age), Ok(result)) = (SystemTime::now().duration_since(written), std::fs::read_to_string(&path)) else { return };
+    let wait = settle_time(&result, age);
+    if !wait.is_zero() {
+        log::info!("an update was installed just now: the window opens in {} ms", wait.as_millis());
+        std::thread::sleep(wait);
+    }
 }
 
 /// What the next start says about `outcome`, run as version `running`: a notice's title (an English key, translated
