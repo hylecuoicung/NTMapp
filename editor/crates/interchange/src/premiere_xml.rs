@@ -481,16 +481,17 @@ fn is_twin(first: Node, second: Node) -> bool {
 
 /// The clip items of a stereo track's two halves, pair by pair; `None` unless every clip of the
 /// second half is the twin of one on the first. Clips of the first half alone are mono clips.
+///
+/// A clip finds its twin by its links. Its place does not tell which one it is: Premiere Pro writes
+/// both edges of a clip between two transitions as -1, so several clips of a track have the same.
 fn twins<'a, 'i>(first: Node<'a, 'i>, second: Node<'a, 'i>) -> Option<Vec<(Node<'a, 'i>, Node<'a, 'i>)>> {
-    let span = |n: Node<'a, 'i>| (child_text(n, "start"), child_text(n, "end"));
-    let firsts: HashMap<_, _> = children(first, "clipitem").map(|n| (span(n), n)).collect();
-    elements(second)
-        .filter(is_clip)
-        .map(|n| {
-            let twin = *firsts.get(&span(n)).filter(|_| n.has_tag_name("clipitem"))?;
-            is_twin(twin, n).then_some((twin, n))
-        })
-        .collect()
+    let mut firsts: HashMap<&str, Node> = children(first, "clipitem").filter_map(|n| Some((n.attribute("id")?, n))).collect();
+    let mut pairs = Vec::new();
+    for n in elements(second).filter(is_clip) {
+        let twin = link_refs(n).find(|id| n.has_tag_name("clipitem") && firsts.get(id).is_some_and(|first| is_twin(*first, n)))?;
+        pairs.push((firsts.remove(twin)?, n));
+    }
+    Some(pairs)
 }
 
 /// Read a stereo clip that [`export`], or Premiere Pro, wrote as a pair of linked clip items as

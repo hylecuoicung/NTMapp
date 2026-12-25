@@ -14,7 +14,7 @@ use filmcraft_time::FrameRate;
 
 use crate::output::Out;
 use crate::pcm::{self, PcmContainer};
-use crate::{AudioCodec, EncodedPacket, ExportError, ExportSettings, Format, Result, SampleFormat};
+use crate::{AudioCodec, EncodedPacket, ExportError, ExportSettings, Format, Progress, Result, SampleFormat};
 
 /// Samples per PCM block: small enough for seekable, cheap-to-skip audio, large enough that the
 /// per-block overhead stays far below the sample data.
@@ -318,9 +318,9 @@ impl MkvMux {
         Ok(())
     }
 
-    pub fn finish(self, settings: &ExportSettings) -> Result<(u64, Vec<String>)> {
+    pub fn finish(self, settings: &ExportSettings, progress: &Progress) -> Result<(u64, Vec<String>)> {
         let out = self.w.finish().map_err(io)?;
-        Ok((out.finish(settings)?, Vec::new()))
+        Ok((out.finish(settings, progress)?, Vec::new()))
     }
 }
 

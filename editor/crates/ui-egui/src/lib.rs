@@ -384,6 +384,10 @@ pub struct FilmcraftApp {
     pub(crate) dock_frame_input: bool,
     /// Whether the previous frame's first pass had input events.
     pub(crate) dock_last_frame_input: bool,
+    // NTMapp: from upstream #6297.
+    /// The frame whose forwarded floating-window keys were last replayed: a later pass or
+    /// repeated body run of that frame forwards the same batch again, and it must fire once.
+    pub(crate) dock_forwarded_keys_frame: Option<u64>,
     /// Explicit automation mode: native widget input and native menu commands are excluded.
     pub(crate) control_input_only: bool,
     /// Set while a control-channel `engine.execute` runs: a command whose menu form opens a
@@ -448,6 +452,12 @@ pub struct FilmcraftApp {
     /// the panels have drawn, so they are imported next frame.
     window_files: Vec<craft::ui::runtime::drag::OsFile>,
     timeline_view_last: Option<filmcraft_engine::project::SequenceView>,
+    // NTMapp: from upstream #6163, with the field under it.
+    /// The Timeline's setup as it was last read from or written to its file (see `keep_timeline_setup`); `None` before it
+    /// is read.
+    timeline_setup: Option<state::TimelineSetup>,
+    /// That write failed. It is tried again at the next change and when the app closes, not in every frame.
+    timeline_setup_unsaved: bool,
     pub fps: f32,
     last_time: f64,
     pub tl: panels::timeline::TlState,

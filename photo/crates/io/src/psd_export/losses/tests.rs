@@ -1,0 +1,127 @@
+//! Each case asks what a saved and reopened PSD holds, and that [`losses`] says the same.
+
+use std::sync::Arc;
+
+use photocraft_doc::effects::{Effect, FxCommon};
+use photocraft_doc::text::TextShape;
+use photocraft_doc::vector::{Path, Subpath};
+use photocraft_doc::{Affine, BlendMode, Color, ColorMode, SampleType, Size, SmartFilter, TextLayer};
+use serde_json::json;
+
+use super::*;
+
+fn document() -> Document {
+    Document::new("losses", Size::new(8, 8), ColorMode::Rgb, SampleType::U8)
+}
+
+/// `doc` as its PSD opens again.
+fn reopened(doc: &Document) -> Document {
+    let saved = crate::export(doc, "x.psd", &crate::ExportOptions::default()).unwrap();
+    crate::import("x.psd", &saved.bytes).unwrap().document
+}
+
+fn lost(doc: &Document) -> Vec<String> {
+    losses(doc, &|command| format!("<{command}>"))
+}
+
+fn filter(command: &str, params: serde_json::Value, blend: BlendMode) -> SmartFilter {
+    SmartFilter { command: command.into(), params, blend, opacity: 1.0, visible: true }
+}
+
+/// A smart object with one filter, its contents a layered document.
+fn filtered(filter: SmartFilter) -> Layer {
+    let mut contents = document();
+    contents.layers.push(Layer::raster("contents", contents.pixel_format()));
+    let bytes = photocraft_format::save_to_bytes(&contents, &Default::default()).unwrap();
+    let source = SmartSource::Embedded { file_name: "contents.pcraft".into(), bytes: Arc::new(bytes) };
+    let mut sm = SmartObject::new(source, Affine::IDENTITY, Some(photocraft_doc::Surface::new(contents.pixel_format())));
+    sm.smart_filters.push(filter);
+    Layer::new("Art", LayerContent::Smart(sm))
+}
+
+/// Every blend mode in `doc`: of its layers, of their effects and of their smart filters.
+fn blends(doc: &Document) -> Vec<BlendMode> {
+    let mut found = Vec::new();
+    for (_, _, l) in doc.walk() {
+        found.push(l.blend);
+        found.extend(l.effects.items.iter().flat_map(effect_blends).flatten());
+        if let LayerContent::Smart(sm) = &l.content {
+            found.extend(sm.smart_filters.iter().map(|f| f.blend));
+        }
+    }
+    found
+}
+
+#[test]
+fn a_blend_mode_is_lost_when_the_psd_opens_with_another() {
+    for mode in BlendMode::layer_modes() {
+        let mut doc = document();
+        let mut paint = Layer::raster("Paint", doc.pixel_format());
+        paint.blend = mode;
+        let mut hidden = Layer::group("Hidden", vec![paint]);
+        hidden.visible = false;
+        doc.layers.push(hidden);
+        let mut styled = Layer::raster("Styled", doc.pixel_format());
+        styled.effects.enabled = true;
+        styled.effects.items.push(Effect::ColorOverlay { common: FxCommon::new(mode, 1.0), color: Color::BLACK });
+        doc.layers.push(styled);
+        doc.layers.push(filtered(filter("filter.blur.gaussianBlur", json!({"radius": 2.0}), mode)));
+
+        let (lost, kept) = (lost(&doc), blends(&reopened(&doc)) == blends(&doc));
+        assert_eq!(lost.is_empty(), kept, "{}: {lost:?}", mode.label());
+        let named = |layer: &str| lost.iter().any(|l| l.contains(layer) && l.contains(mode.label()));
+        assert!(kept || ["Paint", "Styled", "Art"].into_iter().all(named), "{}: {lost:?}", mode.label());
+        assert_eq!(kept, mode.has_psd_equivalent(), "{}", mode.label());
+    }
+}
+
+#[test]
+fn a_smart_filter_is_lost_when_the_psd_opens_without_it() {
+    let masked = json!({"exposure": 0.5, "masks": [{"shape": "linear", "exposure": 1.0}]});
+    for (command, params, holds) in [
+        ("filter.blur.gaussianBlur", json!({"radius": 2.0}), true),
+        ("filter.cameraRaw", json!({"exposure": 0.5, "encodingGamma": 1.8}), true),
+        ("filter.cameraRaw", masked, false),
+        ("filter.smoothSkin", json!({"amount": 60}), false),
+        ("image.adjustments.vibrance", json!({"vibrance": 20}), false),
+    ] {
+        let mut doc = document();
+        doc.layers.push(filtered(filter(command, params, BlendMode::Normal)));
+        let back = reopened(&doc);
+        let LayerContent::Smart(sm) = &back.layers[0].content else { panic!("{command}: the smart object itself is kept") };
+        assert_eq!(sm.smart_filters.iter().any(|f| f.command == command), holds, "{command}");
+        let lost = lost(&doc);
+        assert_eq!(lost.is_empty(), holds, "{command}: {lost:?}");
+        // The list says which filter, by the name it was given.
+        assert!(holds || lost.iter().any(|l| l.contains("Art") && l.contains(&format!("<{command}>"))), "{lost:?}");
+        assert!(super::losses(&back, &str::to_owned).is_empty(), "{command}: an opened PSD holds what came from it");
+    }
+}
+
+#[test]
+fn an_adjustment_is_lost_only_when_the_psd_opens_without_it() {
+    // Every Color Lookup layer made here is tetrahedral, which PSD can't say. The layer stays, so
+    // that alone must not turn a save away.
+    let identity = (0..8).flat_map(|i| [i & 1, (i >> 1) & 1, (i >> 2) & 1]).map(|v| v as f32).collect();
+    let look = Adjustment::ColorLookup { name: "look".into(), lut: Some(Arc::new(identity)), size: 2, tetrahedral: true, dither: true, source: None };
+    let unknown = |key: &str| Adjustment::Unsupported { psd_key: key.into(), raw: vec![1, 2, 3, 4].into() };
+    for (adjustment, holds) in [(look, true), (unknown("zzzz"), true), (unknown("no key"), false)] {
+        let mut doc = document();
+        doc.layers.push(Layer::new("Look", LayerContent::Adjustment(adjustment)));
+        assert_eq!(matches!(reopened(&doc).layers[0].content, LayerContent::Adjustment(_)), holds);
+        assert_eq!(lost(&doc).is_empty(), holds, "{:?}", lost(&doc));
+    }
+}
+
+/// A click with the Type tool in a shape makes type that fills it. It stays editable type in the
+/// PSD, in the shape's box, so an ordinary picture with such a label still saves in place.
+#[test]
+fn type_in_a_shape_stays_type_and_is_no_loss() {
+    let label = Path::new(vec![Subpath::polygon(&[(0.0, 0.0), (60.0, 0.0), (60.0, 30.0), (0.0, 30.0)])]);
+    let mut doc = document();
+    let shape = TextShape::Area { path: label };
+    doc.layers.push(Layer::new("Label", LayerContent::Text(TextLayer { text: "words".into(), shape, ..Default::default() })));
+    let back = reopened(&doc);
+    assert!(matches!(&back.layers[0].content, LayerContent::Text(t) if t.text == "words"), "{:?}", back.layers[0].content);
+    assert!(lost(&doc).is_empty(), "{:?}", lost(&doc));
+}

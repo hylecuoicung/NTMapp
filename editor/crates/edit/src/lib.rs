@@ -37,8 +37,10 @@ pub enum EditError {
     NoTrack(TrackId),
     #[error("track is locked")]
     Locked,
-    /// Names the sync-locked track (`A2`) whose clip is in the way.
-    #[error("this edit would break sync: {0} is sync-locked and has a clip in the way (turn off its sync lock, or lock the track, to make this edit)")]
+    /// Names the sync-locked track (`A2`, `C1`) whose clip or caption is in the way.
+    #[error(
+        "this edit would break sync: {0} is sync-locked and has a clip or caption in the way (turn off its sync lock, or lock the track, to make this edit)"
+    )]
     SyncLockConflict(String),
     #[error("not enough media (handles) for this trim")]
     NoHandles,
@@ -574,7 +576,8 @@ pub fn ripple_delete_items(seq: &mut Sequence, items: &[ClipId]) -> Result<Vec<T
     Ok(spans)
 }
 
-/// Close the gap containing `t` on a track (Ripple Delete on a gap).
+/// Close the gap containing `t` on a track (Ripple Delete on a gap). Sync-locked tracks move with
+/// it, caption tracks too (#4948), as in the other ripple edits.
 pub fn close_gap(seq: &mut Sequence, track: TrackId, t: Tick) -> Result<()> {
     let gap = closable_gap(seq, track, t)?;
     let mut work = seq.clone();
@@ -584,13 +587,17 @@ pub fn close_gap(seq: &mut Sequence, track: TrackId, t: Tick) -> Result<()> {
         }
         shift_track_from(tr, gap.end(), -gap.duration);
     }
+    // NTMapp: from upstream #4967 (open there).
+    for ct in work.caption_tracks.iter_mut().filter(|c| !c.locked && c.sync_lock) {
+        captions::shift_from(ct, gap.end(), -gap.duration);
+    }
     *seq = work;
     Ok(())
 }
 
 /// The gap on `track` at `t` that [`close_gap`] would close, or why it can't (a locked track, no
-/// gap there, a sync-locked track with a clip in the way). Changes nothing, so menus can grey out
-/// Ripple Delete on a gap that won't close (#2960), as Premiere Pro does.
+/// gap there, a sync-locked track with a clip or caption in the way). Changes nothing, so menus can
+/// grey out Ripple Delete on a gap that won't close (#2960), as Premiere Pro does.
 pub fn closable_gap(seq: &Sequence, track: TrackId, t: Tick) -> Result<TimeRange> {
     let tr = seq.track(track).ok_or(EditError::NoTrack(track))?;
     if tr.locked {
@@ -605,6 +612,14 @@ pub fn closable_gap(seq: &Sequence, track: TrackId, t: Tick) -> Result<TimeRange
     let gap = TimeRange::from_bounds(prev_end, next_start);
     if let Some(tr) = seq.all_tracks().find(|tr| tr.id != track && !tr.locked && tr.sync_lock && !track_range_empty(tr, gap)) {
         return Err(EditError::SyncLockConflict(track_label(seq, tr.id)));
+    }
+    // NTMapp: from upstream #4967 (open there).
+    // A sync-locked caption track moves with the gap too, so a caption in the gap is in the way, as
+    // a clip on a sync-locked track is: closing the gap would run it into the captions before it.
+    if let Some(i) =
+        seq.caption_tracks.iter().position(|ct| !ct.locked && ct.sync_lock && ct.captions.iter().any(|c| c.start < gap.end() && c.end() > gap.start))
+    {
+        return Err(EditError::SyncLockConflict(format!("C{}", i + 1)));
     }
     Ok(gap)
 }

@@ -355,6 +355,69 @@ fn only_linked_twins_are_read_as_one_clip() {
     assert_eq!(clips(halves_doc("", true, ["", "<enabled>FALSE</enabled>"])), two, "one half differs");
 }
 
+/// One half (`n` = 1, 2) of a stereo track with four 48-frame clips of `file-1` joined by centred
+/// 8-frame transitions, as Premiere Pro writes one: a clip edge under a transition is -1, and
+/// `in` and `out` reach to the transition's ends. Clip `k` shows the file from frame `100 k + 10`.
+fn joined_half(n: usize) -> String {
+    let rate = "<rate><timebase>24</timebase><ntsc>FALSE</ntsc></rate>";
+    let link = |k: usize, half: usize| {
+        format!(
+            "<link><linkclipref>clipitem-{half}{k}</linkclipref><mediatype>audio</mediatype><trackindex>{half}</trackindex><clipindex>{}</clipindex></link>",
+            k + 1
+        )
+    };
+    let mut items = String::new();
+    for k in 0..4 {
+        let (first, last, shown) = (k == 0, k == 3, 100 * k + 10);
+        let (start, src_in) = if first { (0, shown) } else { (-1, shown - 4) };
+        let (end, src_out) = if last { (192, shown + 48) } else { (-1, shown + 52) };
+        let file = if first && n == 1 {
+            format!(
+                "<file id=\"file-1\"><name>sfx.wav</name><pathurl>file://localhost/media/sfx.wav</pathurl>{rate}<duration>4800</duration><media><audio><channelcount>2</channelcount></audio></media></file>"
+            )
+        } else {
+            "<file id=\"file-1\"/>".to_string()
+        };
+        items += &format!(
+            "<clipitem id=\"clipitem-{n}{k}\" premiereChannelType=\"stereo\"><name>sfx</name>{rate}<start>{start}</start><end>{end}</end><in>{src_in}</in><out>{src_out}</out>{file}<sourcetrack><mediatype>audio</mediatype><trackindex>{n}</trackindex></sourcetrack>{}{}</clipitem>",
+            link(k, 1),
+            link(k, 2)
+        );
+        if !last {
+            let cut = 48 * (k + 1);
+            items += &format!(
+                "<transitionitem>{rate}<start>{}</start><end>{}</end><alignment>center</alignment><effect><name>Cross Fade (+3dB)</name><effecttype>transition</effecttype><mediatype>audio</mediatype></effect></transitionitem>",
+                cut - 4,
+                cut + 4
+            );
+        }
+    }
+    format!(
+        "<track currentExplodedTrackIndex=\"{}\" totalExplodedTrackCount=\"2\" premiereTrackType=\"Stereo\">{items}<outputchannelindex>{n}</outputchannelindex></track>",
+        n - 1
+    )
+}
+
+/// The clips of a stereo track that transitions join are read as one clip each too, although the
+/// document says -1 to -1 for every clip between two transitions, and each starts on its own frame.
+#[test]
+fn stereo_clips_between_two_transitions_are_read_as_one_clip_each() {
+    let xml = format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE xmeml>\n<xmeml version=\"4\"><sequence id=\"sequence-1\"><name>S</name><duration>192</duration><rate><timebase>24</timebase><ntsc>FALSE</ntsc></rate><media><audio>{}{}</audio></media></sequence></xmeml>",
+        joined_half(1),
+        joined_half(2)
+    );
+    let back = read(&xml);
+    let q = only_seq(&back);
+    let tracks = structure(&back.project, q, TrackKind::Audio);
+    let [track] = &tracks[..] else { panic!("one stereo track: {tracks:?}") };
+    let at = |frame: i64| RATE.tick_of(frame);
+    let clips: Vec<_> = track.clips.iter().map(|c| (c.start, c.dur, c.src, c.speed.as_str())).collect();
+    assert_eq!(clips, [0, 1, 2, 3].map(|k| (at(48 * k), at(48), at(100 * k + 10), "1.000")));
+    assert_eq!(track.transitions.iter().map(|t| (t.from, t.to)).collect::<Vec<_>>(), [0, 1, 2].map(|k| (Some(k), Some(k + 1))));
+    assert_eq!(sound(&back.project, q).concat(), vec![(vec![], 0, 0); 4], "both channels, in the middle");
+}
+
 /// Pairs are looked for before the reader has seen the document. What the reader refuses is still
 /// refused, by the reader: a document cut short, one that declares entities, and one that nests
 /// deeper than the reader follows (here inside both halves, where the two are compared).

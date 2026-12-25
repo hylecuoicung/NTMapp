@@ -104,6 +104,18 @@ pub(crate) fn source_size_in_blocks<'a>(
     source_size_probe(bytes).filter(|(w, h)| *w > 0.0 && *h > 0.0)
 }
 
+// NTMapp: ours, for `smart_map::sold_in_pixels`.
+/// The pixel size in the header of embedded file `uuid`, and whether the file always opens at that
+/// size (a PSD or PSB; a photo can be turned by its orientation tag). Only for files whose header
+/// says it for sure: a camera raw file starts like a TIFF and shows its thumbnail first.
+pub(crate) fn header_size_in_blocks<'a>(blocks: impl IntoIterator<Item = (&'a [u8; 4], &'a [u8])>, uuid: &str) -> Option<((f64, f64), bool)> {
+    let (_, _, bytes) = find_slice_in_blocks(blocks, uuid)?;
+    let psd = crate::is_psd(bytes);
+    let photo = matches!(bytes, [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, ..] | [0xFF, 0xD8, ..]);
+    let size = if psd || photo { source_size_probe(bytes) } else { None };
+    size.filter(|(w, h)| *w > 0.0 && *h > 0.0).map(|size| (size, psd))
+}
+
 /// Pixel size of an embedded source file from its header: PSD/PSB, TIFF (the default page's
 /// directory), PNG (`IHDR`) and JPEG (the frame header); WebP, GIF, BMP, EXR and the rest of
 /// `photocraft_codecs::probe_size`'s formats from their decoder's header; anything else (or a

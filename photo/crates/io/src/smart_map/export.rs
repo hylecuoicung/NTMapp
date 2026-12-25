@@ -365,7 +365,17 @@ pub fn filter_fx(stack: &FilterStack, layer: &str, warnings: &mut Vec<String>) -
     let mut list = Vec::new();
     for f in &stack.filters {
         match item_for_filter(f) {
-            Ok(d) => list.push(Value::Descriptor(d)),
+            Ok(d) => {
+                // NTMapp: said for a layer's and an effect's blend mode, not for a filter's (upstream #22567).
+                if !f.blend.has_psd_equivalent() {
+                    warnings.push(format!(
+                        "layer \"{layer}\", smart filter {}: {} has no PSD equivalent and was written as Normal; save as .pcraft to preserve it",
+                        f.command,
+                        f.blend.label()
+                    ));
+                }
+                list.push(Value::Descriptor(d));
+            }
             Err(e) => warnings.push(format!("layer \"{layer}\": smart filter {} was not written to PSD: {e}", f.command)),
         }
     }

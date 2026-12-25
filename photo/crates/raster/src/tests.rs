@@ -1548,6 +1548,9 @@ fn generations_follow_mutations_and_remain_shared_by_unmodified_clones() {
 
 #[test]
 fn a_fresh_solid_selection_proof_survives_clone_and_invalidates_on_mutation() {
+    // The proof reads as None while any tile in the process is unreadable, so this must not run
+    // alongside the spill tests that fail a tile on purpose (#24481).
+    let _serial = crate::spill::tests::READ_FAILURES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let r = Rect::new(-8, 3, 300, 280);
     let mut surface = Surface::new(PixelFormat::GRAY8);
     surface.fill_rect(r, &[1.0]);
@@ -1598,4 +1601,29 @@ fn a_clone_keeps_its_tiles_when_the_original_adds_removes_or_swaps_them() {
     assert_ne!(a.to_interleaved(area), before, "the original changed");
     assert_eq!(snapshot.to_interleaved(area), before, "the clone's pixels did not");
     assert_eq!(snapshot.tile_count(), tiles_before, "nor its tiles");
+}
+
+// NTMapp: from upstream #22766.
+/// The shared zeros an unreadable tile reads as cover a whole tile in every pixel format, so
+/// reading one never has to allocate.
+#[test]
+fn the_shared_placeholder_covers_a_tile_of_every_format() {
+    let modes = [
+        ColorMode::Bitmap,
+        ColorMode::Grayscale,
+        ColorMode::Indexed,
+        ColorMode::Rgb,
+        ColorMode::Cmyk,
+        ColorMode::Lab,
+        ColorMode::Multichannel,
+        ColorMode::Duotone,
+    ];
+    for mode in modes {
+        for sample in SampleType::ALL {
+            for alpha in [false, true] {
+                let tile_bytes = (TILE_SIZE as usize).pow(2) * PixelFormat { mode, sample, alpha }.bytes_per_pixel();
+                assert!(tile_bytes <= MAX_TILE_BYTES, "{mode:?} {sample:?} alpha {alpha}");
+            }
+        }
+    }
 }

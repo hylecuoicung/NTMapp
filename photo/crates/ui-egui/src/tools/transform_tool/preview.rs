@@ -4,6 +4,7 @@ use craft::behavior::kurbo::Point;
 use craft::imaging::ui::transform_preview::{PreviewMask, PreviewPixels, PreviewTextures, StyledPreview};
 use craft::ui::canvas::{PixelRect, RasterSource};
 use craft::ui::primitives::Revision;
+use photocraft_color::convert::{CmykSpace, with_cmyk_space};
 
 use super::begin::{Entry, selected_now};
 use super::{Arc, Color32, Document, Follow, LayerContent, LayerId, OpenPreview, PhotocraftApp, Several, cancel, json};
@@ -302,7 +303,7 @@ pub(super) fn prepare_lone(
     }
     Ok(Prepared {
         doc: Arc::new(pd),
-        pixels: read_surface(&lifted, b, max_side),
+        pixels: read_surface(&lifted, b, max_side, photocraft_compose::cmyk_space(doc).as_ref()),
         above: None,
         hidden: Vec::new(),
         area: None,
@@ -357,7 +358,9 @@ fn par_rows<T: Send>(out: &mut [T], len: usize, row: impl Fn(usize, &mut [T]) + 
 /// Reads `b` of `surf` as premultiplied texels, at full resolution when it fits in `max_side`
 /// (else box-filtered down by the smallest integer factor that fits), with the uv extent of them
 /// that covers `b`. The layer's masks are [`read_mask`]'s, applied with `PreviewPixels::masked`.
-pub(crate) fn read_surface(surf: &photocraft_raster::Surface, b: photocraft_geom::Rect, max_side: usize) -> PreviewPixels {
+// NTMapp: `cmyk` is from upstream #28962.
+/// `cmyk` is the document's `photocraft_compose::cmyk_space`, which the canvas shows its inks through.
+pub(crate) fn read_surface(surf: &photocraft_raster::Surface, b: photocraft_geom::Rect, max_side: usize, cmyk: Option<&Arc<CmykSpace>>) -> PreviewPixels {
     let Some(r) = Reduction::of(b, max_side) else {
         return PreviewPixels::new(egui::ColorImage::new([1, 1], vec![Color32::TRANSPARENT]), [1.0, 1.0]);
     };
@@ -373,7 +376,8 @@ pub(crate) fn read_surface(surf: &photocraft_raster::Surface, b: photocraft_geom
         let y0 = b.y0 + first_row as i32;
         let y1 = y0 + rows as i32;
         let mut buf = vec![[0u8; 4]; w * rows];
-        surf.read_rgba8_into(photocraft_geom::Rect::new(b.x0, y0, b.x1, y1), &mut buf);
+        // The space is per thread, so each row job enters it.
+        with_cmyk_space(cmyk, || surf.read_rgba8_into(photocraft_geom::Rect::new(b.x0, y0, b.x1, y1), &mut buf));
         if k == 1 {
             for (o, p) in out.iter_mut().zip(&buf) {
                 *o = if p[3] == 255 { Color32::from_rgb(p[0], p[1], p[2]) } else { Color32::from_rgba_unmultiplied(p[0], p[1], p[2], p[3]) };
@@ -474,7 +478,7 @@ pub(super) fn preview_image(
         }
     };
     let Some(surf) = surf else { return (egui::ColorImage::new([1, 1], vec![Color32::TRANSPARENT]), [1.0, 1.0]) };
-    let pixels = read_surface(surf, b, max_side);
+    let pixels = read_surface(surf, b, max_side, photocraft_compose::cmyk_space(doc).as_ref());
     // A flattened render already has the masks applied; linked masks move with the pixels of a
     // raster layer, so its moving texels carry them (#205).
     let raw = lifted.is_some() || layer.is_some_and(|l| matches!(l.content, LayerContent::Raster(_)));

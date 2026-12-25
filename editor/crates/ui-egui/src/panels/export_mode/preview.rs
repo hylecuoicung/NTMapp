@@ -202,10 +202,8 @@ pub(super) fn preview_column(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq_id: 
                 progress.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
             }
         } else {
-            match app.session.execute("file.exportMedia", export_params(app)) {
-                Ok(v) => app.ui.status = tlf!("Exporting {path}", path = v["path"].as_str().unwrap_or("")),
-                Err(e) => app.ui.status = e.to_string(),
-            }
+            let p = export_params(app);
+            super::start::start(app, ui.ctx(), "file.exportMedia", p);
         }
     }
     if send.get() && !locked {
@@ -213,10 +211,7 @@ pub(super) fn preview_column(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq_id: 
         if app.ui.export.preset != CUSTOM {
             p["preset"] = json!(app.ui.export.preset);
         }
-        match app.session.execute("export.queue.add", p) {
-            Ok(_) => app.ui.status = tl!("Added to the export queue").into(),
-            Err(e) => app.ui.status = e.to_string(),
-        }
+        super::start::start(app, ui.ctx(), "export.queue.add", p);
     }
 }
 

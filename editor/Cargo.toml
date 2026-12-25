@@ -2,6 +2,8 @@
 resolver = "3"
 members = ["crates/*", "apps/*", "xtask"]
 default-members = ["crates/*", "apps/*", "xtask"]
+# NTMapp: patched copies of single library crates (see the [patch] of craft-libs below)
+exclude = ["vendor"]
 
 [workspace.package]
 version = "0.21.1"
@@ -210,6 +212,11 @@ winit = { git = "https://github.com/storytold/winit.git", rev = "3fd7ae64762f82a
 # port-kit overridden: egui_demo_lib = { git = "https://github.com/storytold/egui.git", rev = "c4550042e06a4bb43b2c453464b21e247e295dff" }
 # port-kit overridden: egui_inspection = { git = "https://github.com/storytold/egui.git", rev = "c4550042e06a4bb43b2c453464b21e247e295dff" }
 # port-kit overridden: winit = { git = "https://github.com/storytold/winit.git", rev = "3fd7ae64762f82a73b78bd24f453f82c4291067d" }
+
+# NTMapp: the timeline library with fixes from newer craft-libs revisions; vendor/craft-timeline/README.md
+# lists them and says when this goes.
+[patch."https://github.com/storytold/craft-libs"]
+craft-timeline = { path = "vendor/craft-timeline" }
 
 # cl's app mode (craft-libs docs/development.md, "App workspaces"): every command selects these packages,
 # so egui, eframe and the craft crates resolve to one feature set and build once per target dir.

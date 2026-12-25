@@ -7,7 +7,7 @@ use craft::text::ui::type_bar::TypeBar;
 pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let character = values::bar_character_values(app);
     let paragraph = values::paragraph_values(app);
-    let families = fonts::families();
+    let families = fonts::families_unless_scanning();
     let styles = values::style_names(app, &character);
     let methods = values::anti_alias_methods();
     let mut font_state = fonts::font_state(app);

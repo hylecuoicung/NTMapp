@@ -135,8 +135,8 @@ pub struct ExportSettings {
     /// Embed the document's ICC profile when the format supports it. On for Save As and, unless
     /// Export As turns it off, for export.
     pub embed_icc: bool,
-    /// Embed EXIF, resolution and other non-XMP metadata when the format supports it. Export As
-    /// turns this off for Metadata: None; Save As leaves it on.
+    /// Embed EXIF and other non-XMP metadata when the format supports it. Export As turns this off
+    /// for Metadata: None; Save As leaves it on. JPEG, PNG and TIFF keep the resolution either way.
     pub embed_metadata: bool,
     /// The path of the document's own file, which linked smart objects that PSD/PSB embed are
     /// resolved against ([`photocraft_io::ExportOptions::document_path`]).
@@ -466,6 +466,11 @@ pub type RecoverFn = Box<dyn FnMut() -> Vec<Recoverable>>;
 /// the newest install's live `Keyboard Shortcuts.psp` on the desktop, `None` without one.
 pub type PhotoshopShortcutsFn = Box<dyn FnMut() -> Option<(String, String)>>;
 
+/// Remove the recovery entry with this key, which failed to load and which no open document owns
+/// (#22358), so the next launch stops trying it.
+// NTMapp: from upstream #22362 (open there).
+pub type DiscardRecoveryEntryFn = Box<dyn FnMut(&str) -> Result<(), String>>;
+
 /// A recovered document (by `DocId` value, once open) takes over its recovery entry (by key):
 /// its autosaves replace the entry, and saving or closing it drops the entry.
 pub type AdoptAutosaveFn = Box<dyn FnMut(u64, &str)>;
@@ -650,6 +655,8 @@ pub struct Services {
     pub discard_autosave: Option<DiscardAutosaveFn>,
     pub recover: Option<RecoverFn>,
     pub adopt_autosave: Option<AdoptAutosaveFn>,
+    /// Removes one recovery entry by key; without it a failed entry is only reported.
+    pub discard_recovery_entry: Option<DiscardRecoveryEntryFn>,
     /// History Log text file output.
     pub append_text: Option<AppendTextFn>,
     /// OS requests (macOS open-documents / quit Apple events), polled every frame.

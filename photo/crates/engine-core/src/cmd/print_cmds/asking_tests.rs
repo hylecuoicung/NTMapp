@@ -16,6 +16,11 @@ fn of(printer: &str) -> Question {
     Question::Settings(SettingsAsk { printer: Some(printer.to_string()), current: None, copies: 1, collate: false })
 }
 
+/// The answer of a driver's dialog closed with the settings `hex`.
+fn chosen(hex: &str) -> Answer {
+    Answer::Settings(Ok(Some(ChosenSettings { settings: hex.to_string(), paper: None })))
+}
+
 /// Puts `question` to a printer that answers `answer` only once the test lets it go.
 fn held_question(desk: &'static Mutex<Desk>, question: Question, answer: Answer) -> (Held, Option<Answered>) {
     let (entered_tx, entered) = mpsc::channel();
@@ -29,7 +34,7 @@ fn held_question(desk: &'static Mutex<Desk>, question: Question, answer: Answer)
 }
 
 fn held_settings(desk: &'static Mutex<Desk>, printer: &str) -> (Held, Option<Answered>) {
-    held_question(desk, of(printer), Answer::Settings(Ok(Some("0a0b".into()))))
+    held_question(desk, of(printer), chosen("0a0b"))
 }
 
 fn take(desk: &'static Mutex<Desk>, question: &Question) -> Answered {
@@ -60,7 +65,7 @@ fn asking_never_waits_for_a_printer_that_does_not_answer() {
     assert!(waiting_at(&DESK).is_some(), "the question is out");
     held.release.send(()).unwrap();
     let answered = take(&DESK, &of(shared));
-    assert!(matches!(answered.answer, Answer::Settings(Ok(Some(ref hex))) if hex == "0a0b"));
+    assert!(matches!(answered.answer, Answer::Settings(Ok(Some(ref c))) if c.settings == "0a0b"));
     assert!(waiting_at(&DESK).is_none(), "nothing is out once the printer answered");
     // Taken: the same question is put again, not answered from the last time.
     assert!(ask_at(&DESK, of(shared), |_| Answer::Settings(Err("fresh".into()))).is_none());
@@ -81,13 +86,13 @@ fn a_second_question_waits_its_turn_and_is_then_answered() {
     // A's answer arrives; B is then put and answered with its own.
     let mut b = None;
     for _ in 0..2000 {
-        b = ask_at(&DESK, other.clone(), |_| Answer::Settings(Ok(Some("0b".into()))));
+        b = ask_at(&DESK, other.clone(), |_| chosen("0b"));
         if b.is_some() {
             break;
         }
         std::thread::sleep(Duration::from_millis(5));
     }
-    assert!(matches!(b.expect("B was answered").answer, Answer::Settings(Ok(Some(ref hex))) if hex == "0b"));
+    assert!(matches!(b.expect("B was answered").answer, Answer::Settings(Ok(Some(ref c))) if c.settings == "0b"));
     // A's answer was kept for whoever asked it, until a new dialog forgets it.
     forget_at(&DESK);
     let (again, first) = held_settings(&DESK, "A");
@@ -181,6 +186,7 @@ fn a_stand_in_answers_at_once_unless_the_spooler_is_held() {
 /// the window with it.
 #[test]
 fn print_one_copy_does_not_wait_for_a_held_spooler() {
+    crate::install().unwrap();
     let mut s = Session::new();
     s.execute("file.new", json!({"width": 60, "height": 40, "name": "One copy"})).unwrap();
     *s.printer_source_mut() =
@@ -226,7 +232,7 @@ fn the_settings_dialog_is_out_until_it_is_closed_and_asking_for_it_never_waits()
         let _ = opened_tx.send(());
         // The user, choosing a paper in the driver's dialog.
         let _ = closed.recv_timeout(Duration::from_secs(20));
-        Answer::Settings(Ok(Some("0a0b".into())))
+        chosen("0a0b")
     });
     assert!(first.is_none());
     opened.recv_timeout(Duration::from_secs(20)).expect("the dialog opened");
@@ -239,7 +245,7 @@ fn the_settings_dialog_is_out_until_it_is_closed_and_asking_for_it_never_waits()
     assert!(settings_open_at(&DESK));
     close.send(()).unwrap();
     let answered = take(&DESK, &question);
-    assert!(matches!(answered.answer, Answer::Settings(Ok(Some(ref hex))) if hex == "0a0b"));
+    assert!(matches!(answered.answer, Answer::Settings(Ok(Some(ref c))) if c.settings == "0a0b"));
     assert!(!settings_open_at(&DESK));
     // A listing that is out is no settings dialog.
     let (held, _) = held_question(&DESK, Question::Lists, Answer::Lists(Lists { system: json!([]), rgb: Ok(Vec::new()) }));

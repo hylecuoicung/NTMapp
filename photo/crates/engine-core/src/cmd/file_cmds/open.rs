@@ -47,8 +47,8 @@ pub(crate) fn import_with_options(name: &str, bytes: &[u8], opts: &photocraft_io
     import_result_with(name, bytes, opts).map(|r| r.document)
 }
 
-/// [`import`] for a file that becomes a document of its own (Revert, Load Files into Stack;
-/// Batch's scratch sessions use [`import_at_raw_ppi`]): a developed raw gets Preferences › Raw
+/// [`import`] for a file that becomes a document of its own (Revert; Load Files into Stack's job
+/// and Batch's scratch sessions use [`import_at_raw_ppi`]): a developed raw gets Preferences › Raw
 /// Defaults › Resolution, as it does through File › Open.
 pub(crate) fn import_opened(s: &Session, name: &str, bytes: &[u8]) -> Result<Document> {
     import_at_raw_ppi(f64::from(s.prefs().raw_defaults.resolution), name, bytes)
@@ -484,6 +484,7 @@ pub(crate) struct PlaceInput {
     /// The document's resolution (ppi): a placed file keeps its physical size in it.
     pub(super) ppi: f64,
     pub(super) fmt: PixelFormat,
+    pub(super) profile: Arc<craft_cms::Profile>,
     pub(super) opts: photocraft_io::ImportOptions,
     /// Preferences ▸ General ▸ Resize Image During Place, unless the params say otherwise.
     pub(super) fit: bool,
@@ -560,6 +561,7 @@ impl PlaceInput {
             on_selection,
             ppi: f64::from(d.doc.resolution_dpi),
             fmt: d.doc.pixel_format(),
+            profile: crate::smart_cmds::raster_profile(&d.doc),
             opts,
             // The implicit `fit` is Preferences ▸ General ▸ Resize Image During Place (on by default).
             fit: p.get("fit").and_then(Value::as_bool).unwrap_or(prefs.general.resize_image_during_place),

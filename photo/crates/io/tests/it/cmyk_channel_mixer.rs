@@ -66,6 +66,8 @@ fn unedited_cmyk_mixer_blocks_are_saved_back_as_read() {
         let adj = first_adjustment(&imp.document).unwrap();
         assert!(matches!(adj, Adjustment::ChannelMixer { cmyk: Some(_), monochrome: m, .. } if m == monochrome), "{adj:?}");
         assert_eq!(mixr(&exported(&imp.document)), Some(block.clone()), "monochrome {monochrome}: saved back as read");
+        // NTMapp: `psd_losses` agrees with the file, here and below (upstream #22567).
+        assert!(psd_losses(&imp.document, &str::to_owned).is_empty(), "monochrome {monochrome}: nothing is lost");
 
         let mut doc = imp.document;
         for l in &mut doc.layers {
@@ -77,6 +79,7 @@ fn unedited_cmyk_mixer_blocks_are_saved_back_as_read() {
         let edited = mixr(&PsdFile::from_bytes(&r.bytes).unwrap());
         let skipped = r.warnings.iter().any(|w| w.contains("monochrome CMYK Channel Mixer is not written"));
         assert_eq!(skipped, monochrome, "{:?}", r.warnings);
+        assert_eq!(psd_losses(&doc, &str::to_owned).iter().any(|l| l.contains("Channel Mixer")), monochrome);
         if monochrome {
             // No Photoshop sample confirms the layout: an edited one is not regenerated.
             assert_eq!(edited, None, "monochrome: edited");
@@ -102,6 +105,7 @@ fn rgb_monochrome_mixer_in_a_cmyk_document_is_not_written_as_cmyk() {
         let block = mixr(&PsdFile::from_bytes(&r.bytes).unwrap());
         let skipped = r.warnings.iter().any(|w| w.contains("\"Gray Mix\"") && w.contains("monochrome CMYK Channel Mixer is not written"));
         assert_eq!(skipped, monochrome, "{:?}", r.warnings);
+        assert_eq!(psd_losses(&d, &str::to_owned).iter().any(|l| l.contains("\"Gray Mix\"")), monochrome);
         if monochrome {
             assert_eq!(block, None, "no inferred monochrome CMYK block");
         } else {

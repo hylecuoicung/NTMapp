@@ -198,6 +198,45 @@ fn range_handles_preview_then_commit_one_undo_step() {
         assert_eq!(marked_range(&h), changed);
     }
 }
+/// NTMapp: a drag along the bar moves the playhead until both marks are set (upstream #6489). It used to move the range
+/// the clip only seems to have, its whole length, and to leave marks behind.
+#[test]
+fn a_drag_along_the_source_bar_scrubs_until_both_marks_are_set() {
+    use filmcraft_engine::{clip_ops::source_view, project::ItemId};
+    for (cleared, handle) in [
+        (json!({"item":5,"in":null,"out":null}), None),
+        (json!({"item":5,"out":null}), Some("source.range.in")),
+        (json!({"item":5,"in":null}), Some("source.range.out")),
+    ] {
+        let mut h = marked_harness();
+        let from = control_rect(&h, "source.range.body").center();
+        let to = from + egui::vec2(35.0, 0.0);
+        h.state_mut().session.execute("project.setMarks", cleared.clone()).unwrap();
+        step(&mut h);
+        let before = h.state().session.project.to_json();
+        pointer(&mut h, from, Some(true));
+        let pressed = h.state().session.state.source_playhead;
+        pointer(&mut h, to, None);
+        assert!(monitor::range_draft(h.state(), Which::Source).is_none(), "{cleared}: no range moves");
+        assert!(h.state().session.state.source_playhead > pressed, "{cleared}: the playhead follows the drag");
+        pointer(&mut h, to, Some(false));
+        assert_eq!(h.state().session.project.to_json(), before, "{cleared}: the marks stay as they were");
+
+        // the mark that is set still drags, and leaves the other unset
+        let Some(handle) = handle else { continue };
+        // out of the way: the playhead goes before an end under it
+        h.state_mut().session.execute("source.setPlayhead", json!({"time":0})).unwrap();
+        step(&mut h);
+        let from = control_rect(&h, handle).center();
+        let to = from + egui::vec2(35.0, 0.0);
+        pointer(&mut h, from, Some(true));
+        pointer(&mut h, to, None);
+        pointer(&mut h, to, Some(false));
+        assert_ne!(h.state().session.project.to_json(), before, "{handle} moves its mark");
+        let view = source_view(&h.state().session, ItemId(5)).unwrap();
+        assert_eq!((view.mark_in.is_some(), view.mark_out.is_some()), (handle.ends_with("in"), handle.ends_with("out")), "{handle}");
+    }
+}
 #[test]
 fn range_drag_escape_and_concurrent_edits_cancel_without_overwriting_marks() {
     for concurrent in [false, true] {

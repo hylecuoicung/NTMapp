@@ -450,8 +450,8 @@ impl Headless {
         // A layered document save (PSD, PSB, OpenRaster or .pcraft) that holds the whole document is a
         // full write, not a flattened copy: record the current revision as saved so the session
         // stops reporting `dirty`, and make the file the document's path. A flat export (PNG,
-        // JPEG, …), or an OpenRaster file that drops part of it, is a copy and leaves both alone
-        // (#1547, #3806).
+        // JPEG, …), or an OpenRaster file or PSD that drops part of it, is a copy and leaves both
+        // alone (#1547, #3806).
         let ext =
             format.map(|f| f.trim_start_matches('.').to_ascii_lowercase()).or_else(|| target.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()));
         if ext.as_deref().is_some_and(|e| file_cmds::holds(&doc, e)) {

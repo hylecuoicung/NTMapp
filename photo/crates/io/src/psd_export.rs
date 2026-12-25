@@ -18,6 +18,7 @@ use crate::psd_import::REGENERATED;
 mod banded;
 mod document;
 mod estimate;
+mod losses;
 mod merged;
 mod resources;
 mod smart;
@@ -30,16 +31,43 @@ use document::document_to_psd_sized;
 pub use document::{document_to_psd, document_to_psd_with};
 use document::{document_to_psd_nested, mask_parameters};
 pub(crate) use estimate::{fit_psd_size, psd_version, sign_global_blocks};
+pub use losses::losses;
 pub(crate) use resources::{
     global_block, guides_resource, imported_clipping_flatness_edit, imported_resource_data, keep_imported_resource, legacy_name, pascal_names_resource,
     path_resources, unicode_names_resource,
 };
-use smart::{LINK_KEYS, SmartOut, Source, contents_uuid, effects_unchanged, embed_source_hash, masked, size_from_layer, smart_keys, upsert};
+use smart::{
+    LINK_KEYS, SmartOut, Source, contents_uuid, effects_unchanged, embed_source_hash, legacy_effects_current, masked, size_from_layer, smart_keys, upsert,
+};
 
 /// Blocks that define a layer's content as something other than pixels: fill (`SoCo`, `GdFl`,
 /// `PtFl`), placed / smart object (`SoLd`, `PlLd`, `SoLE`), type (`TySh`) and shape fill (`vscg`).
 /// A raster layer never writes them, nor adjustment blocks.
 const RASTER_STALE_KEYS: [&[u8; 4]; 8] = [b"SoCo", b"GdFl", b"PtFl", b"SoLd", b"PlLd", b"SoLE", b"TySh", b"vscg"];
+
+// NTMapp: from upstream #16946.
+/// Photoshop uses this layer record bit to expose saved effects as editable styles (#16908).
+const LAYER_HAS_EFFECTS: u8 = 0x20;
+
+/// Photoshop counts four-byte alignment padding in the layer block's length.
+fn align_layer_block(block: &mut TaggedBlock) {
+    let size = block.data.len();
+    let aligned = size.next_multiple_of(4);
+    if size == aligned {
+        return;
+    }
+    // Metadata readers expect the declared items to fill `shmd`. Count the pad in
+    // the last item's length too, keeping every original byte outside that field.
+    if block.key == *b"shmd"
+        && let Ok(items) = craft_psd::metadata::parse_shmd(&block.data)
+        && let Some(last) = items.last()
+        && let Ok(length) = u32::try_from(last.data.len() + (aligned - size))
+    {
+        let data_start = size - last.data.len();
+        block.data[data_start - 4..data_start].copy_from_slice(&length.to_be_bytes());
+    }
+    block.data.resize(aligned, 0);
+}
 
 /// The largest file written as PSD: past it, the document is saved as PSB (Large Document Format),
 /// as Photoshop does.
@@ -194,6 +222,34 @@ fn q255(v: f32) -> u8 {
     (v.clamp(0.0, 1.0) * 255.0).round() as u8
 }
 
+/// The blend modes effect `e` is drawn with: its own, or a bevel's highlight and shadow.
+fn effect_blends(e: &photocraft_doc::effects::Effect) -> [Option<photocraft_doc::BlendMode>; 2] {
+    use photocraft_doc::effects::Effect;
+    match e {
+        Effect::DropShadow(s) | Effect::InnerShadow(s) => [Some(s.common.blend), None],
+        Effect::OuterGlow(g) | Effect::InnerGlow(g) => [Some(g.common.blend), None],
+        Effect::Stroke(s) => [Some(s.common.blend), None],
+        Effect::ColorOverlay { common, .. } | Effect::GradientOverlay { common, .. } | Effect::PatternOverlay { common, .. } => [Some(common.blend), None],
+        Effect::Satin(s) => [Some(s.common.blend), None],
+        Effect::BevelEmboss(b) => [Some(b.highlight.blend), Some(b.shadow.blend)],
+    }
+}
+
+/// The blocks layer `l` was opened with that the save writes again, before its content is checked.
+fn preserved_blocks(l: &Layer) -> Vec<([u8; 4], Vec<u8>)> {
+    l.psd_blocks.iter().filter(|(k, _)| !REGENERATED.contains(&k)).map(|(k, d)| (*k, d.to_vec())).collect()
+}
+
+/// The smart filters of `sm` as `filterFX` stores them.
+fn filter_stack(sm: &photocraft_doc::SmartObject) -> crate::smart_map::FilterStack {
+    crate::smart_map::FilterStack {
+        enabled: sm.filters_enabled,
+        filters: sm.smart_filters.clone(),
+        mask_enabled: sm.filter_mask.as_ref().is_none_or(|m| m.enabled),
+        mask_linked: sm.filter_mask.as_ref().is_some_and(|m| m.linked),
+    }
+}
+
 impl Ex<'_> {
     fn compression(&self) -> Compression {
         if self.fmt.sample == SampleType::F32 { Compression::ZipPrediction } else { Compression::Rle }
@@ -344,10 +400,11 @@ impl Ex<'_> {
         if self.background == Some(l.id) {
             channels.retain(|c| c.id != -1);
         }
+        // NTMapp: shapes are from upstream #10831.
         // As Photoshop writes them: bit 4 is meaningful, and set for layers whose pixels don't
-        // show (adjustment layers).
+        // show (adjustment layers and shapes).
         let mut flags = LayerFlags(LayerFlags::BIT4_USEFUL);
-        if matches!(l.content, LayerContent::Adjustment(_)) {
+        if matches!(l.content, LayerContent::Adjustment(_) | LayerContent::Shape(_)) {
             flags.0 |= LayerFlags::PIXEL_DATA_IRRELEVANT;
         }
         flags.set_hidden(!l.visible);
@@ -365,18 +422,7 @@ impl Ex<'_> {
         // could not be decoded at all); otherwise regenerated.
         let fx = &l.effects;
         for effect in &fx.items {
-            use photocraft_doc::effects::Effect;
-            let modes = match effect {
-                Effect::DropShadow(s) | Effect::InnerShadow(s) => [Some(s.common.blend), None],
-                Effect::OuterGlow(g) | Effect::InnerGlow(g) => [Some(g.common.blend), None],
-                Effect::Stroke(s) => [Some(s.common.blend), None],
-                Effect::ColorOverlay { common, .. } | Effect::GradientOverlay { common, .. } | Effect::PatternOverlay { common, .. } => {
-                    [Some(common.blend), None]
-                }
-                Effect::Satin(s) => [Some(s.common.blend), None],
-                Effect::BevelEmboss(b) => [Some(b.highlight.blend), Some(b.shadow.blend)],
-            };
-            for mode in modes.into_iter().flatten() {
+            for mode in effect_blends(effect).into_iter().flatten() {
                 if !mode.has_psd_equivalent() {
                     self.warnings.push(format!(
                         "layer \"{}\", {}: {} has no PSD equivalent and was written as Normal; save as .pcraft to preserve it",
@@ -387,22 +433,34 @@ impl Ex<'_> {
                 }
             }
         }
+        // NTMapp: from upstream #16946 and #25941.
+        // A generated modern style would supersede the legacy block on reopen, losing
+        // effects we cannot decode (such as bevels). Keep the original alone until edited.
+        let multi = extra.iter().any(|b| &b.key == b"lmfx");
+        let legacy = extra.iter().find(|b| &b.key == b"lrFX").and_then(|b| crate::effects_map::parse_lrfx(&b.data));
+        // Groups ignore lrFX on import, even when a copied style happens to match it.
+        let legacy_unchanged =
+            !l.is_group() && fx.psd_raw.is_none() && !multi && legacy.as_ref().is_some_and(|(enabled, items)| *enabled == fx.enabled && *items == fx.items);
         let lfx2 = match effects_unchanged(l) {
+            _ if legacy_unchanged => None,
             Some(true) | None if fx.psd_raw.is_some() => fx.psd_raw.as_ref().map(|r| r.to_vec()),
             _ => (!fx.items.is_empty()).then(|| crate::effects_map::write_lfx2(fx.enabled, &fx.items)),
         };
+        let has_modern_effects = lfx2.is_some() || multi;
+        if has_modern_effects {
+            flags.0 |= LAYER_HAS_EFFECTS;
+        }
         if let Some(d) = lfx2 {
             let key = if l.is_group() { *b"lfxs" } else { *b"lfx2" };
             blocks.push(TaggedBlock::new(key, d));
         }
-        blocks.extend(extra);
-        // Layer-level blocks keep their pad byte inside the length, as Photoshop writes them:
-        // readers such as psd-tools do not skip a pad after an odd length, so a regenerated
-        // odd-length `lfx2` misaligned every block after it (#200).
-        for b in &mut blocks {
-            if b.data.len() % 2 == 1 && b.padding.is_none() {
-                b.data.push(0);
-            }
+        // A cleared legacy style has no modern block or raw style to signal the edit.
+        let cleared = !l.is_group() && fx.items.is_empty() && legacy.is_some_and(|(_, items)| !items.is_empty());
+        let keep_with_modern = !l.is_group() && (fx.psd_raw.is_some() || multi) && legacy_effects_current(l);
+        let drop_legacy = if has_modern_effects { !keep_with_modern } else { cleared };
+        blocks.extend(extra.into_iter().filter(|b| &b.key != b"lrFX" || !drop_legacy));
+        for block in &mut blocks {
+            align_layer_block(block);
         }
         if !l.blend.has_psd_equivalent() {
             self.warnings.push(format!(
@@ -431,8 +489,15 @@ impl Ex<'_> {
     /// block of `raw` that still decodes to `a` (or a Gradient Map retargeted in place, or the
     /// verbatim block of an unknown type); otherwise drops the stale blocks from `raw` and pushes
     /// the regenerated ones onto `regenerated`, warning about anything PSD cannot hold as it is.
-    fn adjustment_blocks(&mut self, l: &Layer, a: &photocraft_doc::Adjustment, raw: &mut Vec<([u8; 4], Vec<u8>)>, regenerated: &mut Vec<([u8; 4], Vec<u8>)>) {
-        let channels = match self.fmt.mode {
+    fn adjustment_blocks(
+        mode: ColorMode,
+        l: &Layer,
+        a: &photocraft_doc::Adjustment,
+        raw: &mut Vec<([u8; 4], Vec<u8>)>,
+        regenerated: &mut Vec<([u8; 4], Vec<u8>)>,
+        warnings: &mut Vec<String>,
+    ) {
+        let channels = match mode {
             ColorMode::Rgb => adjust_map::Channels::Rgb,
             ColorMode::Grayscale => adjust_map::Channels::Gray,
             ColorMode::Cmyk => adjust_map::Channels::Cmyk,
@@ -477,23 +542,21 @@ impl Ex<'_> {
             // above), never regenerated, whether it was a CMYK mixer or an RGB one reshaped here.
             let unconfirmed = matches!(target, photocraft_doc::Adjustment::ChannelMixer { cmyk: Some(_), monochrome: true, .. });
             if unconfirmed {
-                self.warnings
-                    .push(format!("layer \"{}\": monochrome CMYK Channel Mixer is not written to PSD (its Photoshop layout is not confirmed yet)", l.name));
+                warnings.push(format!("layer \"{}\": monochrome CMYK Channel Mixer is not written to PSD (its Photoshop layout is not confirmed yet)", l.name));
                 return;
             }
             if reshaped.is_some() {
                 let shape = if channels == adjust_map::Channels::Cmyk { "cyan, magenta, yellow and black" } else { "red, green and blue" };
-                self.warnings.push(format!("layer \"{}\": Channel Mixer saved with {shape} outputs, the document mode's own", l.name));
+                warnings.push(format!("layer \"{}\": Channel Mixer saved with {shape} outputs, the document mode's own", l.name));
             }
             let w = adjust_map::write(target);
             if w.is_empty() {
-                self.warnings.push(format!("layer \"{}\": {} adjustment is not yet written to PSD", l.name, a.label()));
+                warnings.push(format!("layer \"{}\": {} adjustment is not yet written to PSD", l.name, a.label()));
             }
             // Photoshop's `clrL` descriptor has no interpolation setting, so the
             // reopened layer renders trilinear.
             if matches!(a, photocraft_doc::Adjustment::ColorLookup { tetrahedral: true, .. }) {
-                self.warnings
-                    .push(format!("layer \"{}\": Color Lookup tetrahedral interpolation is saved as trilinear (PSD has no interpolation setting)", l.name));
+                warnings.push(format!("layer \"{}\": Color Lookup tetrahedral interpolation is saved as trilinear (PSD has no interpolation setting)", l.name));
             }
             regenerated.extend(w);
         }
@@ -543,10 +606,15 @@ impl Ex<'_> {
     }
 
     fn content_blocks(&mut self, l: &Layer) -> Vec<TaggedBlock> {
-        let mut raw: Vec<([u8; 4], Vec<u8>)> = l.psd_blocks.iter().filter(|(k, _)| !REGENERATED.contains(&k)).map(|(k, d)| (*k, d.to_vec())).collect();
+        let mut raw = preserved_blocks(l);
         // A stale multi-effects block would override the regenerated lfx2.
         if effects_unchanged(l) == Some(false) {
             raw.retain(|(k, _)| k != b"lmfx");
+        }
+        // NTMapp: from upstream #23858.
+        // A stale legacy block is read back when no lfx2 is written, as after Clear Layer Style (#23841).
+        if !legacy_effects_current(l) {
+            raw.retain(|(k, _)| k != b"lrFX");
         }
         // Regenerate the private preview from its typed, source-bound value. Never retain a
         // stale block after source replacement or rasterization.
@@ -566,19 +634,24 @@ impl Ex<'_> {
             let keep = raw.iter().any(|(k, d)| matches!(k, b"SoCo" | b"GdFl" | b"PtFl") && blocks::parse_fill(k, d).as_ref() == Some(f));
             if !keep {
                 raw.retain(|(k, _)| !matches!(k, b"SoCo" | b"GdFl" | b"PtFl"));
-                // Photoshop pads layer-level blocks to a multiple of 4 inside the length (every
-                // one in its own files is). A fill descriptor of 2 mod 4 bytes, as a pattern
-                // name of the wrong length gives, left the record's extra data unaligned.
-                let (key, mut data) = blocks::write_fill(f);
-                data.resize(data.len().next_multiple_of(4), 0);
-                regenerated.push((key, data));
+                regenerated.push(blocks::write_fill(f));
             }
         };
         match &l.content {
-            LayerContent::Adjustment(a) => self.adjustment_blocks(l, a, &mut raw, &mut regenerated),
+            LayerContent::Adjustment(a) => Self::adjustment_blocks(self.fmt.mode, l, a, &mut raw, &mut regenerated, &mut self.warnings),
             LayerContent::Fill(f) => fill_rule(&mut raw, &mut regenerated, f),
             LayerContent::Shape(sh) => {
-                if let Some(f) = &sh.fill {
+                // NTMapp: from upstream #11543.
+                // A shape whose fill lives in `vscg` (every shape Photoshop CS6 and later
+                // writes) keeps it there: `shape_blocks` rewrites that block when the fill
+                // changes. A second fill block next to it (`SoCo`/`GdFl`/`PtFl`) is something
+                // Photoshop never writes (none of the corpus shapes has one) and made an
+                // unedited re-save differ from the file it came from (#1281). One that an
+                // earlier save left there is dropped: it would go stale once the fill changes.
+                let in_vscg = raw.iter().any(|(k, d)| k == b"vscg" && crate::vector_map::fill_from_vscg(d).is_some());
+                if in_vscg {
+                    raw.retain(|(k, _)| !matches!(k, b"SoCo" | b"GdFl" | b"PtFl"));
+                } else if let Some(f) = &sh.fill {
                     fill_rule(&mut raw, &mut regenerated, f);
                 }
                 let (w, h) = (self.canvas.width(), self.canvas.height());
@@ -707,7 +780,7 @@ impl Ex<'_> {
     /// otherwise the blocks are regenerated (from the imported descriptor where the source is
     /// the same). Without a source that can be embedded the layer is written as pixels.
     fn smart_blocks(&mut self, l: &Layer, sm: &photocraft_doc::SmartObject, template: Option<crate::smart_map::Placed>, raw: &mut Vec<([u8; 4], Vec<u8>)>) {
-        use crate::smart_map::{FilterStack, PlacedSpec, filter_fx, plld_bytes, sold_bytes, uuid_from};
+        use crate::smart_map::{PlacedSpec, filter_fx, plld_bytes, sold_bytes, uuid_from};
         let src = match self.smart_source(sm, template.as_ref()) {
             Ok(s) => s,
             Err(e) => {
@@ -717,12 +790,7 @@ impl Ex<'_> {
             }
         };
         self.smart.used.insert(src.uuid.clone());
-        let stack = FilterStack {
-            enabled: sm.filters_enabled,
-            filters: sm.smart_filters.clone(),
-            mask_enabled: sm.filter_mask.as_ref().is_none_or(|m| m.enabled),
-            mask_linked: sm.filter_mask.as_ref().is_some_and(|m| m.linked),
-        };
+        let stack = filter_stack(sm);
         let same_source = template.as_ref().filter(|t| t.idnt == src.uuid);
         let unchanged = same_source.zip(sm.psd_raw.as_ref()).is_some_and(|(t, data)| self.placed_unchanged(t, data, sm, &stack));
         // PSD does not record the sampler. An explicit choice (including Bicubic) supersedes
@@ -754,6 +822,8 @@ impl Ex<'_> {
         {
             let keys: &[&[u8; 4]] = if raw.iter().any(|(k, _)| k == b"SoLd") { &[b"SoLd"] } else { &[b"SoLE", b"SoLd"] };
             match keys.iter().find_map(|k| raw.iter().position(|(rk, _)| rk == *k)) {
+                // NTMapp: the file's own record, which the import counted in the contents' pixels, says the same.
+                Some(i) if crate::smart_map::restated_from(data, &raw[i].1) => {}
                 Some(i) => raw[i].1 = data.to_vec(),
                 None => raw.push((*b"SoLd", data.to_vec())),
             }

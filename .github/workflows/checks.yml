@@ -1,0 +1,63 @@
+name: "Checks: every test of both apps"
+
+# Every test of both apps on Linux, spread over many machines, so a change can be checked before a
+# Windows test build or a release. It builds nothing for people and publishes nothing.
+# It starts by hand, or when a branch named check/<anything> is pushed. "editor" or "photo" in the
+# branch name leaves the other app out; "windows" in it adds the Windows machines.
+on:
+  push:
+    branches: ['check/**']
+  workflow_dispatch:
+    inputs:
+      app:
+        description: 'What to check.'
+        type: choice
+        options: [both, editor, photo]
+        default: both
+      windows:
+        description: 'Also build and run the tests on Windows (about an hour more).'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: checks-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    outputs:
+      apps: ${{ steps.plan.outputs.apps }}
+      windows: ${{ steps.plan.outputs.windows }}
+    steps:
+      - id: plan
+        env:
+          APP: ${{ inputs.app }}
+          WINDOWS: ${{ inputs.windows }}
+          BRANCH: ${{ github.ref_name }}
+        run: |
+          python3 - >> "$GITHUB_OUTPUT" <<'E'
+          import json, os
+          branch = os.environ["BRANCH"].lower()
+          app = os.environ["APP"] or ("editor" if "editor" in branch else "photo" if "photo" in branch else "both")
+          parts = {"editor": 3, "photo": 5}
+          apps = [app] if app in parts else list(parts)
+          print("apps=" + json.dumps([{"app": a, "shards": json.dumps([f"{k}/{parts[a]}" for k in range(1, parts[a] + 1)])} for a in apps]))
+          print("windows=" + str(os.environ["WINDOWS"] == "true" or "windows" in branch).lower())
+          E
+
+  checks:
+    needs: plan
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.apps) }}
+    name: ${{ matrix.app }}
+    uses: ./.github/workflows/checks-app.yml
+    with:
+      app: ${{ matrix.app }}
+      shards: ${{ matrix.shards }}
+      windows: ${{ needs.plan.outputs.windows == 'true' }}

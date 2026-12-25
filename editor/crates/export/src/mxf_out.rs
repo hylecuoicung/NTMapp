@@ -7,7 +7,7 @@ use craft_media::mxf::{
 };
 use filmcraft_time::FrameRate;
 
-use crate::{ColorSignal, EncodedPacket, ExportError, ExportSettings, Format, H264Profile, Out, Result};
+use crate::{ColorSignal, EncodedPacket, ExportError, ExportSettings, Format, H264Profile, Out, Progress, Result};
 
 /// The identification set FilmCraft's MXF files carry (company, product, version).
 fn named(cfg: &mut WriterConfig) {
@@ -209,13 +209,25 @@ impl MxfMux {
     }
 
     /// Finish every file; returns (total bytes, extra files written besides `settings.path`).
-    pub fn finish(self, settings: &ExportSettings) -> Result<(u64, Vec<String>)> {
-        let mut total = self.video.finish().map_err(io)?.finish_path(settings, &settings.path)?;
-        let mut extra = Vec::new();
+    pub fn finish(self, settings: &ExportSettings, progress: &Progress) -> Result<(u64, Vec<String>)> {
+        // NTMapp: the files belong together: all are complete before the first replaces an earlier
+        // one, and one that cannot do that keeps none of the others from their places
+        let mut video = self.video.finish().map_err(io)?;
+        video.complete()?;
+        let mut audio = Vec::new();
         for (path, w) in self.audio {
-            total += w.finish().map_err(io)?.finish_path(settings, &path)?;
+            let mut out = w.finish().map_err(io)?;
+            out.complete()?;
+            audio.push((path, out));
+        }
+        crate::output::not_cancelled(progress)?;
+        let mut written = vec![video.put(settings, &settings.path)];
+        let mut extra = Vec::new();
+        for (path, out) in audio {
+            written.push(out.put(settings, &path));
             extra.push(path);
         }
+        let total = written.into_iter().sum::<Result<u64>>()?;
         Ok((total, extra))
     }
 }

@@ -107,6 +107,13 @@ struct Shared {
     batch_decision: Condvar,
     batch_preview: Mutex<Option<BatchPreview>>,
     batch_preview_generation: std::sync::atomic::AtomicU64,
+    /// Tests: [`JobCtx::cancelled`] calls so far, and the call that cancels the job (0: none);
+    /// see [`JobCtx::cancel_at_check`].
+    // NTMapp: from upstream, for the tests of #27875.
+    #[cfg(test)]
+    checks: std::sync::atomic::AtomicUsize,
+    #[cfg(test)]
+    trip_at: std::sync::atomic::AtomicUsize,
     /// The work checks its pixels per item ([`JobCtx::checks_items`]): a failure fails that item, not the job.
     item_checks: std::sync::atomic::AtomicBool,
 }
@@ -176,7 +183,27 @@ impl JobCtx {
 
     /// Has the job been cancelled? Long loops check this and stop early.
     pub fn cancelled(&self) -> bool {
+        #[cfg(test)]
+        self.count_check();
         self.shared.state.load(Ordering::Acquire) & CANCEL_REQUESTED != 0
+    }
+
+    /// Tests: cancel the job at its `n`th cancellation check from now on (counting every
+    /// [`JobCtx::cancelled`] call, from any thread), as a Cancel arriving mid-work would.
+    #[cfg(test)]
+    pub(crate) fn cancel_at_check(&self, n: usize) {
+        let done = self.shared.checks.load(Ordering::SeqCst);
+        self.shared.trip_at.store(done + n.max(1), Ordering::SeqCst);
+    }
+
+    #[cfg(test)]
+    fn count_check(&self) {
+        let n = self.shared.checks.fetch_add(1, Ordering::SeqCst) + 1;
+        let at = self.shared.trip_at.load(Ordering::SeqCst);
+        if at != 0 && n >= at {
+            // As `try_cancel`, without waking a Batch (tests that trip a cancel run no Batch).
+            let _ = self.shared.state.try_update(Ordering::AcqRel, Ordering::Acquire, |state| (state & COMMITTED == 0).then_some(state | CANCEL_REQUESTED));
+        }
     }
 
     /// Ask the job to stop (idempotent). Does nothing once it has [committed](Self::commit).
@@ -761,6 +788,30 @@ pub fn run<T: Send + 'static>(
 ) -> Result<Value> {
     // The job reads the active document it captured; only that document's pixels gate it.
     let source = s.active().map(|d| d.doc.clone());
+    run_reading(s, source, label, lock_document, work, apply)
+}
+
+/// [`run`] for work that reads no open document (files that become a new one): it doesn't lock the
+/// active document, and goes ahead when that document's pixels can't be read.
+// NTMapp: this function and the split of `run` are from upstream #27875.
+pub(crate) fn run_without_document<T: Send + 'static>(
+    s: &mut Session,
+    label: &str,
+    work: impl FnOnce(&JobCtx) -> Result<T> + Send + 'static,
+    apply: impl FnOnce(&mut Session, T) -> Result<Value> + Send + 'static,
+) -> Result<Value> {
+    run_reading(s, None, label, false, work, apply)
+}
+
+/// [`run`] with the document whose pixels `work` reads, if any, as `source`.
+fn run_reading<T: Send + 'static>(
+    s: &mut Session,
+    source: Option<Arc<Document>>,
+    label: &str,
+    lock_document: bool,
+    work: impl FnOnce(&JobCtx) -> Result<T> + Send + 'static,
+    apply: impl FnOnce(&mut Session, T) -> Result<Value> + Send + 'static,
+) -> Result<Value> {
     let work = move |ctx: &JobCtx| -> Result<T> {
         photocraft_compose::discard_unreadable_pixel_caches();
         let health = || source.as_deref().map_or(Ok(()), photocraft_doc::Document::scratch_health).map_err(EngineError::Other);
@@ -856,12 +907,7 @@ fn new_job<T: Send + 'static>(
     if s.jobs.pending.is_some() {
         return Err(EngineError::Other(format!("`{label}` started a second background job in one command")));
     }
-    #[cfg(not(target_arch = "wasm32"))]
-    s.reap_draining_jobs();
-    let admitted = s.jobs.running.len();
-    #[cfg(not(target_arch = "wasm32"))]
-    let admitted = admitted.saturating_add(s.jobs.draining.len());
-    if admitted >= MAX_BACKGROUND_JOBS {
+    if !s.job_slot_free() {
         return Err(EngineError::Other(format!(
             "too many background jobs ({MAX_BACKGROUND_JOBS}); wait for a running or cancelling job to finish before starting another"
         )));
@@ -1680,6 +1726,18 @@ impl Session {
         !self.jobs.running.is_empty()
     }
 
+    /// Would another background job start now? At most `MAX_BACKGROUND_JOBS` run at a time, cancelled ones whose
+    /// worker has not returned included. (Cheap: the UI asks every frame while files wait to open.)
+    // NTMapp: moved out of `new_job` for the files waiting to open (upstream #23920).
+    pub fn job_slot_free(&mut self) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        self.reap_draining_jobs();
+        let admitted = self.jobs.running.len();
+        #[cfg(not(target_arch = "wasm32"))]
+        let admitted = admitted.saturating_add(self.jobs.draining.len());
+        admitted < MAX_BACKGROUND_JOBS
+    }
+
     /// Running job `id`.
     pub fn job(&self, id: JobId) -> Option<JobInfo> {
         self.jobs.running.iter().find(|r| r.id == id).map(Running::info)
@@ -1774,7 +1832,26 @@ impl Session {
         } else {
             None
         };
-        let result = self.dispatch_with_commit(id, params, background, live_commit);
+        // NTMapp: from upstream #9516.
+        // Last-resort guard (AGENTS.md, Never crash) around the rest of the dispatch: the checks
+        // before `run` and the bookkeeping after it see the same untrusted params as `run`
+        // (#8604). A panic there leaves no per-command flag set for the next command, and fails
+        // the command like any other error, so the checkpoint above is restored too. It keeps
+        // the process alive, not the session consistent: anything else a panic left half-changed
+        // stays so. It needs an unwinding build; the desktop profiles unwind, the wasm32 web build
+        // aborts.
+        let result =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.dispatch_with_commit(id, params, background, live_commit))).unwrap_or_else(|_| {
+                self.jobs.spawn = false;
+                self.coalesce_request = None;
+                self.color_restrict = None;
+                self.filter_mask_layer = None;
+                self.live_commit = None;
+                if let Some(job) = self.jobs.pending.take() {
+                    job.ctx.cancel();
+                }
+                Err(EngineError::Other(format!("`{id}` failed with an internal error (logged)")))
+            });
         if result.is_err()
             && let Some((index, state, action_history)) = checkpoint
             && self.docs.get(index).is_some_and(|current| current.doc.id == state.doc.id)
@@ -1876,15 +1953,44 @@ impl Session {
             self.hint_before = None;
         }
         let pending = self.jobs.pending.take();
+        // NTMapp: from upstream #9516.
+        // From here the edit is committed: a panic in the bookkeeping is logged and doesn't turn
+        // the command into an error (#8604). The damage it would have noted falls back to
+        // redrawing the whole document, which still counts as a pixel change.
         if pending.is_none()
             && let Some((doc, revision)) = &before
         {
-            self.note_command_damage(id, doc, *revision);
+            let noted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                #[cfg(test)]
+                panic_at("damage");
+                self.note_command_damage(id, doc, *revision);
+            }))
+            .is_ok();
+            // The document the damage was noted for, which a command can leave inactive.
+            if !noted && let Some(st) = self.docs.iter_mut().find(|st| st.doc.id == doc.id) {
+                st.last_damage = None;
+            }
             self.note_pixel_change(doc.id, *revision);
         }
         if r.is_ok() {
-            for rewrite in &hooks.run_params {
-                rewrite(self, id, &mut params);
+            // The hooks rewrite a copy, kept once all of them have run: one that panics part way
+            // leaves the params as the command ran with, never half rewritten, for the journal.
+            let mut rewritten = params.clone();
+            let rewrote = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                for rewrite in &hooks.run_params {
+                    rewrite(self, id, &mut rewritten);
+                }
+                #[cfg(test)]
+                if PANIC_AFTER_COMMAND.get() == Some("shape path") {
+                    // As a hook would that panics after changing some of the params.
+                    rewritten["half rewritten"] = Value::Bool(true);
+                }
+                #[cfg(test)]
+                panic_at("shape path");
+            }))
+            .is_ok();
+            if rewrote {
+                params = rewritten;
             }
         }
         let out = match (r, pending) {
@@ -1907,21 +2013,28 @@ impl Session {
                 Ok(Started::Job(jid))
             }
             (Ok(v), None) => {
-                if let Some((before, _)) = &before {
-                    self.add_relayout_damage(before);
-                }
-                if let Some((doc_id, layer_id)) = new_fx_target
-                    && let Some(st) = self.active_mut()
-                    && st.doc.id == doc_id
-                    && st.doc.layer(layer_id).is_some_and(|l| !l.effects.items.is_empty())
-                {
-                    if expand_new_fx {
-                        st.fx_collapsed.retain(|id| *id != layer_id);
-                    } else if !st.fx_collapsed.contains(&layer_id) {
-                        st.fx_collapsed.push(layer_id);
+                // The command's edit is committed. A panic in the bookkeeping after it is logged,
+                // but the command still succeeds: reporting it as failed would invite a caller to
+                // apply the edit again (#8604). The journal entry is made even then.
+                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    if let Some((before, _)) = &before {
+                        self.add_relayout_damage(before);
                     }
-                }
-                self.after_command(id, params, spec.journal, automation, Some(nested_from), pre_selected.as_deref(), &record_before);
+                    if let Some((doc_id, layer_id)) = new_fx_target
+                        && let Some(st) = self.active_mut()
+                        && st.doc.id == doc_id
+                        && st.doc.layer(layer_id).is_some_and(|l| !l.effects.items.is_empty())
+                    {
+                        if expand_new_fx {
+                            st.fx_collapsed.retain(|id| *id != layer_id);
+                        } else if !st.fx_collapsed.contains(&layer_id) {
+                            st.fx_collapsed.push(layer_id);
+                        }
+                    }
+                }));
+                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    self.after_command(id, params, spec.journal, automation, Some(nested_from), pre_selected.as_deref(), &record_before)
+                }));
                 Ok(Started::Done(v))
             }
         };
@@ -2025,40 +2138,58 @@ impl Session {
         pre_selected: Option<&[LayerId]>,
         before: &crate::actions_record::Before,
     ) {
+        // NTMapp: from upstream #9516.
+        // The bookkeeping before the journal entry: a panic in it is logged, and the step is
+        // still journaled so an action recorded from it can replay the committed edit (#8604).
         let hooks = crate::registry::hooks();
-        for after in &hooks.after_command {
-            after(self, id, &params);
-        }
-        // A command that left the document as it was (Content-Aware Fill with the whole canvas
-        // selected, #14253) made no step for Edit › Fade to fade.
-        if !before.kept(self) {
-            for after in &hooks.after_edit {
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            #[cfg(test)]
+            panic_at("after_command");
+            for after in &hooks.after_command {
                 after(self, id, &params);
             }
-        }
+            // A command that left the document as it was (Content-Aware Fill with the whole canvas
+            // selected, #14253) made no step for Edit › Fade to fade.
+            if !before.kept(self) {
+                for after in &hooks.after_edit {
+                    after(self, id, &params);
+                }
+            }
+        }));
         if !journal {
             return;
         }
         if let Some(from) = nested_from.filter(|_| crate::actions_record::replayable(id)) {
             self.journal.truncate(from);
         }
-        let typed = crate::actions_record::typed_layer(self, id, &params);
-        let params = if self.recording.target.is_none() { params } else { hooks.recorded(self, id, params, pre_selected) };
-        let params = crate::actions_record::recorded_params(self, id, params);
-        let params = crate::actions_record::portable(self, id, params, before);
-        // A step a control client runs while the user records keeps automation's gate.
-        for recorded in &hooks.step_recorded {
-            recorded(self, automation, id, &params);
-        }
-        match crate::actions_record::fold_keystroke(self, id, &params, self.typed_layer) {
-            crate::actions_record::Keystroke::Folded => {}
-            crate::actions_record::Keystroke::None => {
-                if !hooks.coalesce_journal.iter().any(|f| f(self, id, &params)) {
-                    self.journal.push((id.to_string(), params));
+        // The edit is committed, so a panic in the journal steps is logged and the step is still
+        // journaled with the params the command ran with, not reported as a failed command (#8604).
+        let ran_with = params.clone();
+        let journaled_from = self.journal.len();
+        let journaled = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            #[cfg(test)]
+            panic_at("journal");
+            let typed = crate::actions_record::typed_layer(self, id, &params);
+            let params = if self.recording.target.is_none() { params } else { hooks.recorded(self, id, params, pre_selected) };
+            let params = crate::actions_record::recorded_params(self, id, params);
+            let params = crate::actions_record::portable(self, id, params, before);
+            // A step a control client runs while the user records keeps automation's gate.
+            for recorded in &hooks.step_recorded {
+                recorded(self, automation, id, &params);
+            }
+            match crate::actions_record::fold_keystroke(self, id, &params, self.typed_layer) {
+                crate::actions_record::Keystroke::Folded => {}
+                crate::actions_record::Keystroke::None => {
+                    if !hooks.coalesce_journal.iter().any(|f| f(self, id, &params)) {
+                        self.journal.push((id.to_string(), params));
+                    }
                 }
             }
+            self.typed_layer = typed;
+        }));
+        if journaled.is_err() && self.journal.len() == journaled_from {
+            self.journal.push((id.to_string(), ran_with));
         }
-        self.typed_layer = typed;
     }
 
     /// Apply (or report the failure of) a job whose worker has delivered `r`.
@@ -2283,6 +2414,21 @@ pub fn specs() -> Vec<crate::commands::CommandSpec> {
             journal: false,
         },
     ]
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Tests: the step of the bookkeeping after a committed command to make panic, as a bug there
+    /// would: "damage", "shape path", "after_command" or "journal".
+    pub(crate) static PANIC_AFTER_COMMAND: std::cell::Cell<Option<&'static str>> = const { std::cell::Cell::new(None) };
+}
+
+/// Tests: panic if [`PANIC_AFTER_COMMAND`] names `step`.
+#[cfg(test)]
+fn panic_at(step: &str) {
+    if PANIC_AFTER_COMMAND.get() == Some(step) {
+        panic!("bookkeeping step `{step}` panics");
+    }
 }
 
 #[cfg(test)]

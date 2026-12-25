@@ -10,11 +10,11 @@
 //! Both can exclude unused clips. A dry run reports the disk space before and after. The copy
 //! runs as a background job; the project file is written last, with the outputs' fingerprints.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 
-use filmcraft_media::MediaKind;
+use filmcraft_media::{MediaError, MediaKind};
 use filmcraft_project::{FileRecord, ItemId, ItemKind, MediaClip, MediaRef, Project};
 use filmcraft_time::{Tick, TimeRange};
 use serde_json::{Value, json};
@@ -35,6 +35,16 @@ pub fn used_ranges(p: &Project, seqs: &[ItemId]) -> (BTreeMap<ItemId, (Tick, Tic
         }
         let Some(seq) = p.sequence(sid) else { continue };
         for t in seq.all_tracks() {
+            // NTMapp: from upstream #7011 (open there).
+            // Under a transition a clip plays on past the cut, into its handles.
+            let mut spans: BTreeMap<_, TimeRange> = t.items.iter().map(|ti| (ti.id, ti.range())).collect();
+            for tr in &t.transitions {
+                for id in [tr.from, tr.to].into_iter().flatten() {
+                    if let Some(r) = spans.get_mut(&id) {
+                        *r = TimeRange::from_bounds(r.start.min(tr.start), r.end().max(tr.end()));
+                    }
+                }
+            }
             for ti in &t.items {
                 let mut target = ti.item;
                 match p.item(ti.item).map(|i| &i.kind) {
@@ -46,11 +56,10 @@ pub fn used_ranges(p: &Project, seqs: &[ItemId]) -> (BTreeMap<ItemId, (Tick, Tic
                         used.insert(ti.item);
                         target = *parent;
                         // Loaded projects can nest subclips; keep every link up to the media (bounded like `resolve_media`).
-                        let mut up = *parent;
                         for _ in 0..16 {
-                            used.insert(up);
-                            match p.item(up).map(|i| &i.kind) {
-                                Some(ItemKind::Subclip { parent, .. }) => up = *parent,
+                            used.insert(target);
+                            match p.item(target).map(|i| &i.kind) {
+                                Some(ItemKind::Subclip { parent, .. }) => target = *parent,
                                 _ => break,
                             }
                         }
@@ -59,8 +68,9 @@ pub fn used_ranges(p: &Project, seqs: &[ItemId]) -> (BTreeMap<ItemId, (Tick, Tic
                     None => continue,
                 }
                 used.insert(target);
-                let a = ti.source_time_at(ti.start);
-                let b = ti.source_time_at(ti.end() - Tick(1));
+                let span = spans.get(&ti.id).copied().unwrap_or(ti.range());
+                let a = ti.source_time_at(span.start);
+                let b = ti.source_time_at(span.end() - Tick(1));
                 let (lo, hi) = (a.min(b), a.max(b) + Tick(1));
                 let e = ranges.entry(target).or_insert((lo, hi));
                 e.0 = e.0.min(lo);
@@ -75,6 +85,9 @@ struct Work {
     item: ItemId,
     src_path: String,
     out: String,
+    /// The other pictures of an image sequence, which `src_path` starts, and their copies. None when that one was
+    /// missing, so they are not known.
+    rest: Option<Vec<(String, String)>>,
     /// Consolidate: the media range to write; None = copy the file.
     range: Option<TimeRange>,
     proxy: Option<(String, String)>,
@@ -83,6 +96,14 @@ struct Work {
     pre: Option<FileRecord>,
     /// Why a proxy made from the original was not listed, where the job's result says so.
     unlisted: Option<&'static str>,
+}
+
+// NTMapp: from upstream #6983 (open there).
+impl Work {
+    /// Every known file to copy, and its copy.
+    fn files(&self) -> impl Iterator<Item = (&String, &String)> {
+        std::iter::once((&self.src_path, &self.out)).chain(self.rest.iter().flatten().map(|(from, to)| (from, to)))
+    }
 }
 
 /// Why a read of an original can't take part in proving its copy is the file a proxy was made
@@ -121,6 +142,18 @@ fn left_behind(pre: &FileRecord, post: Option<&FileRecord>, copy: Option<&FileRe
     if pre.describes(post) && copy.is_some_and(|copy| copy.identity == pre.identity) { None } else { changed }
 }
 
+// NTMapp: from upstream #6983 (open there).
+/// Every picture of the image sequence that starts with `first`, or None when that one is missing.
+fn pictures(first: &str, services: &dyn crate::Services) -> Result<Option<Vec<String>>> {
+    match crate::media_pool::image_sequence_frames(first, services) {
+        Ok(frames) => Ok(Some(frames.into_iter().flatten().collect())),
+        Err(MediaError::Offline(_)) => Ok(None),
+        // another program's document can call a file a sequence that its name does not number: it is that one file
+        Err(MediaError::Unsupported(_)) => Ok(Some(vec![first.to_string()])),
+        Err(e) => Err(EngineError::Other(e.to_string())),
+    }
+}
+
 /// Plan, estimate and (unless `dryRun`) run the Project Manager.
 pub fn run(s: &mut Session, p: &Value) -> Result<Value> {
     let dest = str_p(p, "destination").ok_or_else(|| bad("file.projectManager", "need `destination`"))?.to_string();
@@ -142,7 +175,7 @@ pub fn run(s: &mut Session, p: &Value) -> Result<Value> {
     if seqs.iter().any(|q| s.project.sequence(*q).is_none()) {
         return Err(bad("file.projectManager", "`sequences` must list sequence ids"));
     }
-    let (ranges, used) = used_ranges(&s.project, &seqs);
+    let (mut ranges, used) = used_ranges(&s.project, &seqs);
     let name = str_p(p, "projectName")
         .map(str::to_string)
         .or_else(|| s.path.as_deref().and_then(|x| Path::new(x).file_stem()).map(|n| n.to_string_lossy().into_owned()))
@@ -174,9 +207,37 @@ pub fn run(s: &mut Session, p: &Value) -> Result<Value> {
             proj.root.remove_item(i);
         }
     }
+    // NTMapp: from upstream #7011 (open there).
+    // A file is cut to all that the copy uses of it, not only to what the chosen sequences play: what its other sequences
+    // play, its subclips (without the unused clips a played one is cut to what is played), and the frames that marks and
+    // thumbnails of a script are on.
+    let kept: Vec<ItemId> = proj.sequences().map(|i| i.id).collect();
+    let (played, placed) = used_ranges(&proj, &kept);
+    let mut needed: Vec<(ItemId, (Tick, Tick))> = played.into_iter().collect();
+    for item in proj.items.values() {
+        match &item.kind {
+            ItemKind::Subclip { range, .. } if !exclude_unused || !placed.contains(&item.id) => {
+                needed.extend(proj.resolve_media(item.id).map(|(media, _, _)| (media, (range.start, range.end()))));
+            }
+            ItemKind::Script(doc) => {
+                for take in doc.slates.iter().flat_map(|slate| &slate.takes) {
+                    let Some((media, clip, _)) = take.source.and_then(|source| proj.resolve_media(source)) else { continue };
+                    let frames = take.marks.iter().map(|mark| mark.source_time).chain(take.thumbnail_time);
+                    needed.extend(frames.filter(|t| (Tick::ZERO..clip.duration()).contains(t)).map(|t| (media, (t, t + Tick(1)))));
+                }
+            }
+            _ => {}
+        }
+    }
+    for (media, (lo, hi)) in needed {
+        if let Some(r) = ranges.get_mut(&media) {
+            *r = (r.0.min(lo), r.1.max(hi));
+        }
+    }
     // ---- work list and estimate
     let mut work = Vec::new();
-    let mut taken: Vec<String> = Vec::new();
+    // NTMapp: from upstream #7039 (open there).
+    let mut given: HashSet<String> = HashSet::from([project_path.to_lowercase()]);
     let mut original_bytes = 0u64;
     let mut result_bytes = 0u64;
     let fd_handles = |rate: filmcraft_time::FrameRate| Tick(rate.frame_duration().0 * handles);
@@ -187,7 +248,10 @@ pub fn run(s: &mut Session, p: &Value) -> Result<Value> {
         // Project files carry stored paths; use only the media pool's resolved, policy-approved
         // pathname for filesystem I/O. Keep the stored path in the project itself.
         let source_path = s.media.follow(path).map_err(|why| EngineError::Other(format!("{path} is not opened: {why}")))?;
-        let size = s.services.file_size(&source_path).unwrap_or(0);
+        // NTMapp: from upstream #6983 (open there).
+        let numbered = m.info.kind == MediaKind::ImageSequence;
+        let originals = if numbered { pictures(&source_path, &*s.services)? } else { Some(vec![source_path.clone()]) };
+        let size: u64 = originals.iter().flatten().map(|f| s.services.file_size(f).unwrap_or(0)).sum();
         original_bytes += size;
         let file = Path::new(path);
         let stem = file.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| format!("media-{}", id.0));
@@ -199,14 +263,20 @@ pub fn run(s: &mut Session, p: &Value) -> Result<Value> {
             let a = rate.snap((lo - fd_handles(rate)).max(Tick::ZERO));
             let b = (rate.snap(hi + fd_handles(rate) + rate.frame_duration() - Tick(1))).min(m.info.duration).max(a + rate.frame_duration());
             let ext = if m.info.video.is_some() { pr.extension } else { "wav" };
-            let out = unique_path(&dest_dir, &stem, "", ext, &taken).to_string_lossy().into_owned();
+            let out = unique_path(&dest_dir, &stem, "", ext, &mut given).to_string_lossy().into_owned();
             result_bytes += estimate_bytes(&m, b - a, pr);
             (out, Some(TimeRange::from_bounds(a, b)))
+        } else if numbered {
+            result_bytes += size;
+            // the pictures keep their names, which number them, in a folder where no other numbered ones are
+            let folder = unique_path(&dest_dir, &stem, "", "", &mut given);
+            (folder.join(Path::new(&source_path).file_name().unwrap_or_default()).to_string_lossy().into_owned(), None)
         } else {
             result_bytes += size;
-            (unique_path(&dest_dir, &stem, "", &ext, &taken).to_string_lossy().into_owned(), None)
+            (unique_path(&dest_dir, &stem, "", &ext, &mut given).to_string_lossy().into_owned(), None)
         };
-        taken.push(out.clone());
+        let beside_first = |from: &String| Path::new(&out).with_file_name(Path::new(from).file_name().unwrap_or_default()).to_string_lossy().into_owned();
+        let rest = originals.map(|all| all.iter().skip(1).map(|from| (from.clone(), beside_first(from))).collect());
         // Only a proxy the job can take along is listed and counted: with an original copied
         // whole, one made from the original as it is on disk now, whatever the project last read
         // of it. The job checks again as it copies, since the file can change after this read.
@@ -217,8 +287,7 @@ pub fn run(s: &mut Session, p: &Value) -> Result<Value> {
                         let pf = Path::new(&resolved_proxy);
                         let ps = pf.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                         let pe = pf.extension().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                        let o = unique_path(&dest_dir.join("Proxies"), &ps, "", &pe, &taken).to_string_lossy().into_owned();
-                        taken.push(o.clone());
+                        let o = unique_path(&dest_dir.join("Proxies"), &ps, "", &pe, &mut given).to_string_lossy().into_owned();
                         let b = s.services.file_size(&resolved_proxy).unwrap_or(0);
                         original_bytes += b;
                         result_bytes += b;
@@ -230,7 +299,7 @@ pub fn run(s: &mut Session, p: &Value) -> Result<Value> {
             },
             _ => (None, None, None),
         };
-        work.push(Work { item: id, src_path: source_path, out, range, proxy, pre, unlisted });
+        work.push(Work { item: id, src_path: source_path, out, rest, range, proxy, pre, unlisted });
     }
     let previews = s.path.as_deref().map(crate::previews::dir_for_project).filter(|d| include_previews && d.is_dir());
     if let Some(d) = &previews {
@@ -240,7 +309,10 @@ pub fn run(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let files: Vec<Value> = work
         .iter()
-        .map(|w| json!({"item": w.item.0, "from": w.src_path, "to": w.out, "trim": w.range.map(|r| json!({"start": r.start.0, "end": r.end().0}))}))
+        .flat_map(|w| {
+            let trim = w.range.map(|r| json!({"start": r.start.0, "end": r.end().0}));
+            w.files().map(move |(from, to)| json!({"item": w.item.0, "from": from, "to": to, "trim": trim}))
+        })
         .collect();
     let summary = json!({
         "project": project_path,
@@ -362,7 +434,17 @@ fn execute(
         }
         match w.range {
             None => {
-                bytes += std::fs::copy(&w.src_path, &w.out).map_err(|e| format!("copying {}: {e}", w.src_path))?;
+                // NTMapp: from upstream #6983 (open there).
+                // the first picture may be back by now, but copying it alone would lose the others
+                if w.rest.is_none() {
+                    return Err(format!("copying {}: the file was missing", w.src_path));
+                }
+                for (from, to) in w.files() {
+                    if prog.cancel.load(Ordering::Relaxed) {
+                        return Err("cancelled".into());
+                    }
+                    bytes += std::fs::copy(from, to).map_err(|e| format!("copying {from}: {e}"))?;
+                }
                 prog.done.fetch_add(1, Ordering::Relaxed);
             }
             Some(r) => {
@@ -376,6 +458,16 @@ fn execute(
                 let b = std::fs::read(&w.out).map_err(|e| format!("{}: {e}", w.out))?;
                 let fname = Path::new(&w.out).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                 let info = filmcraft_media::open_bytes(&fname, b.into(), &openers).map_err(|e| format!("{}: {e}", w.out))?.info().clone();
+                // NTMapp: from upstream #7011 (open there).
+                // a subclip of which only a part is played has lost the rest: a range that starts before the file can't be used
+                let whole = TimeRange::new(Tick::ZERO, info.duration);
+                let subclips: Vec<ItemId> =
+                    proj.items.keys().copied().filter(|id| proj.resolve_media(*id).is_some_and(|(media, _, _)| media == w.item)).collect();
+                for id in subclips {
+                    if let Some(ItemKind::Subclip { range, .. }) = proj.item_mut(id).map(|i| &mut i.kind) {
+                        *range = range.intersect(&whole).unwrap_or(whole);
+                    }
+                }
                 if let Some(mm) = proj.item_mut(w.item).and_then(|i| i.as_media_mut()) {
                     mm.info = info;
                     mm.detach_proxy();
@@ -422,8 +514,8 @@ fn execute(
     if let Some((from, to)) = previews {
         bytes += copy_dir(&from, &to).map_err(|e| format!("copying previews: {e}"))?;
     }
-    let stored = crate::doc_path::project_for_document(&proj, Some(project_path), |p| media.follow(p));
-    let data = filmcraft_format::encode(&stored, false);
+    let data = crate::doc_path::project_file(&proj, None, Some(project_path), filmcraft_format::MAX_PROJECT_BYTES, |p| media.follow(p))
+        .map_err(|e| format!("{project_path}: {e}"))?;
     filmcraft_format::atomic_write(Path::new(project_path), &data).map_err(|e| format!("{project_path}: {e}"))?;
     prog.done.fetch_add(1, Ordering::Relaxed);
     let warnings = behind.into_iter().map(|(why, n)| format!("{n} proxy file{} left behind: {why}", if n == 1 { "" } else { "s" })).chain(notes).collect();
@@ -572,7 +664,7 @@ mod dangling_link_tests {
         std::fs::create_dir_all(&dir).unwrap();
         let victim = dir.join("elsewhere.mov");
         std::os::unix::fs::symlink(&victim, dir.join("clip.mov")).unwrap();
-        let p = crate::proxies::unique_path(&dir, "clip", "", "mov", &[]);
+        let p = crate::proxies::unique_path(&dir, "clip", "", "mov", &mut Default::default());
         assert_eq!(p, dir.join("clip 2.mov"), "the name behind a dangling link is not free");
         assert!(!victim.exists());
         let _ = std::fs::remove_dir_all(&dir);

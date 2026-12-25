@@ -5,9 +5,8 @@
 //! - **Window:** [`window_icon`] sets the title-bar and taskbar icon at runtime (`WM_SETICON` on
 //!   Windows, `_NET_WM_ICON` on X11, the Dock when running unbundled on macOS).
 //! - **Start Menu shortcut (MSI):** the taskbar matches a running window to the shortcut that
-//!   launches its executable and shows that shortcut's icon. Windows Installer caches an advertised
-//!   shortcut's icon under its `<Icon Id>`, so that id must carry the target's `.exe` extension
-//!   (ICE50); an extensionless id showed a blank page on the taskbar. The tests below check it.
+//!   launches its executable and shows that shortcut's icon. The shortcut is a plain link that shows
+//!   the executable's own icon. The tests below check it.
 //!
 //! Stable keeps Windows' implicit AppUserModelID (derived from the executable path), which
 //! is what makes that matching work for both the MSI shortcut and the portable exe. Changing
@@ -193,11 +192,17 @@ mod tests {
         }
     }
 
-    /// The value of `attr="…"` inside `element`.
+    /// The value of `attr` inside `element`, in either XML quote style and with any whitespace
+    /// around the `=`.
     fn attr<'a>(element: &'a str, attr: &str) -> Option<&'a str> {
-        let key = format!(" {attr}=\"");
-        let start = element.find(&key)? + key.len();
-        element[start..].split('"').next()
+        element.match_indices(attr).find_map(|(i, _)| {
+            if !element[..i].ends_with(char::is_whitespace) {
+                return None;
+            }
+            let rest = element[i + attr.len()..].trim_start().strip_prefix('=')?.trim_start();
+            let quote = rest.chars().next().filter(|c| matches!(c, '"' | '\''))?;
+            rest[1..].split(quote).next()
+        })
     }
 
     /// Each `<tag …>` element's text up to its closing `>`.
@@ -206,10 +211,13 @@ mod tests {
         xml.match_indices(&open).map(|(i, _)| &xml[i..i + xml[i..].find('>').unwrap()]).collect()
     }
 
-    /// ICE50 (#248): advertised shortcut icons are cached under their `<Icon Id>`; without the
-    /// target's extension the shell shows a blank page on the Start Menu and the taskbar.
+    // NTMapp: from upstream #21427.
+    /// Icons are cached under their `<Icon Id>`; without an extension the shell shows a blank page
+    /// (#248). Shortcuts are plain links to the exe with its embedded icon: an advertised one, or one
+    /// with an `<Icon>`, lives on `%WINDIR%\Installer\{ProductCode}`, and every update is a major
+    /// upgrade with a new ProductCode, so a desktop or taskbar copy stopped opening after an update.
     #[test]
-    fn msi_shortcut_icons_keep_the_exe_extension() {
+    fn msi_shortcuts_survive_updates_and_icons_keep_their_extension() {
         let icons: Vec<&str> = elements(WXS, "Icon").iter().filter_map(|e| attr(e, "Id")).collect();
         assert!(!icons.is_empty());
         for id in &icons {
@@ -218,12 +226,8 @@ mod tests {
         let shortcuts = elements(WXS, "Shortcut");
         assert!(!shortcuts.is_empty());
         for s in shortcuts {
-            let icon = attr(s, "Icon").expect("shortcuts name their icon");
-            assert!(icons.contains(&icon), "shortcut icon {icon} isn't an <Icon>");
-            if attr(s, "Advertise") == Some("yes") {
-                // Every shortcut in the MSI targets photocraft.exe.
-                assert!(icon.ends_with(".exe"), "advertised shortcut icon {icon} must end in .exe like its target (ICE50)");
-            }
+            assert_ne!(attr(s, "Advertise"), Some("yes"), "an advertised shortcut stops working after an update: {s}");
+            assert_eq!(attr(s, "Icon"), None, "a shortcut uses the exe's embedded icon, not an <Icon>: {s}");
         }
         let arp = WXS.split("Id=\"ARPPRODUCTICON\" Value=\"").nth(1).and_then(|r| r.split('"').next()).expect("ARPPRODUCTICON");
         assert!(icons.contains(&arp), "ARPPRODUCTICON {arp} isn't an <Icon>");

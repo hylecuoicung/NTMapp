@@ -3450,6 +3450,31 @@ fn openraster_holds_a_document_only_when_it_drops_nothing() {
     assert!(losses_at(&adjusted, "a.psd").is_empty());
 }
 
+/// NTMapp: a PSD is the document's own file only while it drops nothing: not a layer's blend mode,
+/// nor a smart filter, named as the menus name it (upstream #22567).
+#[test]
+fn a_psd_holds_a_document_only_when_it_drops_nothing() {
+    let mut s = session(16, 16, 8);
+    s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    for (command, params, lost) in [
+        ("filter.blur.gaussianBlur", json!({"radius": 2}), None),
+        ("filter.smoothSkin", json!({}), Some("the smart filter Smooth Skin ")),
+        ("layer.new.layer", json!({"mode": "Multiply"}), None),
+        ("layer.new.layer", json!({"mode": "Reflect"}), Some("Reflect")),
+    ] {
+        s.execute(command, params).unwrap();
+        for p in ["a.psd", "a.PSB", "a.pcraft"] {
+            let losses = losses_at(doc(&s), p);
+            let expected = lost.filter(|_| p != "a.pcraft");
+            assert_eq!(holds_at(doc(&s), p), expected.is_none(), "{command}, {p}: {losses:?}");
+            assert_eq!(losses.iter().any(|l| expected.is_none_or(|lost| l.contains(lost))), expected.is_some(), "{command}, {p}: {losses:?}");
+        }
+        if lost.is_some() {
+            s.undo();
+        }
+    }
+}
+
 #[test]
 fn templates_open_untitled_without_their_path() {
     assert!(is_template("dir/card.PSDT") && !is_template("card.psd") && !is_template("psdt"));

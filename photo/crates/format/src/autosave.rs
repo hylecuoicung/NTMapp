@@ -353,6 +353,8 @@ pub struct RecoveryStore {
     session: String,
     savers: HashMap<u64, Autosaver>,
     adopted: HashMap<u64, String>,
+    /// The entries as [`list`](Self::list) last found them.
+    listed: Vec<RecoveryEntry>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -364,7 +366,14 @@ impl RecoveryStore {
         let session = format!("{t:x}_{:x}_{:x}", std::process::id(), STORES.fetch_add(1, Ordering::Relaxed));
         let dir = recovery_dir.into();
         sweep_orphans(&dir, ORPHAN_AGE);
-        RecoveryStore { dir, session, savers: HashMap::new(), adopted: HashMap::new() }
+        RecoveryStore { dir, session, savers: HashMap::new(), adopted: HashMap::new(), listed: Vec::new() }
+    }
+
+    /// The recoverable documents ([`list_recovery`]), remembered as they are now for
+    /// [`discard_entry`](Self::discard_entry).
+    pub fn list(&mut self) -> Vec<RecoveryEntry> {
+        self.listed = list_recovery(&self.dir);
+        self.listed.clone()
     }
 
     /// Load every recoverable document, newest first, with the entry it came from. Nothing is
@@ -416,6 +425,26 @@ impl RecoveryStore {
             self.adopted.entry(id).or_insert(saver.key.clone());
         }
         done
+    }
+
+    /// Remove the [listed](Self::list) entry `key`, which failed to load, so the next launch does not
+    /// try it again (#22358). Refused, and kept, for an entry an open document of this session
+    /// saves to, and for one that is not as it was listed: another running copy of the app has
+    /// saved a newer snapshot there.
+    // NTMapp: from upstream #22362 (open there), without its lock files.
+    pub fn discard_entry(&mut self, key: &str) -> std::result::Result<(), String> {
+        let Some(at) = self.listed.iter().position(|entry| entry.info.key == key) else {
+            return Err("there is no such recovery data".into());
+        };
+        if self.savers.values().any(|saver| saver.key == key) || self.adopted.values().any(|adopted| adopted == key) {
+            return Err("an open document uses it".into());
+        }
+        if recovery_entry(&self.dir, key).is_some_and(|now| now != self.listed[at]) {
+            return Err("another window has saved it again since".into());
+        }
+        remove_entry(&self.dir, key).map_err(|e| e.to_string())?;
+        self.listed.remove(at);
+        Ok(())
     }
 
     /// Document `doc_id` was saved or closed: remove its recovery data, both its own autosaves
@@ -677,6 +706,79 @@ mod tests {
         std::fs::write(dir.join("doc-1.json"), b"{}").unwrap();
         sweep_orphans(&dir, std::time::Duration::ZERO);
         assert!(stale.is_file(), "files behind a linked tiles folder are not swept");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// #22358: an entry that failed to load is removed by its key, so the next launch no longer
+    /// lists it; an entry a document of the session owns is refused and stays, and so is a key
+    /// that was not listed.
+    // NTMapp: this and the next test are from upstream #22362.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn discard_entry_removes_a_failed_entry_and_refuses_an_owned_one() {
+        let dir = std::env::temp_dir().join(format!(
+            "pcraft-discard-entry-{}-{}",
+            std::process::id(),
+            SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0)
+        ));
+        let doc =
+            Arc::new(Document::new("Old", photocraft_doc::Size { width: 4, height: 4 }, photocraft_color::ColorMode::Rgb, photocraft_color::SampleType::U8));
+        // An earlier launch left this entry behind.
+        let earlier = Autosaver::new(&dir, "left-over");
+        earlier.request(doc.clone(), 1, None, SaveOptions::default());
+        assert!(earlier.flush().is_some_and(|r| r.is_ok()));
+
+        let mut store = RecoveryStore::new(&dir);
+        store.autosave(&doc, 1, None);
+        let flushed = store.flush();
+        assert!(flushed.iter().all(|(.., result)| result.is_ok()), "{flushed:?}");
+        assert!(store.discard_entry("left-over").is_err(), "nothing is removed before it was listed");
+        let listed = store.list();
+        assert_eq!(listed.len(), 2);
+        let own = listed.into_iter().find(|e| e.info.key != "left-over").expect("the session's own entry").info.key;
+
+        assert!(store.discard_entry(&own).is_err(), "an entry of an open document is kept");
+        assert!(store.discard_entry("../left-over").is_err(), "a key is never a path");
+        assert_eq!(list_recovery(&dir).len(), 2);
+
+        store.discard_entry("left-over").unwrap();
+        let keys: Vec<String> = list_recovery(&dir).into_iter().map(|e| e.info.key).collect();
+        assert_eq!(keys, [own], "only the failed entry is gone");
+        assert!(!dir.join("left-over.pcraft").exists() && !dir.join("left-over.json").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// #22358: an entry another process rewrote after it was listed holds a newer snapshot and is
+    /// kept; one that is unchanged is still removed.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn discard_entry_keeps_an_entry_another_instance_rewrote() {
+        let dir = std::env::temp_dir().join(format!(
+            "pcraft-discard-shared-{}-{}",
+            std::process::id(),
+            SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0)
+        ));
+        let doc =
+            Arc::new(Document::new("Old", photocraft_doc::Size { width: 4, height: 4 }, photocraft_color::ColorMode::Rgb, photocraft_color::SampleType::U8));
+        let write = |revision: u64| {
+            let saver = Autosaver::new(&dir, "shared");
+            saver.request(doc.clone(), revision, None, SaveOptions::default());
+            assert!(saver.flush().is_some_and(|r| r.is_ok()));
+        };
+        write(1);
+        let mut store = RecoveryStore::new(&dir);
+        store.list();
+
+        // Another instance recovers the entry and autosaves newer edits under the same key.
+        write(2);
+        assert!(store.discard_entry("shared").is_err());
+        let kept = store.list();
+        assert_eq!(kept.len(), 1, "the newer snapshot stays");
+        assert_eq!(kept[0].info.revision, 2);
+
+        // Listed again, unchanged since, it can be removed.
+        store.discard_entry("shared").unwrap();
+        assert!(list_recovery(&dir).is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

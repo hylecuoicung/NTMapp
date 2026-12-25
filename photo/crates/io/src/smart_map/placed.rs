@@ -242,6 +242,11 @@ pub fn sold_bytes(template: Option<&Descriptor>, s: &PlacedSpec<'_>, warnings: &
                 .with("compInfo", Value::Descriptor(Descriptor::new("null").with("compID", Value::Integer(-1)).with("originalCompID", Value::Integer(-1))))
         }
     };
+    sold_data(d)
+}
+
+/// The `SoLd` block data of descriptor `d`.
+fn sold_data(d: Descriptor) -> Vec<u8> {
     let mut out = b"soLD".to_vec();
     out.extend_from_slice(&4u32.to_be_bytes());
     out.extend(VersionedDescriptor::new(d).to_bytes());
@@ -278,4 +283,110 @@ pub fn plld_bytes(s: &PlacedSpec<'_>, warnings: &mut Vec<String>) -> Vec<u8> {
 pub fn stored_size(d: &Descriptor) -> Option<(f64, f64)> {
     let sz = get_desc(d, "Sz  ")?;
     Some((num(sz.get("Wdth"))?, num(sz.get("Hght"))?)).filter(|(w, h)| *w > 0.0 && *h > 0.0)
+}
+
+// NTMapp: ours (upstream #24300 and #28867 convert the placement at every redraw instead).
+/// `SoLd`/`SoLE` data counted in the `pixels` of its embedded file, for a record that stores another
+/// size (`Sz  `) than the file has, as Photoshop files can (mockups often do). The corners are
+/// document pixels and frame the whole file whatever that size says, so the layer stays where it is.
+/// Everything after the import places the file's own pixels: with the stored size as the unit, the
+/// first redraw (Free Transform, saved contents) changed the art's size and place by the ratio of
+/// the two.
+///
+/// `None` when there is nothing to restate: the sizes agree, the record or its warp can't be read,
+/// or the two shapes differ where that has another reason or no exact answer: a photo turned by its
+/// orientation tag (`exact` is false for those), or a preset warp, which bends another shape
+/// differently.
+pub(crate) fn sold_in_pixels(data: &[u8], pixels: (f64, f64), exact: bool) -> Option<Vec<u8>> {
+    let mut d = super::sold_descriptor(data)?;
+    let stored = stored_size(&d)?;
+    let usable = [stored.0, stored.1, pixels.0, pixels.1].iter().all(|v| v.is_finite() && *v > 0.0);
+    if !usable || ((stored.0 - pixels.0).abs() < 1.0 && (stored.1 - pixels.1).abs() < 1.0) {
+        return None;
+    }
+    let same_shape = ((pixels.0 / stored.0) / (pixels.1 / stored.1) - 1.0).abs() <= 0.01;
+    if !same_shape && !exact {
+        return None;
+    }
+    for key in ["warp", "quiltWarp"] {
+        if let Some(warp) = desc_mut(&mut d, key) {
+            rescale_warp(warp, stored, pixels, same_shape)?;
+        }
+    }
+    let size = desc_mut(&mut d, "Sz  ")?;
+    set(size, "Wdth", Value::Double(pixels.0));
+    set(size, "Hght", Value::Double(pixels.1));
+    Some(sold_data(d))
+}
+
+/// Whether [`sold_in_pixels`] made `restated` from `record`: the two say the same, each in its unit.
+pub(crate) fn restated_from(restated: &[u8], record: &[u8]) -> bool {
+    if restated == record {
+        return false;
+    }
+    let pixels = super::sold_descriptor(restated).and_then(|d| stored_size(&d));
+    pixels.and_then(|pixels| sold_in_pixels(record, pixels, true)).is_some_and(|data| data == restated)
+}
+
+fn item_mut<'a>(d: &'a mut Descriptor, key: &str) -> Option<&'a mut Value> {
+    d.items.iter_mut().find(|(k, _)| k.is(key)).map(|(_, v)| v)
+}
+
+fn desc_mut<'a>(d: &'a mut Descriptor, key: &str) -> Option<&'a mut Descriptor> {
+    match item_mut(d, key)? {
+        Value::Descriptor(x) | Value::GlobalObject(x) => Some(x),
+        _ => None,
+    }
+}
+
+/// The lengths of a `warp` or `quiltWarp` descriptor (its box and control points) counted in `to`
+/// instead of `from`. `None` for a warp that can't be read or would change shape.
+fn rescale_warp(warp: &mut Descriptor, from: (f64, f64), to: (f64, f64), same_shape: bool) -> Option<()> {
+    let style = crate::blocks::warp_of(warp)?.map_or(WarpStyle::None, |w| w.style);
+    if !same_shape && !matches!(style, WarpStyle::None | WarpStyle::Custom) {
+        return None;
+    }
+    let (across, down) = ((from.0, to.0), (from.1, to.1));
+    let scale = |d: &mut Descriptor, keys: &[(&str, (f64, f64))]| {
+        for (key, (from, to)) in keys {
+            if let Some(v) = item_mut(d, key) {
+                rescale(v, *from, *to);
+            }
+        }
+    };
+    if let Some(bounds) = desc_mut(warp, "bounds") {
+        scale(bounds, &[("Left", across), ("Rght", across), ("Top ", down), ("Btom", down)]);
+    }
+    if let Some(envelope) = desc_mut(warp, "customEnvelopeWarp") {
+        if let Some(Value::ObjectArray(points)) = item_mut(envelope, "meshPoints") {
+            scale(&mut points.body, &[("Hrzn", across), ("Vrtc", down)]);
+        }
+        scale(envelope, &[("quiltSliceX", across), ("quiltSliceY", down)]);
+    }
+    if style == WarpStyle::Cylinder {
+        // Its silhouettes and edges; the values after them are ratios.
+        let axes = [across, down, across, down];
+        match item_mut(warp, "warpValues")? {
+            Value::List(values) => values.iter_mut().zip(axes).for_each(|(v, (from, to))| rescale(v, from, to)),
+            Value::UnitFloats { values, .. } => values.iter_mut().zip(axes).for_each(|(v, (from, to))| *v = *v * to / from),
+            _ => return None,
+        }
+    }
+    Some(())
+}
+
+/// Every number in `v` counted in `to` instead of `from`.
+fn rescale(v: &mut Value, from: f64, to: f64) {
+    let scaled = |x: f64| x * to / from;
+    match v {
+        Value::Double(x) | Value::UnitFloat { value: x, .. } => *x = scaled(*x),
+        Value::Integer(n) => {
+            let n = f64::from(*n);
+            *v = Value::Double(scaled(n));
+        }
+        Value::UnitFloats { values, .. } => values.iter_mut().for_each(|x| *x = scaled(*x)),
+        Value::List(items) => items.iter_mut().for_each(|item| rescale(item, from, to)),
+        Value::ObjectArray(array) => array.body.items.iter_mut().for_each(|(_, item)| rescale(item, from, to)),
+        _ => {}
+    }
 }
