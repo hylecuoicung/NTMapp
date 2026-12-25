@@ -159,7 +159,8 @@ pub fn show_failed(app: &mut crate::FilmcraftApp, ui: &mut egui::Ui) {
                 }
             });
         })
-        .answers([FooterButton::new(tl!("Close"), DialogRole::Cancel).key("close")]);
+        // NTMapp: the default answer, so Enter closes the window as Escape does.
+        .answers([FooterButton::new(tl!("Close"), DialogRole::Accept).key("close")]);
     // Production's was one of its small dialogs, not a message box: the bold title centred on its title bar.
     let shown = craft::ui::runtime::env::with_env(ui, crate::panels::dialogs::small_window, |ui| prompt.show(ui));
     // Close, Escape and the close action all answer or close; any other frame keeps the dialog.
@@ -263,12 +264,14 @@ mod tests {
         assert_eq!(harness.state().ui.failed_link, None);
         assert!(node(&harness, "failedLink").is_none());
 
-        // Escape closes it too.
-        fail(&mut harness, ISSUES);
-        assert!(harness.state().ui.failed_link.is_some());
-        harness.key_press(egui::Key::Escape);
-        passes(&mut harness, 3);
-        assert_eq!(harness.state().ui.failed_link, None);
+        // Escape closes it too, and Enter: Close is its one answer.
+        for key in [egui::Key::Escape, egui::Key::Enter] {
+            fail(&mut harness, ISSUES);
+            assert!(harness.state().ui.failed_link.is_some());
+            harness.key_press(key);
+            passes(&mut harness, 3);
+            assert_eq!(harness.state().ui.failed_link, None, "{key:?}");
+        }
     }
 
     /// A browser failure goes to the failed-link dialog with its reason; a file or folder that
