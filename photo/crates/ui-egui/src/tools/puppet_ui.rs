@@ -526,13 +526,15 @@ pub fn begin(app: &mut PhotocraftApp, ctx: &egui::Context, command: &str) -> Res
     Ok(())
 }
 
-/// Commits the session: one `edit.puppetWarp` step. Pins that all sit where they attached run no command.
+/// Commits the session: one `edit.puppetWarp` step. Pins that all sit where they attached run no command. NTMapp: a
+/// refused warp (the layer is locked) stays open with its pins, and the status line says why.
 pub fn commit(app: &mut PhotocraftApp) {
     let Some(s) = app.distort.puppet.take() else { return };
     let Some(pins) = s.warp.result() else { return };
     let mut params = serde_json::to_value(warp_of(pins, s.warp.options())).unwrap_or_default();
     params["layer"] = json!(s.layer.0);
-    let _ = app.run(&s.command, params);
+    let reply = app.run(&s.command, params);
+    crate::distort_ui::open_warp::committed(app, &reply, s.document, Some(s), None);
 }
 
 /// Control channel: `edit.puppetWarp {"ui": {...}}` while the mode is active.
@@ -540,7 +542,8 @@ pub fn control(app: &mut PhotocraftApp, ui: &Value) -> Result<Value, String> {
     let flag = |key: &str| ui.get(key).and_then(Value::as_bool) == Some(true);
     if flag("commit") {
         commit(app);
-        return Ok(json!({"committed": true}));
+        // NTMapp: still open, it was refused.
+        return if app.distort.puppet.is_some() { Err(app.ui.status.clone()) } else { Ok(json!({"committed": true})) };
     }
     if flag("cancel") {
         app.distort.puppet = None;
