@@ -878,8 +878,9 @@ fn workspace_root(name: &str) -> Node<PanelKind> {
         ),
         // Lined Script: the script fills the upper left, the monitors and the project beside it, and the
         // timeline across the bottom
+        // NTMapp: with room for a track in it on a laptop's screen; at 0.76 only its ruler showed there
         "Lined Script" => vsplit(
-            Ratio(0.76),
+            Ratio(0.66),
             hsplit(Ratio(0.67), tabs(&[Script], 0), vsplit(Ratio(0.58), tabs(&[Source, Program, Text], 0), tabs(&[Project, MediaBrowser], 0))),
             bottom_editing(),
         ),

@@ -31,6 +31,8 @@ fn options() -> Options {
         o.single_undo = true;
         // Production gave a recorded shortcut to its command at once and said which command lost it.
         o.conflicts = ConflictMode::Steal;
+        // NTMapp: as in every other dialog, Enter is OK while no shortcut is being recorded
+        o.enter_is_ok = true;
         // Production's preset row offered no summary.
         o.summary = false;
         o.import_formats = vec![Format::new("filmcraft", "FilmCraft shortcuts", &["json"]), Format::new("premiere", "Premiere Pro shortcuts", &["kys"])];
@@ -39,10 +41,31 @@ fn options() -> Options {
     })
 }
 
+/// The dialog's height without the drawn keyboard and the list of commands, in points.
+const REST_HEIGHT: f32 = 300.0;
+/// The drawn keyboard's height for each point of the dialog's width.
+const KEYBOARD_RATIO: f32 = 0.236;
+/// The height the list is given, and the least one beside the drawn keyboard.
+const LIST_HEIGHT: f32 = 150.0;
+const LEAST_LIST_HEIGHT: f32 = 100.0;
+/// The least width of a dialog with the drawn keyboard: its keys name their commands.
+const LEAST_WIDTH: f32 = 900.0;
+
+/// NTMapp: the dialog's size in a window of `window` points, none for all of it, and whether it draws the keyboard. The
+/// wider the dialog the taller its keyboard, which on a laptop's screen left one row of the list: there the dialog is as
+/// wide as leaves the list some rows, and in a still lower window it does without the keyboard.
+fn fitted(window: egui::Vec2) -> (Option<egui::Vec2>, bool) {
+    let room = window.y - REST_HEIGHT;
+    let width = ((room - LIST_HEIGHT) / KEYBOARD_RATIO).max(LEAST_WIDTH);
+    let keyboard = room - width.min(window.x) * KEYBOARD_RATIO >= LEAST_LIST_HEIGHT;
+    ((keyboard && width < window.x).then(|| egui::vec2(width, window.y)), keyboard)
+}
+
 /// Opens the dialog (Edit ▸ Keyboard Shortcuts…) over copies of the session's keymap and sets.
 pub(crate) fn open(app: &mut FilmcraftApp, ctx: &egui::Context) -> Result<Value, String> {
     let (keymap, profiles, builtins) = app.session.shortcuts.editing_copy();
-    let dialog = HostedShortcuts::new(keymap).sets(profiles, builtins).options(options()).automation_key("shortcuts");
+    let options = options().with(|o| (o.size, o.keyboard) = fitted(ctx.content_rect().size()));
+    let dialog = HostedShortcuts::new(keymap).sets(profiles, builtins).options(options).automation_key("shortcuts");
     super::dialogs::host(ctx).with(|host| {
         host.open(dialog);
     });
