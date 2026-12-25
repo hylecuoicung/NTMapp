@@ -9,6 +9,7 @@
 
 use craft::behavior::kurbo::Vec2;
 use photocraft_doc::DocId;
+use photocraft_engine::jobs::{JobEvent, JobId, JobOutcome};
 use serde_json::Value;
 
 use crate::PhotocraftApp;
@@ -156,6 +157,46 @@ pub(crate) fn arrow_key(app: &mut PhotocraftApp, toward: Vec2, far: bool) -> boo
         crate::puppet_ui::nudge_selected(app, toward, far);
     }
     true
+}
+
+/// A committed warp whose job still runs, with what was placed.
+pub(super) struct Applying {
+    job: JobId,
+    document: DocId,
+    puppet: Option<crate::puppet_ui::PuppetSession>,
+    perspective: Option<crate::perspective_ui::PerspSession>,
+}
+
+/// Takes what the command of a commit answered: a refused warp stays open. In the desktop app the command is a background
+/// job, which is where the engine meets a locked layer, so the warp is kept until that has ended ([`on_job_event`]).
+pub(crate) fn committed(
+    app: &mut PhotocraftApp,
+    reply: &Result<Value, String>,
+    document: DocId,
+    puppet: Option<crate::puppet_ui::PuppetSession>,
+    perspective: Option<crate::perspective_ui::PerspSession>,
+) {
+    let warp = &mut app.distort;
+    match reply.as_ref().map(crate::jobs_ui::pending_job) {
+        Err(_) => (warp.puppet, warp.perspective) = (puppet, perspective),
+        Ok(Some(job)) => warp.applying.push(Applying { job, document, puppet, perspective }),
+        Ok(None) => {}
+    }
+}
+
+/// The job of a committed warp ended: failed or cancelled opens the warp again with what was placed, unless its document
+/// is no longer at the front or something else was opened on it meanwhile.
+pub(crate) fn on_job_event(app: &mut PhotocraftApp, e: &JobEvent) {
+    let Some(at) = app.distort.applying.iter().position(|a| a.job == e.id) else { return };
+    let Applying { document, puppet, perspective, .. } = app.distort.applying.swap_remove(at);
+    let taken = app.distort.active()
+        || app.ui.transform.is_some()
+        || app.ui.text_edit.is_some()
+        || crate::crop_ui::pending(app)
+        || super::modal_workspace(app).is_some();
+    if !matches!(e.outcome, JobOutcome::Done(_)) && super::on_doc(app, document) && !taken {
+        (app.distort.puppet, app.distort.perspective) = (puppet, perspective);
+    }
 }
 
 /// Enter commits the open warp and Escape drops it, as the options bar's check mark and cancel button do.

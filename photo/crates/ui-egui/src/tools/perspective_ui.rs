@@ -123,9 +123,8 @@ pub fn begin(app: &mut PhotocraftApp, _ctx: &egui::Context, command: &str) -> Re
 pub fn commit(app: &mut PhotocraftApp) {
     let Some(s) = app.distort.perspective.take() else { return };
     let Some(planes) = s.warp.result() else { return };
-    if app.run(&s.command, json!({"planes": to_algo(planes), "layer": s.layer.0})).is_err() {
-        app.distort.perspective = Some(s);
-    }
+    let reply = app.run(&s.command, json!({"planes": to_algo(planes), "layer": s.layer.0}));
+    crate::distort_ui::open_warp::committed(app, &reply, s.document, None, Some(s));
 }
 
 /// Control channel: `edit.perspectiveWarp {"ui": {...}}` while the mode is active.

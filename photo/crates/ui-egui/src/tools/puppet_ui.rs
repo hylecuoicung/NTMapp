@@ -533,9 +533,8 @@ pub fn commit(app: &mut PhotocraftApp) {
     let Some(pins) = s.warp.result() else { return };
     let mut params = serde_json::to_value(warp_of(pins, s.warp.options())).unwrap_or_default();
     params["layer"] = json!(s.layer.0);
-    if app.run(&s.command, params).is_err() {
-        app.distort.puppet = Some(s);
-    }
+    let reply = app.run(&s.command, params);
+    crate::distort_ui::open_warp::committed(app, &reply, s.document, Some(s), None);
 }
 
 /// Control channel: `edit.puppetWarp {"ui": {...}}` while the mode is active.
