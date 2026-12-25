@@ -40,6 +40,14 @@ pub(crate) struct Started {
     message: Option<egui::Id>,
 }
 
+impl Started {
+    /// The queue's export `item` is tried again: its end is told anew, though one refused as it starts
+    /// has no job to tell the tries apart by.
+    pub(super) fn retried(&mut self, item: u64) {
+        self.queue.retain(|(told, _)| *told != item);
+    }
+}
+
 /// A job that failed, or whose footage was not all there.
 #[derive(Clone, Debug)]
 struct Ended {

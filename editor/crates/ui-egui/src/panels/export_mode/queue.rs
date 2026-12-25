@@ -82,10 +82,13 @@ pub(super) fn queue_column(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
             RenderQueueEvent::ClearFinished => Some(("export.queue.clear", json!({}))),
             _ => None,
         };
-        if let Some((command, params)) = action
-            && let Err(e) = app.session.execute(command, params)
-        {
-            app.ui.status = e.to_string();
+        if let Some((command, params)) = action {
+            // NTMapp: one tried again may be refused again as it starts
+            let retried = params["id"].as_u64().filter(|_| command == "export.queue.retry");
+            match app.session.execute(command, params) {
+                Ok(_) => retried.into_iter().for_each(|id| app.ui.export.started.retried(id)),
+                Err(e) => app.ui.status = e.to_string(),
+            }
         }
     }
 }

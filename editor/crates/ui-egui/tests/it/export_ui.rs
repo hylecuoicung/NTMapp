@@ -448,6 +448,23 @@ fn an_export_that_fails_or_is_refused_says_why() {
     set(&mut d, folder);
     d.click("export.button");
     assert!(d.has("export.failed.ok") && !d.has("export.replace.ok"), "{}", d.app().ui.status);
+    d.ok("ui.key", json!({"key": "Enter"}));
+    d.frames(3);
+    // queued before its file came into the project, it is refused as it starts, and says so at each try
+    let late = d.path("late.wav");
+    d.exec("export.queue.add", json!({"path": late, "format": "wav", "range": "custom", "startSeconds": 0, "endSeconds": 0.25}));
+    std::fs::copy(&file, &late).unwrap();
+    d.exec("file.import", json!({"paths": [late]}));
+    d.frames(2);
+    let item = d.queue()[0]["id"].as_u64().unwrap();
+    for button in ["export.queue.start".to_string(), format!("export.queue.item.{item}.retry")] {
+        d.click(&button);
+        d.wait_until("the queue's message", |d| d.has("export.failed.ok"));
+        assert_eq!((&d.queue()[0]["status"], &d.queue()[0]["job"]), (&json!("failed"), &json!(null)), "{button}");
+        d.ok("ui.key", json!({"key": "Enter"}));
+        d.frames(3);
+        assert!(!d.has("export.failed.ok"), "{button}");
+    }
 }
 
 /// A preset favourited after Quick Export was opened and closed is in its list when it opens again, as the popup is
