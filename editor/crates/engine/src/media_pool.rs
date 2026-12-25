@@ -1418,6 +1418,9 @@ impl MediaSource for UnsupportedAsSlate {
     fn still_orientation(&self) -> image::metadata::Orientation {
         self.inner.still_orientation()
     }
+    fn cut_short(&self) -> Option<filmcraft_time::Tick> {
+        self.inner.cut_short()
+    }
     fn audio_stream(&self, stream: usize, start: i64, frames: usize, sample_rate: u32) -> filmcraft_media::Result<AudioBuffer> {
         self.inner.audio_stream(stream, start, frames, sample_rate)
     }
@@ -1491,6 +1494,9 @@ impl MediaSource for DamagedAsSlate {
     /// shows, never the picture's own geometry.
     fn still_orientation(&self) -> image::metadata::Orientation {
         self.inner.still_orientation()
+    }
+    fn cut_short(&self) -> Option<filmcraft_time::Tick> {
+        self.inner.cut_short()
     }
     fn audio_stream(&self, stream: usize, start: i64, frames: usize, sample_rate: u32) -> filmcraft_media::Result<AudioBuffer> {
         self.inner.audio_stream(stream, start, frames, sample_rate)

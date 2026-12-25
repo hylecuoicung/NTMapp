@@ -313,6 +313,11 @@ pub trait MediaSource: Send + Sync {
     fn reel(&self) -> Option<String> {
         None
     }
+    /// NTMapp: how much of the movie its file has lost at the end, when the file was cut short (a copy
+    /// from a card or a download that stopped). [`Self::info`] has the length of what is left.
+    fn cut_short(&self) -> Option<filmcraft_time::Tick> {
+        None
+    }
 }
 
 /// Longest reel name kept, in characters (a damaged file can name one of any size).

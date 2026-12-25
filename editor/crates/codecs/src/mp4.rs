@@ -94,6 +94,8 @@ pub struct Mp4Source {
     audios: Vec<Mp4Audio>,
     /// The reel named by the `tmcd` track ([`timecode_reel`]).
     reel: Option<String>,
+    /// NTMapp: what the file has lost at its end ([`MediaSource::cut_short`]).
+    lost: Option<Tick>,
     /// Video samples the file holds ([`samples_held`]): the track ends after them.
     video_held: usize,
     /// When the file lost video samples: the ones it holds in presentation order, which the frame
@@ -470,6 +472,7 @@ impl Mp4Source {
             Some(t) => Some((t, video_held, t.edit_offset)),
             None => audios.first().and_then(|a| Some((file.tracks.get(a.track)?, a.held, a.offset))),
         };
+        let mut lost = None;
         if let Some((t, held, offset)) = timing
             && let Some(end) = held_end(t, held, offset)
         {
@@ -480,6 +483,7 @@ impl Mp4Source {
             if !t.samples.get(..held).unwrap_or_default().iter().any(|s| s.pts.saturating_add(offset) >= 0) {
                 return Err(CodecError::Container("the file was cut short before the part it plays".into()));
             }
+            lost = (end < info.duration).then(|| info.duration - end);
             info.duration = info.duration.min(end);
         }
         let video_cut_order = vtrack.and_then(|i| file.tracks.get(i)).filter(|t| video_held < t.samples.len()).map(|t| {
@@ -499,6 +503,7 @@ impl Mp4Source {
             video_held,
             video_cut_order,
             reel,
+            lost,
         })
     }
 
@@ -614,6 +619,10 @@ impl MediaSource for Mp4Source {
 
     fn reel(&self) -> Option<String> {
         self.reel.clone()
+    }
+
+    fn cut_short(&self) -> Option<Tick> {
+        self.lost
     }
 
     fn video_frame(&self, req: FrameRequest) -> Result<Arc<VideoFrame>, MediaError> {
@@ -1323,6 +1332,8 @@ mod corrupt_audio_tests {
         let third = super::Mp4Source::open("whole.m4a", whole.clone().into()).unwrap().file.tracks[0].samples[2].offset;
         let source = super::Mp4Source::open("cut.m4a", whole[..third as usize + 1].to_vec().into()).unwrap();
         assert_eq!(source.audios[0].held, 2);
+        assert_eq!(source.cut_short(), Some(filmcraft_time::Tick::from_rational(1024, 1, 48_000)), "the third packet is lost");
+        assert_eq!(super::Mp4Source::open("whole.m4a", whole.clone().into()).unwrap().cut_short(), None);
         let crossing = source.audio(1300, 256, rate).unwrap();
         let isolated = source.audio(1424, 132, rate).unwrap();
         assert!(isolated.channels[0].iter().any(|v| v.abs() > 0.001), "the second packet stops where the lost one would start");
