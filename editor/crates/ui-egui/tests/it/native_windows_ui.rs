@@ -695,10 +695,13 @@ fn space_and_arrows_work_after_a_click_on_a_clip_in_a_floating_timeline() {
     let mut d = Driver::new(5);
     open_demo_sequence(&mut d);
     d.float("Timeline", [900.0, 120.0, 680.0, 420.0]);
-    let clip = d.app().session.active_sequence().unwrap().video_tracks[0].items[0].id;
-    let at = rect(&d.element(&format!("timeline.clip.{}", clip.0))).center();
+    let sequence = d.app().session.active_sequence().unwrap();
+    let clip = sequence.video_tracks[0].items[0].clone();
+    // Linked Selection is on, so the click takes the clip's sound along.
+    let sound = sequence.audio_tracks[0].items.iter().find(|item| item.link.is_some() && item.link == clip.link).expect("the demo clip has its sound").id;
+    let at = rect(&d.element(&format!("timeline.clip.{}", clip.id.0))).center();
     click_in(&mut d, true, at);
-    assert_eq!(d.app().session.state.selection, vec![clip], "premise: the click is on the clip");
+    assert_eq!(d.app().session.state.selection, vec![clip.id, sound], "premise: the click is on the clip");
     for key in [egui::Key::Space, egui::Key::ArrowLeft, egui::Key::ArrowRight] {
         assert_key(&mut d, true, key, false);
     }

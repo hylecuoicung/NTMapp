@@ -295,6 +295,7 @@ pub struct FilmcraftApp {
     pub(crate) history_prompt: Option<craft::ui::dialog::DialogId>,
     /// The open hosted forms.
     pub(crate) forms: panels::command_forms::OpenForms,
+    pub(crate) arrow_controls: app::clicked_keys::ArrowControls,
     /// The mask pen in progress.
     pub(crate) mask_pen: Option<panels::masks::MaskPen>,
     /// The armed eyedropper.

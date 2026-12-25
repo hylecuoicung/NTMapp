@@ -94,6 +94,31 @@ fn program_export_ignores_source_focus_and_imports_the_saved_still() {
     std::fs::remove_dir(folder).unwrap();
 }
 
+/// NTMapp: Enter exports, as the window comes up and after a click on its check box.
+#[test]
+fn enter_exports_the_frame() {
+    for clicked in [false, true] {
+        let mut d = Driver::new();
+        let folder = std::env::temp_dir().join(format!("fc-enter-frame-ui-{}-{clicked}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        d.app().session.path = Some(folder.join("project.ntm").to_string_lossy().into_owned());
+        d.ok("ui.menu.invoke", json!({"id":"file.exportFrame", "params":{"monitor":"program"}}));
+        d.frames(3);
+        if clicked {
+            let [x, y, w, h] = d.expect_rect("exportFrame.import");
+            d.ok("ui.click", json!({"x": x + w / 2.0, "y": y + h / 2.0}));
+            d.frames(2);
+        }
+        d.ok("ui.key", json!({"key":"Enter"}));
+        d.frames(3);
+        let path = folder.join("Program clip.png");
+        assert!(path.exists(), "clicked: {clicked}: {}", d.app().ui.status);
+        assert!(!d.has("exportFrame.name"), "clicked: {clicked}: the window closes");
+        drop(d);
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+}
+
 #[test]
 fn focused_source_command_captures_the_frame_and_save_cancel_keeps_the_dialog() {
     let mut d = Driver::new();
