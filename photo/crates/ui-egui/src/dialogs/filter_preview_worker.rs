@@ -29,6 +29,19 @@ struct Running {
 
 type Task = (JobCtx, egui::Context, SyncSender<Result<Computed, String>>, Box<dyn FnOnce(&JobCtx) -> Computed + Send + 'static>);
 
+// NTMapp: from upstream #22278.
+/// The previews' own rayon pool, one thread short of the machine. A filter running on the global pool kept every
+/// thread busy, so the UI thread's own parallel work (the dialog pane's display conversion) waited behind it on each
+/// frame and pins and sliders barely moved during a Blur Gallery drag. `None` when the pool can't be built: the
+/// preview then runs on the global pool.
+fn preview_pool() -> Option<&'static rayon::ThreadPool> {
+    static POOL: std::sync::LazyLock<Option<rayon::ThreadPool>> = std::sync::LazyLock::new(|| {
+        let threads = std::thread::available_parallelism().map_or(1, |n| n.get().saturating_sub(1).max(1));
+        rayon::ThreadPoolBuilder::new().num_threads(threads).thread_name(|i| format!("filter-preview-{i}")).build().ok()
+    });
+    POOL.as_ref()
+}
+
 #[derive(Default)]
 pub(crate) struct Worker {
     running: Option<Running>,
@@ -51,7 +64,11 @@ impl Worker {
                 .name("filter-preview".into())
                 .spawn(move || {
                     while let Ok((work, ctx, tx, compute)) = task_rx.recv() {
-                        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| compute(&work))).map_err(|_| "Filter preview failed".to_string());
+                        let run = || match preview_pool() {
+                            Some(pool) => pool.install(|| compute(&work)),
+                            None => compute(&work),
+                        };
+                        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)).map_err(|_| "Filter preview failed".to_string());
                         let _ = tx.send(result);
                         ctx.request_repaint();
                     }
@@ -82,7 +99,7 @@ impl Worker {
 
     /// The dialog wants `latest` at time `now_ms`. Once that request has been unchanged for
     /// [`SETTLE_MS`], a running preview for anything else is cancelled, so it stops at its next
-    /// check and the latest can start (the caller discards its result). While the request keeps
+    /// check and the latest can start (`poll` discards its result). While the request keeps
     /// changing (a slider drag) the running preview is left to finish and be shown.
     pub fn supersede(&mut self, latest: &FilterPreviewKey, now_ms: f64) {
         let since = match &self.latest {
@@ -108,8 +125,14 @@ impl Worker {
             Err(TryRecvError::Empty) => return None,
             Err(TryRecvError::Disconnected) => Err("Filter preview worker disconnected".to_string()),
         };
-        let key = self.running.take()?.key;
-        Some((key, result))
+        let running = self.running.take()?;
+        // NTMapp: from upstream commit 84d87e5c13. A cancelled preview's result is discarded: a cancelled run (Preview
+        // turned off and on again, a stale value) reports no result, and stored under its key that would stop the
+        // same request from computing again.
+        if running.job.cancelled() {
+            return None;
+        }
+        Some((running.key, result))
     }
 }
 
@@ -244,8 +267,13 @@ mod tests {
         worker.supersede(&key(1, 0, 128), 1048.0 + SETTLE_MS);
         assert!(job.cancelled());
         release.send(()).unwrap();
-        let (finished, _) = finish(&mut worker);
-        assert_eq!(finished, key(1, 0, 8));
+        // The canvas never shows a cancelled preview: it is discarded.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while worker.busy() {
+            assert!(worker.poll().is_none(), "the cancelled stale preview is discarded");
+            assert!(std::time::Instant::now() < deadline, "the stale preview did not stop");
+            std::thread::yield_now();
+        }
         // A running preview for the settled request itself is never cancelled.
         let (send_job, job) = std::sync::mpsc::channel();
         worker
@@ -258,5 +286,73 @@ mod tests {
         worker.supersede(&key(1, 0, 128), 99_999.0);
         assert!(!job.cancelled());
         let _ = finish(&mut worker);
+    }
+
+    /// Preview off while a preview computes cancels it (`discard_closed`); turned on again with the
+    /// same values, the canvas asks for the same request. The cancelled run's empty result must not
+    /// come back as that request's preview, or nothing computes it again.
+    #[test]
+    fn a_cancelled_preview_is_discarded_so_the_same_request_runs_again() {
+        let mut worker = Worker::default();
+        let (send_job, job) = std::sync::mpsc::channel();
+        let (release, wait) = std::sync::mpsc::channel::<()>();
+        worker
+            .start(key(1, 0, 8), Default::default(), move |ctx| {
+                send_job.send(ctx.clone()).unwrap();
+                let _ = wait.recv_timeout(std::time::Duration::from_secs(5));
+                // As the canvas's job does: a cancelled run reports no result.
+                Computed { result: None, ms: 0.0 }
+            })
+            .unwrap();
+        let job = job.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+        worker.running.as_ref().unwrap().job.cancel();
+        assert!(job.cancelled());
+        release.send(()).unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while worker.busy() {
+            assert!(worker.poll().is_none(), "a cancelled preview's result is discarded");
+            assert!(std::time::Instant::now() < deadline, "the cancelled preview did not stop");
+            std::thread::yield_now();
+        }
+        assert!(worker.start(key(1, 0, 8), Default::default(), |_| Computed { result: None, ms: 0.0 }).unwrap());
+        assert_eq!(finish(&mut worker).0, key(1, 0, 8), "the same request computes again");
+    }
+
+    /// NTMapp: a filter keeps every thread of the pool it runs on busy. The window draws with parallel work of its own
+    /// (the dialog's small picture), which must not stand behind the preview.
+    #[test]
+    fn a_running_preview_leaves_the_windows_parallel_work_alone() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let limit = std::time::Duration::from_secs(30);
+        let mut worker = Worker::default();
+        let released = std::sync::Arc::new(AtomicBool::new(false));
+        let hold = released.clone();
+        let (busy, threads) = std::sync::mpsc::channel();
+        worker
+            .start(key(1, 0, 8), Default::default(), move |_| {
+                rayon::broadcast(|pool| {
+                    let _ = busy.send(pool.num_threads());
+                    let deadline = std::time::Instant::now() + limit * 2;
+                    while !hold.load(Ordering::Acquire) && std::time::Instant::now() < deadline {
+                        std::thread::sleep(std::time::Duration::from_millis(1));
+                    }
+                });
+                Computed { result: None, ms: 0.0 }
+            })
+            .unwrap();
+        // Every thread of the preview's pool is held now.
+        let count = threads.recv_timeout(limit).unwrap();
+        for _ in 1..count {
+            threads.recv_timeout(limit).unwrap();
+        }
+        let (drawn, window) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            rayon::join(|| (), || ());
+            let _ = drawn.send(());
+        });
+        let waited = window.recv_timeout(limit);
+        released.store(true, Ordering::Release);
+        assert!(waited.is_ok(), "the window's work waited for the preview to end");
+        assert!(finish(&mut worker).1.is_ok());
     }
 }

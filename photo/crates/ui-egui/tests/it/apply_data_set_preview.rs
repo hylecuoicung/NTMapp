@@ -437,7 +437,8 @@ fn saving_while_previewing_writes_the_document_itself() {
     };
     let (mut a, l) = app_with(services);
     let dir = std::env::temp_dir().join(format!("pc-apply-data-set-preview-{}-save", std::process::id()));
-    a.session.active_mut().unwrap().path = Some(dir.join("own.psd").to_string_lossy().into_owned());
+    // NTMapp: a PSD has no place for data sets, so File › Save on one asks for another format.
+    a.session.active_mut().unwrap().path = Some(dir.join("own.pcraft").to_string_lossy().into_owned());
     a.run("layer.new.layer", json!({"name": "Work"})).unwrap();
     // A save writes the document's mask overlay in; take it up front so `before` carries it too.
     let index = a.session.active_index().unwrap();

@@ -115,6 +115,25 @@ fn filters_without_a_psd_form_come_back_from_the_file() {
     }
 }
 
+/// A raw develops with the transfer curve of its ProPhoto picture. Without it the reopened filter would show other tones
+/// at its next render. The filter is an ordinary one to everybody, so the save has nothing to say about it.
+#[test]
+fn a_camera_raw_filter_keeps_its_transfer_curve() {
+    let filters = vec![filter("filter.cameraRaw", json!({"shadows": 40, "encodingGamma": 1.8})), filter("filter.blur.gaussianBlur", json!({"radius": 2.0}))];
+    for extension in ["psd", "tif"] {
+        let doc = document(filters.clone());
+        let saved = export(&doc, extension, &ExportOptions { tiff_layers: true, ..Default::default() }).unwrap();
+        assert!(!saved.warnings.iter().any(|w| w.contains("cameraRaw")), "{extension}: {:?}", saved.warnings);
+        assert_eq!(psd_losses(&doc, &str::to_owned), Vec::<String>::new(), "{extension}");
+        let others = standard(&record(extension, &saved.bytes));
+        assert_eq!((others.len(), others[0].params["shadows"].as_f64()), (2, Some(40.0)), "{extension}: other programs find both filters");
+        let back = open(extension, &saved.bytes);
+        assert_eq!(smart(&back).smart_filters[0].params, filters[0].params, "{extension}");
+        assert_eq!(smart(&back).smart_filters[1].params["radius"], json!(2.0), "{extension}");
+        assert_eq!(smart(&open(extension, &save(&back, extension))).smart_filters, smart(&back).smart_filters, "{extension}: saved again");
+    }
+}
+
 #[test]
 fn an_edited_stack_replaces_the_files_block() {
     let reopen = |doc: &Document| open("psd", &save(doc, "psd"));

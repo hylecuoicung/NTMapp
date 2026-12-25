@@ -1864,6 +1864,9 @@ pub(crate) fn preview_source_revisions(session: &photocraft_engine::Session, com
 pub struct FilterPreview {
     pub key: FilterPreviewKey,
     pub result: Option<Arc<Document>>,
+    // NTMapp: from upstream #21656.
+    /// The canvas composite, handed to the dialog pane once on its next paint.
+    pub(crate) pane_composite: Option<photocraft_compose::Buffer>,
     /// OK was pressed and the filter runs as a background job: the preview stays on screen until
     /// the job lands, so the canvas doesn't flash the unfiltered image in between.
     pub committing: bool,
