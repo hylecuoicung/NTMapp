@@ -1,0 +1,333 @@
+//! NTMapp: every window, dialog and panel of the app at the sizes of small laptop screens.
+//!
+//! The staff cuts on ordinary laptops of 1366x768 and 1920x1080 pixels, many with Windows at 125 or 150 %. At each of
+//! these sizes a dialog has to lie inside the window with its default button and its Cancel or Close in reach, Enter has
+//! to run the one and Esc the other, and every control of a panel has to show or to come into view with the wheel. A test
+//! goes through its whole list and fails once, with every fault it found: the window, its size, the control and its place.
+//!
+//! No dialog of the app opens an OS window of its own; only a panel taken out of the main window does, which
+//! [`floated`] checks against the work area of a laptop's screen.
+//!
+//! [`pictures`] checks nothing: with `NTM_PICTURES=<folder>` set it draws every case into that folder.
+
+mod cases;
+mod dialogs;
+mod floated;
+mod keys;
+mod look;
+mod menus;
+mod pictures;
+mod workspaces;
+
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::Path;
+use std::sync::Arc;
+use std::sync::mpsc::channel;
+
+use craft::host::ScriptedFiles;
+use egui::{Pos2, Vec2, vec2};
+use egui_kittest::HarnessBuilder;
+use filmcraft_engine::Session;
+use filmcraft_ui_egui::FilmcraftApp;
+use filmcraft_ui_egui::framework::{self, HostServices};
+use serde_json::{Value, json};
+
+use crate::support::{Drive, builder, driver, start};
+use look::Look;
+
+/// A window size in points, and the scale Windows shows the points at.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Size {
+    width: f32,
+    height: f32,
+    scale: f32,
+}
+
+impl Size {
+    const fn new(width: f32, height: f32, scale: f32) -> Self {
+        Self { width, height, scale }
+    }
+}
+
+impl std::fmt::Display for Size {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}x{}@{}", self.width, self.height, self.scale)
+    }
+}
+
+/// The app's window filling the laptops in use: 1366x768 at 100 and at 125 %, 1920x1080 at 125 and at 150 %.
+const SIZES: [Size; 4] = [Size::new(1366.0, 700.0, 1.0), Size::new(1093.0, 560.0, 1.25), Size::new(1536.0, 800.0, 1.25), Size::new(1280.0, 660.0, 1.5)];
+/// 1366x768 at 150 %: told with the pictures, never failed.
+const EXTREME: Size = Size::new(911.0, 460.0, 1.5);
+/// A desktop window, for what has to be set up with the pointer before the window gets small.
+const ROOMY: Size = Size::new(1600.0, 980.0, 1.0);
+
+driver! {
+    /// The app in a window of a laptop's size, with a folder of its own for the files it writes.
+    Laptop { dir: tempfile::TempDir, files: Arc<ScriptedFiles> };
+    const CLICK_SETTLE: usize = 3;
+}
+
+impl Laptop {
+    /// The app on the session `session` makes in a folder of its own.
+    fn on(session: fn(&Path) -> Session, b: HarnessBuilder<FilmcraftApp>, size: Size) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let mut session = session(dir.path());
+        // the folders the app would look for in the user's own ones
+        let shown = dir.path().join("Footage");
+        std::fs::create_dir_all(&shown).unwrap();
+        session.prefs.media_browser.last_dir = shown.to_string_lossy().into_owned();
+        session.prefs.general.new_project_folder = dir.path().to_string_lossy().into_owned();
+        // every file picker answers Cancel
+        let files = Arc::new(ScriptedFiles::new());
+        let installed = files.clone();
+        let (tx, rx) = channel();
+        // the languages in Settings are written in their own letters, which the fonts of the tests don't all have
+        let b = b.allow_missing_glyphs().with_size(vec2(size.width, size.height)).with_pixels_per_point(size.scale);
+        let harness = b.build_eframe(move |cc| {
+            let services = HostServices { files: installed, ..HostServices::headless() };
+            framework::install_headless_with(&cc.egui_ctx, Arc::new(craft::window::system::NoWindows), services);
+            FilmcraftApp::new(session, &cc.egui_ctx).with_control(rx)
+        });
+        let mut d = Self { harness, tx, dir, files };
+        // set after the start, which reads the theme of the whole suite for an app that keeps its preferences
+        let preferences = d.dir.path().join("preferences.json");
+        d.app().session.prefs_path = Some(preferences);
+        start(d)
+    }
+
+    /// The demo project in a window of `size`.
+    fn demo(size: Size) -> Self {
+        Self::on(cases::demo, builder(), size)
+    }
+
+    fn look(&self) -> Look {
+        Look::at(&self.harness)
+    }
+
+    /// Gives the window another size and scale, as moving it to another laptop's screen would.
+    fn resize(&mut self, size: Size) {
+        self.harness.set_size(vec2(size.width, size.height));
+        self.harness.input_mut().viewports.entry(egui::ViewportId::ROOT).or_default().native_pixels_per_point = Some(size.scale);
+        self.frames(4);
+    }
+
+    /// Turns the wheel with the pointer at `at`, moving what is under it by `by`.
+    fn wheel(&mut self, at: Pos2, by: Vec2) {
+        self.ok("ui.scroll", json!({"x": at.x, "y": at.y, "dx": by.x, "dy": by.y}));
+        self.frames(3);
+    }
+
+    /// Takes the pointer out of the window, with the tooltip it left.
+    fn rest_pointer(&mut self) {
+        self.harness.input_mut().events.push(egui::Event::PointerGone);
+        self.frames(2);
+    }
+
+    fn press(&mut self, key: &str) {
+        self.ok("ui.key", json!({"key": key}));
+        self.frames(3);
+    }
+
+    fn click_at(&mut self, at: Pos2) {
+        self.ok("ui.click", json!({"x": at.x, "y": at.y}));
+        self.frames(3);
+    }
+
+    /// Stops the work a pressed button started, so it does not run on after its test.
+    fn stop_jobs(&mut self) {
+        for job in &self.app().session.jobs {
+            job.progress.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+
+    /// The project as a file would hold it and the steps to undo: what a cancelled dialog must leave alone.
+    fn document(&mut self) -> (Value, usize) {
+        let session = &self.app().session;
+        (serde_json::to_value(&*session.project).unwrap(), session.history.undo.len())
+    }
+}
+
+/// Runs one case of a list; a panic in it is one more fault rather than the end of the list.
+fn guarded(what: &str, run: impl FnOnce() -> Vec<String>) -> Vec<String> {
+    catch_unwind(AssertUnwindSafe(run)).unwrap_or_else(|panic| {
+        let said = panic.downcast_ref::<String>().cloned().or_else(|| panic.downcast_ref::<&str>().map(|text| (*text).to_owned()));
+        vec![format!("{what}: stopped: {}", said.unwrap_or_default())]
+    })
+}
+
+/// Fails once with everything the sweep found.
+fn report(faults: &[String]) {
+    assert!(faults.is_empty(), "{} faults:\n{}", faults.len(), faults.join("\n"));
+}
+
+#[test]
+fn laptop_dialogs_of_clips() {
+    report(&dialogs::sweep(&cases::clips()));
+}
+
+#[test]
+fn laptop_dialogs_of_the_project() {
+    report(&dialogs::sweep(&cases::project()));
+}
+
+#[test]
+fn laptop_dialogs_of_media_files() {
+    report(&dialogs::sweep(&cases::media()));
+}
+
+#[test]
+fn laptop_dialogs_of_sequences() {
+    report(&dialogs::sweep(&cases::sequences()));
+}
+
+#[test]
+fn laptop_dialogs_of_texts_and_markers() {
+    report(&dialogs::sweep(&cases::text()));
+}
+
+#[test]
+fn laptop_dialogs_of_effects() {
+    report(&dialogs::sweep(&cases::effects()));
+}
+
+#[test]
+fn laptop_dialogs_of_settings() {
+    report(&dialogs::sweep(&cases::settings()));
+}
+
+#[test]
+fn laptop_dialogs_of_exports() {
+    report(&dialogs::sweep(&cases::exports()));
+}
+
+#[test]
+fn laptop_dialogs_of_the_app() {
+    report(&dialogs::sweep(&cases::prompts()));
+}
+
+/// Every menu command that asks something first, as the `…` of its name says, is a case of the sweep.
+#[test]
+fn laptop_dialogs_are_all_in_the_sweep() {
+    report(&cases::missing());
+}
+
+#[test]
+fn laptop_keys_in_dialogs_of_clips() {
+    report(&keys::sweep(&cases::clips()));
+}
+
+#[test]
+fn laptop_keys_in_dialogs_of_the_project() {
+    report(&keys::sweep(&cases::project()));
+}
+
+#[test]
+fn laptop_keys_in_dialogs_of_media_and_sequences() {
+    report(&keys::sweep(&[cases::media(), cases::sequences()].concat()));
+}
+
+#[test]
+fn laptop_keys_in_dialogs_of_texts_and_effects() {
+    report(&keys::sweep(&[cases::text(), cases::effects()].concat()));
+}
+
+#[test]
+fn laptop_keys_in_settings() {
+    report(&keys::sweep(&cases::settings()));
+}
+
+#[test]
+fn laptop_keys_in_dialogs_of_exports_and_the_app() {
+    report(&keys::sweep(&[cases::exports(), cases::prompts()].concat()));
+}
+
+#[test]
+fn laptop_space_plays_after_every_dialog() {
+    report(&keys::space_after(&[cases::clips(), cases::sequences(), cases::settings()].concat()));
+}
+
+#[test]
+fn laptop_keys_on_other_pages_leave_the_timeline_alone() {
+    report(&keys::on_other_pages());
+}
+
+#[test]
+fn laptop_panels_of_cutting_workspaces() {
+    report(&workspaces::sweep(&["Editing", "Assembly", "Vertical"]));
+}
+
+#[test]
+fn laptop_panels_of_colour_and_effect_workspaces() {
+    report(&workspaces::sweep(&["Color", "Effects"]));
+}
+
+#[test]
+fn laptop_panels_of_sound_and_text_workspaces() {
+    report(&workspaces::sweep(&["Audio", "Captions and Graphics", "Lined Script"]));
+}
+
+#[test]
+fn laptop_panels_of_other_workspaces() {
+    report(&workspaces::sweep(&["Learning", "Review", "All Panels"]));
+}
+
+#[test]
+fn laptop_panels_behind_tabs() {
+    report(&[workspaces::behind_tabs(SIZES[0]), workspaces::behind_tabs(SIZES[1])].concat());
+}
+
+#[test]
+fn laptop_pages() {
+    report(&workspaces::pages());
+}
+
+#[test]
+fn laptop_menus_of_the_menu_bar() {
+    report(&menus::of_the_bar(SIZES[0]));
+}
+
+#[test]
+fn laptop_menus_of_the_menu_bar_at_125_percent() {
+    report(&menus::of_the_bar(SIZES[1]));
+}
+
+#[test]
+fn laptop_menus_of_the_panels() {
+    report(&[menus::of_the_panels(SIZES[0]), menus::of_the_panels(SIZES[1])].concat());
+}
+
+#[test]
+fn laptop_windows_of_floated_panels() {
+    report(&[floated::sweep(1.0), floated::sweep(1.25)].concat());
+}
+
+#[test]
+#[ignore = "draws pictures into $NTM_PICTURES for a person to look at"]
+fn laptop_pictures_of_clip_and_project_dialogs() {
+    pictures::dialogs(&[cases::clips(), cases::project()].concat());
+}
+
+#[test]
+#[ignore = "draws pictures into $NTM_PICTURES for a person to look at"]
+fn laptop_pictures_of_media_and_sequence_dialogs() {
+    pictures::dialogs(&[cases::media(), cases::sequences(), cases::text()].concat());
+}
+
+#[test]
+#[ignore = "draws pictures into $NTM_PICTURES for a person to look at"]
+fn laptop_pictures_of_effect_and_settings_dialogs() {
+    pictures::dialogs(&[cases::effects(), cases::settings()].concat());
+}
+
+#[test]
+#[ignore = "draws pictures into $NTM_PICTURES for a person to look at"]
+fn laptop_pictures_of_export_and_app_dialogs() {
+    pictures::dialogs(&[cases::exports(), cases::prompts()].concat());
+}
+
+#[test]
+#[ignore = "draws pictures into $NTM_PICTURES for a person to look at"]
+fn laptop_pictures_of_workspaces() {
+    pictures::workspaces();
+}
