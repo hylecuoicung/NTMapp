@@ -967,8 +967,44 @@ fn flatten_replaces_with_camera_clips() {
     }
     // linked camera video/audio stay linked
     assert_eq!(q.video_tracks[0].items[1].link, q.audio_tracks[0].items[1].link);
+    let links: std::collections::HashSet<_> = q.video_tracks[0].items.iter().map(|i| i.link.unwrap()).collect();
+    assert_eq!(links.len(), 3, "each cut has a link of its own");
     s.execute("edit.undo", json!({})).unwrap();
     assert_eq!(v1(&s).len(), 3);
+}
+
+/// NTMapp: cuts of one camera brought the same link out of the source sequence, so all of them were one unit.
+#[test]
+fn a_flattened_cut_is_deleted_alone() {
+    // "camera1": the cuts show three cameras over the sound of the first
+    for audio in ["switch", "camera1"] {
+        let (mut s, items, _, _) = mc_session(audio);
+        s.execute("multicam.audioFollowsVideo", json!({"enabled": audio == "switch"})).unwrap();
+        s.execute("multicam.recordStart", json!({"frame": 0})).unwrap();
+        for (camera, frame) in [(2, 20), (1, 40), (2, 60)] {
+            s.execute("multicam.cut", json!({"camera": camera, "frame": frame})).unwrap();
+        }
+        s.execute("multicam.recordStop", json!({"frame": 96})).unwrap();
+        let all: Vec<u64> = s.active_sequence().unwrap().all_tracks().flat_map(|t| t.items.iter().map(|i| i.id.0)).collect();
+        s.execute("timeline.select", json!({"clips": all})).unwrap();
+        s.execute("clip.multicamFlatten", json!({})).unwrap();
+        let q = s.active_sequence().unwrap();
+        let cameras: Vec<ItemId> = q.video_tracks[0].items.iter().map(|i| i.item).collect();
+        assert_eq!(cameras, [items[0], items[1], items[0], items[1]], "{audio}");
+        let cut = q.video_tracks[0].items[0].id;
+        let pictures = |s: &Session| s.active_sequence().unwrap().video_tracks[0].items.len();
+        s.execute("timeline.select", json!({"clips": [cut.0]})).unwrap();
+        let picked = s.state.selection.clone();
+        let q = s.active_sequence().unwrap();
+        assert_eq!(q.video_tracks[0].items.iter().filter(|i| picked.contains(&i.id)).count(), 1, "{audio}: one cut is selected");
+        let sound = q.audio_tracks[0].items.iter().map(|i| i.duration).fold(Tick::ZERO, |a, b| a + b);
+        s.execute("edit.clear", json!({})).unwrap();
+        assert_eq!(pictures(&s), 3, "{audio}: the other cuts stay");
+        if audio == "switch" {
+            let left = s.active_sequence().unwrap().audio_tracks[0].items.iter().map(|i| i.duration).fold(Tick::ZERO, |a, b| a + b);
+            assert_eq!(left, sound - FrameRate::FPS_24.tick_of(20), "only the sound of that cut goes");
+        }
+    }
 }
 
 #[test]

@@ -214,7 +214,9 @@ fn extend_edit(s: &mut Session, next: bool) -> Result<Value> {
                 }
                 continue;
             }
-            for (edge, clips) in [(edit::Edge::Out, clips.iter().filter_map(|c| c.0).collect::<Vec<_>>()), (edit::Edge::In, clips.iter().filter_map(|c| c.1).collect())] {
+            for (edge, clips) in
+                [(edit::Edge::Out, clips.iter().filter_map(|c| c.0).collect::<Vec<_>>()), (edit::Edge::In, clips.iter().filter_map(|c| c.1).collect())]
+            {
                 if clips.is_empty() {
                     continue;
                 }
