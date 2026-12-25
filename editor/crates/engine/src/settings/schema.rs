@@ -137,6 +137,11 @@ const BIN_OPEN: &[(&str, &str)] = &[("openInPlace", "Open in place"), ("openNewT
 
 const PROJECT_OPEN: &[(&str, &str)] = &[("openNewTab", "Open new tab"), ("openNewWindow", "Open in new window")];
 
+/// NTMapp: the keys that change what a double-click opens, as the keyboards of this system name them.
+const WITH_CTRL: &str = if cfg!(target_os = "macos") { "+ Cmd" } else { "+ Ctrl" };
+
+const WITH_ALT: &str = if cfg!(target_os = "macos") { "+ Opt" } else { "+ Alt" };
+
 const THEMES: &[(&str, &str)] = &[("darkest", "Darkest"), ("dark", "Dark"), ("light", "Light")];
 
 pub const APPEARANCE_MODES: &[(&str, &str)] = &[("auto", "Sync with system"), ("dark", "Dark"), ("light", "Light")];
@@ -268,15 +273,15 @@ pub(super) static CATEGORIES: &[Category] = &[
                 "Bins",
                 &[
                     f("general.binsDoubleClick", "Double-click", Kind::Choice(BIN_OPEN), false),
-                    f("general.binsCmdDoubleClick", "+ Cmd", Kind::Choice(BIN_OPEN), false),
-                    f("general.binsOptDoubleClick", "+ Opt", Kind::Choice(BIN_OPEN), false),
+                    f("general.binsCmdDoubleClick", WITH_CTRL, Kind::Choice(BIN_OPEN), false),
+                    f("general.binsOptDoubleClick", WITH_ALT, Kind::Choice(BIN_OPEN), false),
                 ],
             ),
             Row::Group(
                 "Projects",
                 &[
                     f("general.projectsDoubleClick", "Double-click", Kind::Choice(PROJECT_OPEN), false),
-                    f("general.projectsOptDoubleClick", "+ Opt", Kind::Choice(PROJECT_OPEN), false),
+                    f("general.projectsOptDoubleClick", WITH_ALT, Kind::Choice(PROJECT_OPEN), false),
                 ],
             ),
             b("general.showEventIndicator", "Show Event Indicator", false),
