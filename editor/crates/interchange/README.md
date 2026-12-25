@@ -57,7 +57,8 @@ Embedded / consolidated audio (`essence`): `audio_needs` lists the media ranges 
 references (per media item or per clip, with handles); the engine decodes or renders them and
 passes `AudioEssence` (embedded PCM or a written file) back in `MediaOptions`.
 
-Not represented: speed changes and frame holds (exported at 100 % with a report entry),
+Not represented: speed changes and frame holds (exported at 100 % with a report entry), clips that are
+switched off (gaps, with a report entry),
 graphics and synthetic media (gaps), video effects other than transitions, clip
 markers (written to the master mob, so they come back as media markers), OMF video and markers.
 
@@ -138,6 +139,9 @@ OMF carries no video at all.
 - `src/fcpxml.rs` (unit tests): a `<format>` whose `frameDuration` has a zero or negative part (`100/0s`,
   `0/100s`, `-100/2500s`) gets the default frame rate and an `invalid frameDuration` warning in the report
   instead of a zero rate, which made the export divide by zero once the sequence had a start timecode or a marker.
+- `tests/it/premiere_exchange.rs`: what a cut keeps on its way to Premiere Pro and back (speed, reverse,
+  position, scale, nests, channels, mute, track volume), against documents with the elements and numbers of
+  Premiere Pro's own files and with those of our older versions.
 - `tests/it/uncarried_clips.rs`: every format's export report names each graphic clip and adjustment
   layer once, as a warning; a sequence without them reports nothing; what a re-import gives back
   matches the report; the FCP7 XML import names a clip item whose file is not defined.

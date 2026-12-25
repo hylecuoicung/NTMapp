@@ -1,0 +1,4 @@
+# The copies of library crates keep the bytes of their pinned revision on every system.
+/vendor/** -text
+/editor/vendor/** -text
+/photo/vendor/** -text

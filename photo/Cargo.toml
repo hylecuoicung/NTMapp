@@ -374,7 +374,9 @@ vello_common = { git = "https://github.com/storytold/craft-libs", rev = "5645472
 vello_cpu = { git = "https://github.com/storytold/craft-libs", rev = "5645472602bd6021c93542c3706c83d58ee1795d" }
 ecolor = { git = "https://github.com/storytold/egui.git", rev = "c4550042e06a4bb43b2c453464b21e247e295dff" }
 emath = { git = "https://github.com/storytold/egui.git", rev = "c4550042e06a4bb43b2c453464b21e247e295dff" }
-epaint = { git = "https://github.com/storytold/egui.git", rev = "c4550042e06a4bb43b2c453464b21e247e295dff" }
+# NTMapp: a copy with one fix, shared with the editor; ../vendor/epaint/README.md says when it goes. egui takes
+# epaint from its own repository, so the second [patch] below puts the copy in there too.
+epaint = { path = "../vendor/epaint" }
 epaint_default_fonts = { git = "https://github.com/storytold/egui.git", rev = "c4550042e06a4bb43b2c453464b21e247e295dff" }
 egui = { git = "https://github.com/storytold/egui.git", rev = "c4550042e06a4bb43b2c453464b21e247e295dff" }
 egui-winit = { git = "https://github.com/storytold/egui.git", rev = "c4550042e06a4bb43b2c453464b21e247e295dff" }
@@ -386,7 +388,17 @@ egui_system_font_provider = { git = "https://github.com/storytold/egui.git", rev
 eframe = { git = "https://github.com/storytold/egui.git", rev = "c4550042e06a4bb43b2c453464b21e247e295dff" }
 egui_demo_lib = { git = "https://github.com/storytold/egui.git", rev = "c4550042e06a4bb43b2c453464b21e247e295dff" }
 egui_inspection = { git = "https://github.com/storytold/egui.git", rev = "c4550042e06a4bb43b2c453464b21e247e295dff" }
-winit = { git = "https://github.com/storytold/winit.git", rev = "3fd7ae64762f82a73b78bd24f453f82c4291067d" }
+# NTMapp: a copy with one fix, shared with the editor; ../vendor/winit/README.md says when it goes.
+winit = { path = "../vendor/winit" }
+
+[patch."https://github.com/storytold/egui.git"]
+epaint = { path = "../vendor/epaint" }
+
+# NTMapp: single craft-libs crates with fixes from newer revisions; the README.md of each folder lists them and
+# says when it goes.
+[patch."https://github.com/storytold/craft-libs"]
+craft-layers = { path = "vendor/craft-layers" }
+craft-ui-contract = { path = "vendor/craft-ui-contract" }
 
 # NTMapp: the Windows printing calls with fixes that are open upstream; vendor/craft-winprint-gdi/README.md says when
 # it goes.

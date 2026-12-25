@@ -729,3 +729,31 @@ fn absurd_audio_stream_values_export_to_omf_without_overflow() {
         assert!(omf::export(&p, s, &OmfOptions::default()).is_ok(), "{channels} channels");
     }
 }
+
+/// NTMapp: a clip that is switched off plays nothing: it arrived in the sound studio as a normal one.
+/// It is a gap, the clips around it stay where they are, and the report says so.
+#[test]
+fn a_clip_that_is_switched_off_is_a_gap() {
+    let rate = FrameRate::FPS_25;
+    let mut p = Project::new("p");
+    let take = media(&mut p, "/media/take.wav", false, true, rate);
+    let s = sequence(&mut p, "cut", rate, false);
+    let clips = [0, 50, 100].map(|at| clip(&mut p, s, TrackKind::Audio, 0, take, at..at + 50, at));
+    p.sequence_mut(s).unwrap().find_item_mut(clips[1]).unwrap().1.enabled = false;
+    let mut expected = structure(&p, s, TrackKind::Audio);
+    expected[0].clips.remove(1);
+
+    let opts = ImportOptions { base_dir: Some("/proj".into()), ..Default::default() };
+    let (aaf, said) = aaf::export(&p, s, &AafOptions::default()).unwrap();
+    let back = aaf::import(&aaf, &opts).unwrap().0;
+    assert_eq!(structure(&back.project, only_seq(&back), TrackKind::Audio), expected, "{said}");
+    assert!(said.mentions("switched off"), "{said}");
+    let (omf, said) = omf::export(&p, s, &OmfOptions::default()).unwrap();
+    let back = omf::import(&omf, &opts).unwrap().0;
+    let spans: Vec<_> = back.project.sequence(only_seq(&back)).unwrap().audio_tracks[0].items.iter().map(|c| (c.start, c.duration)).collect();
+    assert_eq!(spans, [(Tick::ZERO, rate.tick_of(50)), (rate.tick_of(100), rate.tick_of(50))], "{said}");
+    assert!(said.mentions("switched off"), "{said}");
+    // the sound it would have played is not prepared for the document either
+    let needs = audio_needs(&p, s, &NeedOptions { per_clip: true, ..Default::default() });
+    assert_eq!(needs.len(), 2);
+}
