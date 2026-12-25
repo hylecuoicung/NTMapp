@@ -2,7 +2,7 @@
 
 use craft::ui::contract::{LeastWidth, Props as _};
 use craft::ui::dialog::{Dialog, DialogResult, PromptChoice, StackDialog, StandardPrompt};
-use craft::ui::patterns::form_dialogs::{HostedParamDialog, ParamResult};
+use craft::ui::patterns::form_dialogs::{HostedParamDialog, Param, ParamResult};
 use serde_json::{Value, json};
 
 use crate::FilmcraftApp;
@@ -19,6 +19,13 @@ pub(crate) const MENU_DIALOG: LeastWidth = LeastWidth::Points(404);
 /// A form dialog at least `width` wide, as production's window of that dialog stood: `ParamDialog::shaped`'s shape.
 pub(crate) fn width<'a>(width: LeastWidth) -> impl FnOnce(Dialog<'a>) -> Dialog<'a> {
     move |dialog| dialog.least_width(width)
+}
+
+/// NTMapp: `row`, a stacked radio row, with each of `options` drawn before the field that stands beside it. The library
+/// shows the button and the label of such an option in the pass that only measures them, so the field stood there alone;
+/// an option with a description, here an empty one, is drawn another way.
+pub(crate) fn beside_fields(row: Param, options: &[&str]) -> Param {
+    options.iter().fold(row, |row, option| row.option_description(*option, ""))
 }
 
 /// What a form's owner answers to the form's OK.
