@@ -800,7 +800,9 @@ with the same name (`file.newProject`) so a headless import→export round-trip 
 imported timeline. `file.exportInterchange`, `file.exportEdl`,
 `file.exportFcpxml`, `file.exportOtio`, `file.exportAaf` and `file.exportOmf` write them.
 `file.exportInterchange {format}` takes `edl`, `xml` (the default), `fcpxml`, `otio`, `aaf` or `omf`;
-any other value is a parameter error and nothing is written. For AAF and
+any other value is a parameter error and nothing is written. An EDL has no field for its frame rate: ours
+say it in a comment, and `file.import` and `file.open` take `fps` for one that does not; without it the
+list is read at the rate of its footage, then of the sequence that is open. For AAF and
 OMF the engine (`engine::aaf_omf`) first prepares the audio the document references: it lists the
 used ranges (`interchange::essence::audio_needs`), decodes or renders them (clip effects through the
 export audio pipeline), embeds them or writes WAV / AIFF files, and optionally renders a video
