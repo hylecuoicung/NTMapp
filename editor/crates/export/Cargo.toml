@@ -39,5 +39,7 @@ web-time = "1"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "tiff", "bmp"] }
 
 [dev-dependencies]
+# the many-sources test makes its own 10-bit HEVC files
+craft-video = { workspace = true, features = ["hevc-encode"] }
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 filmcraft-testkit = { workspace = true }
