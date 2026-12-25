@@ -103,6 +103,8 @@ pub(super) struct Look {
     pub(super) window: Rect,
     pub(super) parts: Vec<Part>,
     index: HashMap<NodeId, usize>,
+    /// What has the keyboard; the root where nothing has.
+    focus: Option<NodeId>,
 }
 
 /// `bounds` as egui has them.
@@ -123,7 +125,7 @@ fn name(node: &Node, nodes: &HashMap<NodeId, &Node>) -> String {
 impl Look {
     /// The look of a window that shows nothing.
     pub(super) fn empty(window: Rect) -> Self {
-        Look { window, parts: Vec::new(), index: HashMap::new() }
+        Look { window, parts: Vec::new(), index: HashMap::new(), focus: None }
     }
 
     /// The look of a window whose content is `window`. `update` has every node's place, `shown` what the clips leave of
@@ -131,6 +133,7 @@ impl Look {
     pub(super) fn of(update: &TreeUpdate, shown: &HashMap<NodeId, Rect>, window: Rect) -> Self {
         let nodes: HashMap<NodeId, &Node> = update.nodes.iter().map(|(id, node)| (*id, node)).collect();
         let mut look = Look::empty(window);
+        look.focus = Some(update.focus);
         let mut pending: Vec<(NodeId, Option<usize>)> = update.tree.iter().map(|tree| (tree.root, None)).collect();
         while let Some((id, parent)) = pending.pop() {
             let Some(node) = nodes.get(&id).filter(|node| !node.is_hidden() && !look.index.contains_key(&id)) else { continue };
@@ -151,6 +154,11 @@ impl Look {
             pending.extend(node.children().iter().rev().map(|child| (*child, Some(at))));
         }
         look
+    }
+
+    /// The part that has the keyboard.
+    pub(super) fn focused(&self) -> Option<&Part> {
+        self.focus.and_then(|id| self.find(id)).map(|at| &self.parts[at]).filter(|part| part.parent.is_some())
     }
 
     /// The index of the node `id`.

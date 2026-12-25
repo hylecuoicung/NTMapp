@@ -36,7 +36,7 @@ const TALLER: f32 = 4.0;
 /// more, since a window's borders are empty space.
 const OVERHANG: f32 = 10.0;
 
-/// What the buttons that answer a dialog are called, where they stand outside its footer.
+/// What the buttons that answer a dialog are called, where they stand outside its footer. "Export…" is one too.
 const ANSWERS: &[&str] = &["OK", "Cancel", "Close", "Done", "Save", "Open", "Apply", "Print", "Export", "Create", "Yes", "No"];
 
 /// The commands with "…" in their names that open no dialog, and why.
@@ -57,7 +57,7 @@ const OPENS_NONE: &[(&str, &str)] = &[
 /// name.
 pub(super) fn answers(look: &Look, top: usize) -> Vec<&Part> {
     let footer = |above: &Part| above.role == Role::Group && above.name == "Footer";
-    let named = |part: &Part| matches!(part.role, Role::Button | Role::DefaultButton) && ANSWERS.contains(&part.name.as_str());
+    let named = |part: &Part| matches!(part.role, Role::Button | Role::DefaultButton) && ANSWERS.contains(&part.name.trim_end_matches('…'));
     look.below(top).iter().filter(|part| part.is_control() && (named(part) || look.has_above(part, footer))).collect()
 }
 
@@ -121,13 +121,13 @@ pub(super) fn texts(desk: &Desk, viewport: ViewportId, subject: &str, look: &Loo
             );
         }
         if text.cut() && !in_field(text) {
-            report.note(subject, &desk.screen, &format!("the text \"{words}\" is cut off: written at {}, in view {}", place(text.laid), place(text.shown)));
+            report.fault(subject, &desk.screen, &format!("the text \"{words}\" is cut off: written at {}, in view {}", place(text.laid), place(text.shown)));
         } else if shortened(text) && !in_field(text) {
             report.note(subject, &desk.screen, &format!("the text \"{words}\" is shortened at {}", place(text.laid)));
         }
         for other in texts[at + 1..].iter().filter(|other| other.overlaps(text)) {
             let over: String = other.words.chars().take(60).collect();
-            report.note(subject, &desk.screen, &format!("the text \"{over}\" {} is written over \"{words}\" {}", place(other.shown), place(text.shown)));
+            report.fault(subject, &desk.screen, &format!("the text \"{over}\" {} is written over \"{words}\" {}", place(other.shown), place(text.shown)));
         }
     }
 }

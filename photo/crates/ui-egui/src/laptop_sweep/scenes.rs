@@ -1,6 +1,6 @@
 //! The documents the commands are tried on: between them, every command that opens a dialog finds one it is enabled on.
 
-use photocraft_engine::Session;
+use photocraft_engine::{DocState, Session};
 use serde_json::{Value, json};
 
 use super::report::Report;
@@ -25,6 +25,9 @@ fn filled(params: Value, session: &Session) -> Value {
 pub(super) struct Scene {
     pub(super) name: &'static str,
     steps: fn() -> Vec<Step>,
+    /// Its steps leave nothing in the session but the documents (no action, no filter to fade), so that copies of the
+    /// documents are the scene again.
+    documents: bool,
 }
 
 impl Scene {
@@ -41,34 +44,62 @@ impl Scene {
     }
 }
 
+/// A scene's documents as its steps left them. Opening copies of them takes far less time than the steps.
+pub(super) struct Copies {
+    documents: Vec<DocState>,
+    active: Option<usize>,
+}
+
+impl Copies {
+    /// Copies of what `scene` left in `session`, where they are the whole scene.
+    pub(super) fn of(scene: &Scene, session: &Session) -> Option<Self> {
+        scene.documents.then(|| Self { documents: session.documents().iter().map(|state| DocState::clone(state)).collect(), active: session.active_index() })
+    }
+
+    /// A session with the documents open.
+    pub(super) fn session(&self) -> Session {
+        let mut session = Session::new();
+        for document in &self.documents {
+            session.add_document((*document.doc).clone(), document.path.clone());
+            if let Some(state) = session.active_mut() {
+                state.clone_from(document);
+            }
+        }
+        if let Some(active) = self.active {
+            session.set_active(active);
+        }
+        session
+    }
+}
+
 /// The scenes in the order commands are tried on them: the first one enables most of them.
 pub(super) const SCENES: &[Scene] = &[
-    Scene { name: "layers of several kinds", steps: layers },
-    Scene { name: "a background alone", steps: background },
-    Scene { name: "a type layer", steps: text },
-    Scene { name: "a smart object with a filter", steps: smart },
-    Scene { name: "a shape", steps: shape },
-    Scene { name: "a fill layer", steps: fill },
-    Scene { name: "an adjustment layer", steps: adjustment },
-    Scene { name: "several layers selected", steps: several },
-    Scene { name: "a group", steps: group },
-    Scene { name: "an artboard", steps: artboard },
-    Scene { name: "a layer mask", steps: masked },
-    Scene { name: "after a filter", steps: filtered },
-    Scene { name: "grayscale", steps: gray },
-    Scene { name: "indexed color", steps: indexed },
-    Scene { name: "CMYK", steps: cmyk },
-    Scene { name: "32 bits per channel", steps: deep },
-    Scene { name: "a video layer", steps: video },
-    Scene { name: "slices, notes and layer comps", steps: marks },
-    Scene { name: "variables", steps: variables },
-    Scene { name: "a layer with an effect and a recorded action", steps: recorded },
-    Scene { name: "no document", steps: Vec::new },
+    Scene { name: "layers of several kinds", steps: layers, documents: true },
+    Scene { name: "a background alone", steps: background, documents: true },
+    Scene { name: "a type layer", steps: text, documents: true },
+    Scene { name: "a smart object with a filter", steps: smart, documents: true },
+    Scene { name: "a shape", steps: shape, documents: true },
+    Scene { name: "a fill layer", steps: fill, documents: true },
+    Scene { name: "an adjustment layer", steps: adjustment, documents: true },
+    Scene { name: "several layers selected", steps: several, documents: true },
+    Scene { name: "a group", steps: group, documents: true },
+    Scene { name: "an artboard", steps: artboard, documents: true },
+    Scene { name: "a layer mask", steps: masked, documents: true },
+    Scene { name: "after a filter", steps: filtered, documents: false },
+    Scene { name: "grayscale", steps: gray, documents: true },
+    Scene { name: "indexed color", steps: indexed, documents: true },
+    Scene { name: "CMYK", steps: cmyk, documents: true },
+    Scene { name: "32 bits per channel", steps: deep, documents: true },
+    Scene { name: "a video layer", steps: video, documents: true },
+    Scene { name: "slices, notes and layer comps", steps: marks, documents: true },
+    Scene { name: "variables", steps: variables, documents: true },
+    Scene { name: "a layer with an effect and a recorded action", steps: recorded, documents: false },
+    Scene { name: "no document", steps: Vec::new, documents: true },
 ];
 
 /// What the tools are used on: a picture larger than a laptop's canvas shows, with layers over it. None of them is a type
 /// layer or a smart object, which Perspective Crop refuses.
-pub(super) const PICTURE: Scene = Scene { name: "a picture", steps: picture };
+pub(super) const PICTURE: Scene = Scene { name: "a picture", steps: picture, documents: true };
 
 fn new(width: u32, height: u32) -> Step {
     ("file.new", json!({"width": width, "height": height, "background": "white"}))

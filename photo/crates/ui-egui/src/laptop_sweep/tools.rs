@@ -5,7 +5,7 @@ use egui::accesskit::Role;
 use egui::{Event, Key, Modifiers, Pos2, Vec2, ViewportId, vec2};
 use serde_json::json;
 
-use super::desk::Desk;
+use super::desk::{Desk, Kept};
 use super::dialogs::texts;
 use super::keys::Touch;
 use super::look::{CLOSE, Look, Part};
@@ -24,9 +24,19 @@ const SETTLING: usize = 4;
 /// The tests the pending operations are shared out to for their keys.
 const PARTS: usize = 4;
 
+/// What Esc ends without taking it back, and why that is right.
+const ESC_KEEPS: &[(&str, &str)] = &[
+    ("type", "Preferences ▸ Type ▸ Use Esc Key to Commit Text is on as the app is delivered"),
+    ("pen path", "each point is a step of its own; Esc ends the path and leaves it drawn, as in Photoshop"),
+];
+
 /// An operation a tool or a command leaves open until it is applied or cancelled.
 pub(super) struct Pending {
     pub(super) name: &'static str,
+    /// The tool it is begun with.
+    tool: Tool,
+    /// It is begun on a selection.
+    selected: bool,
     /// Begins it on [`PICTURE`].
     start: fn(&mut Desk) -> Result<(), String>,
     open: fn(&PhotocraftApp) -> bool,
@@ -83,8 +93,9 @@ fn clicks(desk: &mut Desk, points: &[[f64; 2]]) {
 pub(super) const PENDING: &[Pending] = &[
     Pending {
         name: "crop",
+        tool: Tool::Crop,
+        selected: false,
         start: |desk| {
-            take(desk, Tool::Crop);
             drag(desk, [420.0, 320.0], [1100.0, 780.0]);
             Ok(())
         },
@@ -94,8 +105,9 @@ pub(super) const PENDING: &[Pending] = &[
     },
     Pending {
         name: "perspective crop",
+        tool: Tool::PerspectiveCrop,
+        selected: false,
         start: |desk| {
-            take(desk, Tool::PerspectiveCrop);
             drag(desk, [420.0, 320.0], [1100.0, 780.0]);
             Ok(())
         },
@@ -105,8 +117,9 @@ pub(super) const PENDING: &[Pending] = &[
     },
     Pending {
         name: "free transform",
+        tool: Tool::Move,
+        selected: false,
         start: |desk| {
-            take(desk, Tool::Move);
             invoke(desk, "edit.freeTransform")?;
             desk.frames(SETTLING);
             drag(desk, [560.0, 380.0], [660.0, 440.0]);
@@ -118,8 +131,9 @@ pub(super) const PENDING: &[Pending] = &[
     },
     Pending {
         name: "warp",
+        tool: Tool::Move,
+        selected: false,
         start: |desk| {
-            take(desk, Tool::Move);
             invoke(desk, "edit.transform.warp")?;
             desk.frames(SETTLING);
             drag(desk, [300.0, 200.0], [380.0, 260.0]);
@@ -131,8 +145,9 @@ pub(super) const PENDING: &[Pending] = &[
     },
     Pending {
         name: "content-aware scale",
+        tool: Tool::Move,
+        selected: false,
         start: |desk| {
-            take(desk, Tool::Move);
             invoke(desk, "edit.contentAwareScale")?;
             desk.frames(SETTLING);
             drag(desk, [1000.0, 450.0], [900.0, 450.0]);
@@ -144,9 +159,9 @@ pub(super) const PENDING: &[Pending] = &[
     },
     Pending {
         name: "transform selection",
+        tool: Tool::RectMarquee,
+        selected: true,
         start: |desk| {
-            take(desk, Tool::RectMarquee);
-            select(desk)?;
             invoke(desk, "select.transformSelection")?;
             desk.frames(SETTLING);
             drag(desk, [540.0, 380.0], [640.0, 440.0]);
@@ -158,8 +173,9 @@ pub(super) const PENDING: &[Pending] = &[
     },
     Pending {
         name: "puppet warp",
+        tool: Tool::Move,
+        selected: false,
         start: |desk| {
-            take(desk, Tool::Move);
             invoke(desk, "edit.puppetWarp")?;
             desk.frames(SETTLING);
             clicks(desk, &[[420.0, 320.0], [860.0, 580.0]]);
@@ -172,8 +188,9 @@ pub(super) const PENDING: &[Pending] = &[
     },
     Pending {
         name: "perspective warp",
+        tool: Tool::Move,
+        selected: false,
         start: |desk| {
-            take(desk, Tool::Move);
             invoke(desk, "edit.perspectiveWarp")?;
             desk.frames(SETTLING);
             drag(desk, [420.0, 320.0], [860.0, 600.0]);
@@ -185,8 +202,9 @@ pub(super) const PENDING: &[Pending] = &[
     },
     Pending {
         name: "symmetry",
+        tool: Tool::Brush,
+        selected: false,
         start: |desk| {
-            take(desk, Tool::Brush);
             desk.state().run("paint.setSymmetry", json!({"mode": "vertical"}))?;
             crate::symmetry_ui::begin_handles(desk.state())?;
             desk.frames(SETTLING);
@@ -198,8 +216,9 @@ pub(super) const PENDING: &[Pending] = &[
     },
     Pending {
         name: "type",
+        tool: Tool::Type,
+        selected: false,
         start: |desk| {
-            take(desk, Tool::Type);
             clicks(desk, &[[500.0, 500.0]]);
             desk.frames(SETTLING);
             desk.frame(ViewportId::ROOT, vec![Event::Text("Laptop".into())]);
@@ -211,8 +230,9 @@ pub(super) const PENDING: &[Pending] = &[
     },
     Pending {
         name: "pen path",
+        tool: Tool::Pen,
+        selected: false,
         start: |desk| {
-            take(desk, Tool::Pen);
             clicks(desk, &[[420.0, 320.0], [860.0, 380.0], [700.0, 600.0]]);
             Ok(())
         },
@@ -222,8 +242,9 @@ pub(super) const PENDING: &[Pending] = &[
     },
     Pending {
         name: "polygonal lasso",
+        tool: Tool::PolygonLasso,
+        selected: false,
         start: |desk| {
-            take(desk, Tool::PolygonLasso);
             clicks(desk, &[[420.0, 320.0], [860.0, 380.0], [700.0, 600.0]]);
             Ok(())
         },
@@ -233,8 +254,9 @@ pub(super) const PENDING: &[Pending] = &[
     },
     Pending {
         name: "magnetic lasso",
+        tool: Tool::MagneticLasso,
+        selected: false,
         start: |desk| {
-            take(desk, Tool::MagneticLasso);
             clicks(desk, &[[420.0, 320.0], [860.0, 380.0], [700.0, 600.0]]);
             Ok(())
         },
@@ -244,8 +266,9 @@ pub(super) const PENDING: &[Pending] = &[
     },
     Pending {
         name: "remove",
+        tool: Tool::Remove,
+        selected: false,
         start: |desk| {
-            take(desk, Tool::Remove);
             desk.state().ui.tool_options.remove_after_each_stroke = false;
             crate::retouch_ui::remove_pending_add(desk.state(), &[[500.0, 350.0, 1.0], [530.0, 350.0, 1.0]]);
             Ok(())
@@ -256,9 +279,9 @@ pub(super) const PENDING: &[Pending] = &[
     },
     Pending {
         name: "content-aware move",
+        tool: Tool::ContentAwareMove,
+        selected: true,
         start: |desk| {
-            take(desk, Tool::ContentAwareMove);
-            select(desk)?;
             let begun = crate::cam_transform::begin(desk.state(), [60, 40]);
             begun.then_some(()).ok_or_else(|| "it did not begin".into())
         },
@@ -282,18 +305,21 @@ pub(super) fn picture(desk: &mut Desk, report: &mut Report) {
     desk.frames(SETTLING);
 }
 
-/// Begins `pending` on the picture as it was opened. `false` where it did not.
-pub(super) fn begin(desk: &mut Desk, pending: &Pending, report: &mut Report) -> bool {
+/// Begins `pending` on the picture as it was opened, and gives what there was right before. `None` where it did not begin.
+pub(super) fn begin(desk: &mut Desk, pending: &Pending, report: &mut Report) -> Option<Kept> {
     picture(desk, report);
-    let begun = (pending.start)(desk);
+    take(desk, pending.tool);
+    let ready = if pending.selected { select(desk) } else { Ok(()) };
+    let before = desk.kept();
+    let begun = ready.and_then(|()| (pending.start)(desk));
     desk.frames(2);
     let error = match begun {
-        Ok(()) if pending.is_open(desk.state()) => return true,
+        Ok(()) if pending.is_open(desk.state()) => return Some(before),
         Ok(()) => desk.state().ui.status.clone(),
         Err(error) => error,
     };
     report.fault(pending.name, &desk.screen, &format!("it could not be begun: {error}"));
-    false
+    None
 }
 
 /// The options bar. A bar for what is pending stands inside it.
@@ -404,7 +430,7 @@ fn every_pending(screen: Screen) {
     let mut report = Report::new(format!("everything_pending_fits_{}", screen.name()));
     let mut desk = Desk::new(screen);
     for pending in PENDING {
-        if begin(&mut desk, pending, &mut report) {
+        if begin(&mut desk, pending, &mut report).is_some() {
             bar(&mut desk, pending.name, pending.buttons, &mut report);
             report.checked += 1;
         }
@@ -431,11 +457,7 @@ fn answers(desk: &mut Desk, pending: &Pending, report: &mut Report) {
         // In a field of the options bar the first Enter enters the value and the first Esc gives it up.
         let twice = matches!(touch, Touch::Number | Touch::Text);
         for key in [Key::Escape, Key::Enter] {
-            picture(desk, report);
-            let before = desk.kept();
-            if !begin(desk, pending, report) {
-                return;
-            }
+            let Some(before) = begin(desk, pending, report) else { return };
             let look = desk.rest(ViewportId::ROOT);
             let Some(top) = options(&look).filter(|&top| touch.possible(&look, top)) else { break };
             if !touch.apply(desk, ViewportId::ROOT, &look, top) || !pending.is_open(desk.state()) {
@@ -447,7 +469,9 @@ fn answers(desk: &mut Desk, pending: &Pending, report: &mut Report) {
             let change = before.difference(&desk.kept());
             let fault = match (key, ended, change) {
                 (Key::Escape, false, _) => format!("Esc does not cancel it{after}"),
-                (Key::Escape, true, Some(change)) => format!("Esc cancels it{after}, but {change}"),
+                (Key::Escape, true, Some(change)) if !ESC_KEEPS.iter().any(|(name, _)| *name == pending.name) => {
+                    format!("Esc cancels it{after}, but {change}")
+                }
                 (Key::Enter, false, _) => format!("Enter does not apply it{after}"),
                 (Key::Enter, true, None) => format!("Enter ends it{after} without a change"),
                 _ => continue,

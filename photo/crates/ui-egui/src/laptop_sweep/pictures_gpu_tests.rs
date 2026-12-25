@@ -85,7 +85,7 @@ fn tools(screen: Screen) {
         save(&mut desk, &folder, &format!("tool {}", tool.id()), &mut report);
     }
     for pending in PENDING {
-        if begin(&mut desk, pending, &mut report) {
+        if begin(&mut desk, pending, &mut report).is_some() {
             desk.rest(ViewportId::ROOT);
             save(&mut desk, &folder, &format!("pending {}", pending.name), &mut report);
         }

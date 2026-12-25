@@ -5,6 +5,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Instant;
 
 use craft::host::ScriptedFiles;
 use craft::ui::dialog::DialogId;
@@ -23,7 +24,7 @@ use photocraft_engine::Session;
 use super::Screen;
 use super::look::{Look, Text, rect, texts};
 use super::report::Report;
-use super::scenes::Scene;
+use super::scenes::{Copies, Scene};
 use crate::PhotocraftApp;
 
 pub(super) type App = Harness<'static, Box<PhotocraftApp>>;
@@ -243,6 +244,8 @@ pub(super) struct Desk {
     pub(super) screen: Screen,
     /// Frames run so far.
     pub(super) frames: usize,
+    /// The documents of the scenes staged so far.
+    copies: HashMap<&'static str, Copies>,
 }
 
 fn services(files: &Arc<ScriptedFiles>, links: &Rc<Cell<usize>>) -> crate::Services {
@@ -304,7 +307,7 @@ impl Desk {
             app(ctx, Session::new(), hooks, &drawn_with)
         });
         app.ctx.set_embed_viewports(false);
-        let mut desk = Self { app, windows, device, system, files, links, screen, frames: 0 };
+        let mut desk = Self { app, windows, device, system, files, links, screen, frames: 0, copies: HashMap::new() };
         desk.frames(2);
         desk
     }
@@ -574,11 +577,22 @@ impl Desk {
     /// Closes what is open and starts the app over with `scene`'s documents.
     pub(super) fn stage(&mut self, scene: &Scene, report: &mut Report) {
         self.clear();
-        let session = scene.session(report);
+        let started = Instant::now();
+        let session = match self.copies.get(scene.name) {
+            Some(copies) => copies.session(),
+            None => {
+                let session = scene.session(report);
+                if let Some(copies) = Copies::of(scene, &session) {
+                    self.copies.insert(scene.name, copies);
+                }
+                session
+            }
+        };
         let hooks = services(&self.files, &self.links);
         *self.app.state_mut() = app(&self.app.ctx, session, hooks, &self.device);
         self.frame(ViewportId::ROOT, vec![Event::PointerGone]);
         self.frames(2);
+        report.staged(started.elapsed());
     }
 }
 

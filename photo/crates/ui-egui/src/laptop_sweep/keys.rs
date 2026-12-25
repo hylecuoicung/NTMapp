@@ -114,8 +114,9 @@ impl Touch {
         desk.frames(1);
         if self == Touch::Choice {
             let open = desk.rest(viewport);
-            let entries = entries(&open, look);
-            let Some(entry) = entries.get(1).or(entries.first()) else { return false };
+            // An entry with "…" asks something first, in a dialog of its own.
+            let plain: Vec<&Part> = entries(&open, look).into_iter().filter(|entry| !entry.name.ends_with('…')).collect();
+            let Some(entry) = plain.get(1).or(plain.first()) else { return false };
             desk.click(viewport, entry.shown.center());
             desk.frames(2);
         }
@@ -204,13 +205,14 @@ fn enter(desk: &mut Desk, begun: &Begun, touch: Touch, stop: &Stop<'_>, report: 
     let now = told(desk, begun.viewport);
     let new: Vec<&str> = now.difference(&before).map(String::as_str).collect();
     let able = buttons(&look, desk.part_of(begun.front, &look)).iter().any(|part| part.enabled && part.name != "Cancel" && part.name != "Close");
+    let keyboard = look.focused().map_or_else(|| "nothing".to_owned(), Part::title);
     press(desk, begun.viewport, Key::Enter);
     if desk.front() != Some(begun.front) {
         report.fault(subject, &screen, &format!("Enter confirms it only when it is pressed twice{after}"));
     } else if !able {
         report.note(subject, &screen, &format!("Enter does nothing{after}; no button but Cancel or Close is enabled"));
     } else if new.is_empty() {
-        report.fault(subject, &screen, &format!("Enter does nothing{after}"));
+        report.fault(subject, &screen, &format!("Enter does nothing{after}; the keyboard is on {keyboard}"));
     } else {
         report.note(subject, &screen, &format!("Enter leaves it open{after}; new in it: {}", new.join(" / ")));
     }

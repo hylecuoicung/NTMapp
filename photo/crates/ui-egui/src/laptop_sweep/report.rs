@@ -3,7 +3,7 @@
 use std::any::Any;
 use std::fmt::Write as _;
 use std::path::PathBuf;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use egui::Rect;
 
@@ -31,11 +31,13 @@ pub(super) struct Report {
     notes: Vec<String>,
     /// What was looked at.
     pub(super) checked: usize,
+    /// How often the app was started over with a scene's documents, and the time that took.
+    stagings: (usize, Duration),
 }
 
 impl Report {
     pub(super) fn new(test: impl Into<String>) -> Self {
-        Self { test: test.into(), started: Instant::now(), faults: Vec::new(), notes: Vec::new(), checked: 0 }
+        Self { test: test.into(), started: Instant::now(), faults: Vec::new(), notes: Vec::new(), checked: 0, stagings: (0, Duration::ZERO) }
     }
 
     /// `subject` (a command, a tool) is wrong at `screen`: `what`.
@@ -61,6 +63,11 @@ impl Report {
         }
     }
 
+    /// The app was started over, which took `time`.
+    pub(super) fn staged(&mut self, time: Duration) {
+        self.stagings = (self.stagings.0 + 1, self.stagings.1 + time);
+    }
+
     /// `subject` is wrong at every size: `what`.
     pub(super) fn broken(&mut self, subject: &str, what: &str) {
         self.faults.push(format!("{subject} | any size | {what}"));
@@ -76,7 +83,11 @@ impl Report {
     pub(super) fn finish(self, frames: usize) {
         let seconds = self.started.elapsed().as_secs_f32();
         let each = seconds * 1000.0 / frames.max(1) as f32;
-        let mut text = format!("{}: {} checked, {frames} frames in {seconds:.1} s ({each:.0} ms each)\n", self.test, self.checked);
+        let (count, staging) = (self.stagings.0, self.stagings.1.as_secs_f32());
+        let mut text = format!(
+            "{}: {} checked, {frames} frames in {seconds:.1} s ({each:.0} ms each), {staging:.1} s of it for {count} fresh starts\n",
+            self.test, self.checked
+        );
         for (title, lines) in [("notes", &self.notes), ("faults", &self.faults)] {
             let _ = writeln!(text, "{} {title}:", lines.len());
             for line in lines {
