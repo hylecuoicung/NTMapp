@@ -200,6 +200,11 @@ impl EffectInstance {
     pub fn def(&self) -> Option<&'static EffectDef> {
         find_effect(&self.effect)
     }
+    /// NTMapp: whether this is Time Remapping: projects and imported files carry its speed and keyframes,
+    /// but playback and export do not follow them yet (see [`crate::TrackItem::source_time_at`]).
+    pub fn is_time_remap(&self) -> bool {
+        self.effect == "time_remap"
+    }
     pub fn param(&self, id: &str) -> Option<&Param> {
         self.params.get(id)
     }

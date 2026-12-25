@@ -415,3 +415,109 @@ fn an_open_list_and_the_pin_menu_keep_enter_and_escape() {
     assert!(warping(&h) && !crate::puppet_ui::menu_open(h.state()), "Escape closes the pin menu only");
     assert_untouched(&h, &before, "the list and the menu");
 }
+
+/// The panels run most of their commands without the menus' gate: they wait for the warp too, or Ctrl+Z, which steps the
+/// warp, could not take them back. Picking a row still works.
+#[test]
+fn changes_made_in_the_panels_wait_for_the_warp() {
+    for id in [PUPPET, PERSPECTIVE] {
+        let mut h = open(id);
+        let before = behind(&h);
+        let ctx = h.ctx.clone();
+        let (below, layer) = (before.0.layers[0].id, before.2.expect("a layer"));
+        let actions = [
+            ("layer.setProps", json!({"layer": below.0, "opacity": 0.5})),
+            ("layer.setProps", json!({"layer": below.0, "visible": false})),
+            ("layer.setProps", json!({"layer": layer.0, "locks": {"all": true}})),
+            ("layer.renameLayer", json!({"layer": below.0, "name": "Renamed"})),
+            ("select.loadSelection", json!({"channel": "transparency", "layer": layer.0, "operation": "replace"})),
+        ];
+        for (action, params) in actions {
+            h.state_mut().ui.status.clear();
+            crate::panels::layers_events::run_actions(h.state_mut(), &ctx, vec![(action.into(), params.clone())]);
+            assert!(h.state().ui.status.contains("Commit or cancel the warp first"), "{id}: {action} says why: {:?}", h.state().ui.status);
+            h.run_steps(2);
+            assert_untouched(&h, &before, &format!("{id}: {action} {params}"));
+        }
+        crate::layer_props_ui::run(h.state_mut(), "layer.translate", json!({"dx": 20, "dy": 0}));
+        assert_untouched(&h, &before, &format!("{id}: a position typed in Properties"));
+
+        crate::panels::layers_events::run_actions(h.state_mut(), &ctx, vec![("layer.select".into(), json!({"layer": below.0, "mode": "replace"}))]);
+        h.run_steps(2);
+        assert_eq!(behind(&h).2, Some(below), "{id}: a click picks a row");
+        assert!(warping(&h), "{id}: and the warp stays open");
+    }
+}
+
+/// The two warps, each with something moved.
+const WARPED: [fn() -> App; 2] = [bent, || {
+    let mut h = planned();
+    drag(&mut h, [300.0, 200.0], [320.0, 230.0]);
+    h
+}];
+
+/// Runs frames until the background jobs have ended. No deadline of its own: the test runner's timeout catches a job
+/// that never ends.
+fn finish_jobs(h: &mut App) {
+    while h.state().session.has_jobs() {
+        h.run_steps(1);
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    h.run_steps(5);
+}
+
+/// A warp the engine refuses stays open with what was placed, so that it can be committed once the layer takes it: also
+/// when the refusal comes from a background job, as in the desktop app.
+#[test]
+fn a_refused_commit_keeps_the_warp_open() {
+    for (open, background) in WARPED.into_iter().flat_map(|open| [(open, false), (open, true)]) {
+        let mut h = open();
+        h.state_mut().background_jobs = background;
+        let layer = behind(&h).2.expect("a layer");
+        let placed = |h: &App| h.state().distort.describe();
+        let lock = |h: &mut App, on: bool| {
+            h.state_mut().session.execute("layer.setProps", json!({"layer": layer.0, "locks": {"all": on}})).expect("the lock");
+            h.run_steps(2);
+        };
+        lock(&mut h, true);
+        let (before, warp) = (behind(&h), placed(&h));
+        press(&mut h, Key::Enter);
+        finish_jobs(&mut h);
+        assert!(warping(&h), "the refused warp stays open (background: {background})");
+        assert_eq!(placed(&h), warp, "with everything placed");
+        assert!(h.state().ui.status_error && h.state().ui.status.contains("locked"), "the status line says why: {:?}", h.state().ui.status);
+        assert_untouched(&h, &before, "the refused commit");
+        lock(&mut h, false);
+        let past = behind(&h).1;
+        press(&mut h, Key::Enter);
+        finish_jobs(&mut h);
+        assert!(!warping(&h), "Enter commits it once the layer is unlocked (background: {background})");
+        assert_eq!(behind(&h).1, past + 1, "in one step");
+    }
+}
+
+/// Cancel in the progress window of a committed warp gives the warp back, not the bare layer; with another document at
+/// the front it is gone, as an open warp is.
+#[test]
+fn a_cancelled_commit_gives_the_warp_back() {
+    for open in WARPED {
+        for elsewhere in [false, true] {
+            let mut h = open();
+            h.state_mut().background_jobs = true;
+            let (before, warp) = (behind(&h), h.state().distort.describe());
+            super::open_warp::finish(h.state_mut(), true);
+            let job = h.state().session.active_job().expect("the warp runs as a job").id;
+            assert!(!warping(&h), "the warp closes while it is applied");
+            if elsewhere {
+                h.state_mut().run("file.new", json!({"width": 40, "height": 30})).expect("another document");
+            }
+            assert!(crate::jobs_ui::cancel(h.state_mut(), job), "the job is cancelled");
+            finish_jobs(&mut h);
+            assert_eq!(warping(&h), !elsewhere, "the warp is open again on its own document only");
+            if !elsewhere {
+                assert_eq!(h.state().distort.describe(), warp, "with everything placed");
+                assert_untouched(&h, &before, "the cancelled commit");
+            }
+        }
+    }
+}

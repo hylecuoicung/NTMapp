@@ -1,6 +1,6 @@
 use std::sync::mpsc::Receiver;
 
-use super::audio::{AUDIO_RETRY_S, AUDIO_STALL_S};
+use super::audio::{AUDIO_RETRY_S, AUDIO_STALL_S, AUDIO_WAKES};
 use super::gpu::{gpu_compositor_unsupported, plan_side};
 use super::*;
 
@@ -164,6 +164,7 @@ impl FilmcraftApp {
             transcript_cache: Default::default(),
             gpu: None,
             watched_render: None,
+            jobs_ended: (0, 0),
             steady_texts: Default::default(),
             applied_prefs: None,
             hindi_pref_save_error: None,

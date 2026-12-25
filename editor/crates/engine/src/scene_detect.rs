@@ -337,7 +337,9 @@ fn apply_results(s: &mut Session, seq_id: ItemId, apply: SceneApply, results: Ve
                     if let Some(l) = link {
                         items.extend(q.all_tracks().flat_map(|tr| tr.items.iter()).filter(|it| it.link == Some(l) && it.id != r.clip).map(|it| it.id));
                     }
-                    filmcraft_edit::razor_items(q, &items, *t, &mut ctx);
+                    // NTMapp: on a frame, also in a clip that starts between two
+                    let t = q.settings.frame_rate.snap_nearest(*t);
+                    filmcraft_edit::razor_items(q, &items, t, &mut ctx);
                 }
                 pr.next_id = next;
                 pr.sequence(seq_id).ok_or(EngineError::NoSequence)?.check().map_err(EngineError::Other)?;

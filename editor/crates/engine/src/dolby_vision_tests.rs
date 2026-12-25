@@ -636,6 +636,11 @@ fn a_movie_cut_short_before_its_configuration_changes_imports_with_the_frames_it
     let item = import(&mut s, &write(&dir, "cut.mov", &bytes)).0;
     let video = properties(&mut s, item);
     assert_eq!(video["dolbyVisionLabel"].as_str(), Some("8.4 (HLG base layer)"), "{video}");
+    // and the import says that the file has lost its end
+    let mut s = Session::default();
+    let r = s.execute("file.import", json!({"paths": [write(&dir, "cut-again.mov", &bytes)]})).unwrap();
+    assert_eq!(r["items"].as_array().map(Vec::len), Some(1), "{r}");
+    assert!(r["errors"][0].as_str().is_some_and(|e| e.contains("cut-again.mov: the file is incomplete")), "{r}");
 }
 
 #[test]

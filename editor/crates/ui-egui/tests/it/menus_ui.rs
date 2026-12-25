@@ -194,7 +194,9 @@ fn connect_ai_apps_registers_the_editor_and_replaces_damaged_settings_only_when_
     let report = d.app().ui.ai_connect.clone().unwrap();
     assert_eq!((report.connected.len(), report.broken.len()), (2, 0));
     assert!(std::fs::read_to_string(&file).unwrap().contains("mcpServers"));
-    assert_eq!(std::fs::read_to_string(claude.join("claude_desktop_config.json.bak")).unwrap(), "{ \"preferences\": {} } }");
+    // the first copy, of the settings that worked, is never overwritten; the damaged file has one of its own
+    assert_eq!(std::fs::read_to_string(claude.join("claude_desktop_config.json.bak")).unwrap(), r#"{"preferences": {"sidebarMode": "chat"}}"#);
+    assert_eq!(std::fs::read_to_string(claude.join("claude_desktop_config.json.bak2")).unwrap(), "{ \"preferences\": {} } }");
 }
 
 /// #2623: the engine's on/off commands in the Sequence and Markers menus show their state, so

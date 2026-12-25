@@ -389,6 +389,15 @@ pub(crate) fn time_p(s: &Session, p: &Value, prefix: &str) -> Option<Tick> {
     time_p_at(p, prefix, rate, df, s.playhead())
 }
 
+/// [`time_p`] for a cut, a mark or a marker: `seconds` and ticks may name a time between two frames,
+/// where the playhead can never stand, so it goes to the nearest frame. Every command that puts one
+/// at a given time reads that time here. (Sound alone may be cut finer: `timeline.trim`, `roll` and
+/// `move` settle on frames only when they take a picture, see `edit::grid`.)
+// NTMapp: one helper for every edge at a typed time; from upstream #5562 and #6797 (open there).
+pub(crate) fn frame_time_p(s: &Session, p: &Value, prefix: &str) -> Option<Tick> {
+    time_p(s, p, prefix).map(|t| s.sequence_rate().snap_nearest(t))
+}
+
 /// Same formats as [`time_p`], against an explicit rate (Source monitor, remix duration, …).
 pub(crate) fn time_p_at(p: &Value, prefix: &str, rate: FrameRate, drop_frame: bool, current: Tick) -> Option<Tick> {
     let k = |n: &str| if prefix.is_empty() { n.to_string() } else { format!("{prefix}{}{}", n[..1].to_uppercase(), &n[1..]) };
@@ -422,6 +431,11 @@ pub(crate) fn sequence_time_p(s: &Session, p: &Value, prefix: &str, cmd: &str) -
         return Err(bad(cmd, "time must not be negative"));
     }
     Ok(Some(t))
+}
+
+/// [`sequence_time_p`] on a frame, as [`frame_time_p`].
+pub(crate) fn sequence_frame_p(s: &Session, p: &Value, prefix: &str, cmd: &str) -> Result<Option<Tick>> {
+    Ok(sequence_time_p(s, p, prefix, cmd)?.map(|t| s.sequence_rate().snap_nearest(t)))
 }
 
 /// A time stored under `key`: integer ticks, or an object in any of the formats [`time_p_at`]
@@ -586,10 +600,52 @@ pub(crate) fn item_p(p: &Value, k: &str) -> Option<ItemId> {
     u64_p(p, k).map(ItemId)
 }
 
+/// One clip of a move: the clip, its destination track, its new start, where it starts now when it
+/// only follows a listed clip, and whether it asked for a new track. A new start is any i64 asked
+/// for: sums use i128 and are checked on the way back.
+type PlannedMove = (ClipId, TrackId, i128, Option<i128>, bool);
+
+/// NTMapp: where the clips of a move land. A picture goes to the nearest frame. A sound that is asked
+/// to move as far as a picture of the move (its linked one, else any) goes as far as that picture
+/// does, so what moves together stays together; sound on its own keeps the exact time, and a clip
+/// that only changes track its own. Says whether a picture is among them.
+fn settle_moves(q: &filmcraft_project::Sequence, plan: &mut [PlannedMove]) -> bool {
+    let rate = q.settings.frame_rate;
+    // how far a clip is asked to move -> how far a picture asked for that goes, for all and per link
+    let mut together = std::collections::HashMap::new();
+    let mut linked = std::collections::HashMap::new();
+    let picture = |m: &PlannedMove| q.track(m.1).is_some_and(edit::grid::holds_pictures);
+    for m in plan.iter_mut().filter(|m| picture(m)) {
+        let Some((_, it)) = q.find_item(m.0) else { continue }; // `edit::move_items` reports it
+        let from = i128::from(it.start.0);
+        let asked = m.2 - from;
+        let Ok(by) = i64::try_from(asked) else { continue }; // refused below
+        let goes = i128::from(edit::grid::nearest(rate, it.start, Tick(by)).0);
+        together.entry(asked).or_insert(goes);
+        if let Some(link) = it.link {
+            linked.entry((link, asked)).or_insert(goes);
+        }
+        m.2 = from + goes;
+    }
+    if together.is_empty() {
+        return false;
+    }
+    for m in plan.iter_mut().filter(|m| !picture(m)) {
+        let Some((_, it)) = q.find_item(m.0) else { continue };
+        let from = i128::from(it.start.0);
+        let asked = m.2 - from;
+        if let Some(goes) = it.link.and_then(|l| linked.get(&(l, asked))).or_else(|| together.get(&asked)) {
+            m.2 = from + goes;
+        }
+    }
+    true
+}
+
 /// `timeline.move`: move the listed clips to (track, time). With Linked Selection on (or
 /// `linked: true`) the linked partners of a listed clip that are not listed themselves follow by
 /// the same time offset on their own tracks, so picture and sound stay in sync; a partner on a
-/// locked track, or one whose position would not change, stays as it is. Nothing moves before the sequence start: when a clip would,
+/// locked track, or one whose position would not change, stays as it is. A picture lands on a frame
+/// ([`settle_moves`]). Nothing moves before the sequence start: when a clip would,
 /// every clip of the call lands later by the same amount, so the spacing asked for is kept.
 /// `overwritten` lists every clip the move covered without being asked to move it: its length
 /// before and after (ticks) and the clips what is left of it now lives on as (none = removed; a
@@ -639,9 +695,7 @@ fn move_clips(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let follow = bool_p(p, "linked").unwrap_or(s.state.linked_selection);
     let q = s.active_sequence().ok_or(EngineError::NoSequence)?;
-    // (clip, destination track, new start, where a partner starts now, new track requested).
-    // `time` is any i64: sums use i128 and are checked on the way back.
-    let mut plan: Vec<(ClipId, TrackId, i128, Option<i128>, bool)> = Vec::new();
+    let mut plan: Vec<PlannedMove> = Vec::new();
     for &(clip, track, time, new_track) in &listed {
         plan.push((clip, track, i128::from(time.0), None, new_track));
         let Some((_, it)) = q.find_item(clip) else { continue }; // `edit::move_items` reports it
@@ -655,7 +709,10 @@ fn move_clips(s: &mut Session, p: &Value) -> Result<Value> {
             }
         }
     }
+    let pictures = settle_moves(q, &mut plan);
     let late = plan.iter().map(|m| -m.2).max().unwrap_or(0).max(0);
+    // later by whole frames, for the pictures
+    let late = i64::try_from(late).ok().filter(|_| pictures).map_or(late, |t| i128::from(edit::grid::snap_up(rate, Tick(t)).0));
     // `captions` ride along by the first listed clip's offset (shift above included), so subtitles
     // stay on the dialogue they belong to
     let caption_ids = caption_ids_p(p)?;
@@ -980,29 +1037,6 @@ fn with_groups(s: &Session, clips: &[ClipId]) -> Vec<ClipId> {
     out
 }
 
-/// The delta a trim of `clips` (a clip and its linked partners) can apply together: `delta`
-/// clamped by each one's media and neighbours.
-fn clamp_trim_linked(q: &filmcraft_project::Sequence, clips: &[ClipId], edge: Edge, mode: TrimMode, delta: Tick, ctx: &edit::EditCtx) -> Result<Tick> {
-    let mut d = delta;
-    let mut any = false;
-    for c in clips {
-        match edit::clamp_trim(q, *c, edge, mode, d, ctx) {
-            Err(edit::EditError::Locked) => continue,
-            Err(e) => return Err(e.into()),
-            Ok(x) => {
-                any = true;
-                if x.abs() < d.abs() {
-                    d = x;
-                }
-            }
-        }
-    }
-    if !any {
-        return Err(edit::EditError::Locked.into());
-    }
-    Ok(d)
-}
-
 /// The delta `timeline.trim` would apply for `delta`, without editing anything: the Timeline's
 /// trim drag shows this, so the edge stops at the end of the media or the neighbouring clip
 /// instead of following the pointer past it (#653).
@@ -1019,7 +1053,7 @@ pub fn trim_delta_linked(s: &Session, clip: ClipId, edge: Edge, mode: TrimMode, 
     let mut next = s.project.next_id;
     let ctx = edit::EditCtx { next_id: &mut next, media_duration: &durations, media_start: &starts, min_duration: q.settings.frame_rate.frame_duration() };
     let clips = if linked { with_links(s, &[clip]) } else { vec![clip] };
-    clamp_trim_linked(q, &clips, edge, mode, delta, &ctx)
+    Ok(edit::clamp_trim_group(q, &clips, edge, mode, delta, &ctx)?)
 }
 
 /// `clip` and, unless `p` has `"linked": false` (Alt held), its linked partners.
@@ -1085,10 +1119,15 @@ pub fn clip_mismatch(s: &Session, item: ItemId) -> Option<SequenceSettings> {
 fn edit_matching_sequence(s: &mut Session, p: &Value, item: Option<ItemId>, label: &str, f: impl FnOnce(&mut Session) -> Result<Value>) -> Result<Value> {
     let Some(st) = item.filter(|_| bool_p(p, "matchSequence") == Some(true)).and_then(|i| clip_mismatch(s, i)) else { return f(s) };
     let id = s.state.active_sequence.ok_or(EngineError::NoSequence)?;
+    let media = s.media.clone();
     s.edit_group(label, |s| {
         s.edit("Sequence Settings", |pr, _| {
-            pr.sequence_mut(id).ok_or(EngineError::NoSequence)?.settings = st;
-            Ok(())
+            let was = std::mem::replace(&mut pr.sequence_mut(id).ok_or(EngineError::NoSequence)?.settings, st).frame_rate;
+            // NTMapp: markers, captions and In/Out may be there already
+            crate::multicam::seq_edit(pr, id, &media, |q, ctx| {
+                edit::grid::change_timebase(q, was, ctx);
+                Ok(())
+            })
         })?;
         f(s)
     })
@@ -1291,6 +1330,16 @@ fn import_paths(
     }
     if ids.is_empty() && sequences.is_empty() && reports.is_empty() && !errors.is_empty() {
         return Err(EngineError::Other(errors.join("; ")));
+    }
+    // NTMapp: a file whose copy stopped halfway comes in as a shorter clip: say so while the card or
+    // the camera is still at hand
+    for id in &ids {
+        let id = ItemId(*id);
+        if let Some(lost) = s.media.source_for(&s.project, id, &*s.services).and_then(|src| src.cut_short())
+            && let Some(it) = s.project.item(id)
+        {
+            errors.push(format!("{}: the file is incomplete, the last {:.1} s are missing: copy it again from the original", it.name, lost.seconds().max(0.1)));
+        }
     }
     // Project Settings ▸ Ingest: copy / transcode / create proxies
     // (image sequences are many files: ingest copies and transcodes single files only)
@@ -1758,13 +1807,12 @@ pub(crate) fn place_item(s: &mut Session, placement: ItemPlacement<'_>) -> Resul
         let mut next = p.next_id;
         let seq = p.sequence_mut(seq_id).ok_or(EngineError::NoSequence)?;
         let mut ctx = edit::EditCtx { next_id: &mut next, media_duration: &durations, media_start: &starts, min_duration: min };
-        let span = placements.iter().map(|x| x.1.start).min().zip(placements.iter().map(|x| x.1.end()).max());
+        let opened = insert.then(|| edit::grid::insert_span(seq, &placements));
         let ids = if insert { edit::insert(seq, placements, &mut ctx)? } else { edit::overwrite(seq, placements, &mut ctx)? };
-        if insert
-            && st.ripple_sequence_markers
-            && let Some((a, b)) = span
+        if st.ripple_sequence_markers
+            && let Some(gap) = opened
         {
-            crate::sequence_tools::ripple_markers(&mut seq.markers, a, b - a);
+            crate::sequence_tools::ripple_markers(&mut seq.markers, gap.start, gap.duration);
         }
         p.next_id = next;
         st.selection = ids.clone();
@@ -1812,20 +1860,28 @@ fn edit_at_source(s: &mut Session, insert: bool) -> Result<Value> {
     let (item, range) = source_range(s).ok_or_else(|| EngineError::Other("no source clip".into()))?;
     let seq = s.active_sequence().ok_or(EngineError::NoSequence)?;
     // Three-point editing: sequence In wins over the playhead.
-    let at = seq.mark_in.unwrap_or(s.playhead());
+    let rate = s.sequence_rate();
+    let at = rate.snap_nearest(seq.mark_in.unwrap_or(s.playhead()));
     let tg = s.targeting();
     let label = if insert { "Insert" } else { "Overwrite" };
     // split points: each channel takes its own range, offset by the difference of the In points;
     // without them both are the ordinary range at `at`
     let (vr, ar) = crate::sequence_tools::split_source_ranges(s, item, range)?;
     let base = vr.start.min(ar.start);
-    let (vat, aat) = (at + (vr.start - base), at + (ar.start - base));
+    // NTMapp: the channel that starts later may do so between two frames of the sequence, when the
+    // source has another rate: it starts on the nearest one, with the media that belongs there
+    let place = |r: TimeRange| {
+        let wanted = at + (r.start - base);
+        let on = rate.snap_nearest(wanted);
+        (TimeRange::from_bounds(r.start + (on - wanted), r.end()), on)
+    };
+    let ((vr, vat), (ar, aat)) = (place(vr), place(ar));
     let ids =
         place_item(s, ItemPlacement { item, range: vr, at: vat, vdest: tg.video_dest, adest: tg.audio_dest, insert, label, audio_split: Some((ar, aat)) })?;
     // the next edit follows what was placed: a clip runs at least a sequence frame however short its
-    // source range, and a channel the split Ins offset can start between sequence frames
+    // source range
     if let Some(end) = placed_end(s, &ids) {
-        s.set_playhead(s.sequence_rate().snap_nearest(end));
+        s.set_playhead(rate.snap_nearest(end));
     }
     Ok(json!({"clips": ids.iter().map(|c| c.0).collect::<Vec<_>>()}))
 }
@@ -2449,7 +2505,8 @@ fn build() -> Vec<CommandSpec> {
                         continue;
                     }
                     let start = live.iter().map(|(_, s, _)| *s).min().unwrap_or(ph);
-                    edit::ripple_trim_group(q, &ids, Edge::In, head, ctx)?;
+                    // NTMapp: from upstream #4812 (open there): what the trim really took, not what was asked
+                    let head = edit::ripple_trim_group(q, &ids, Edge::In, head, ctx)?;
                     if st.ripple_sequence_markers {
                         // the head [start, start + head) closes: later markers move back by it
                         crate::sequence_tools::ripple_markers(&mut q.markers, start + head, Tick::ZERO - head);
@@ -2892,24 +2949,24 @@ fn build() -> Vec<CommandSpec> {
             Ok(json!({"index": to}))
         }),
         cmd!("sequence.addEdit", "Add Edit", ["Sequence"], Some("Cmd+K"), r#"{"time":ticks?}"#, has_seq, |s, p| {
-            let t = time_p(s, p, "").unwrap_or(s.playhead());
+            let t = frame_time_p(s, p, "").unwrap_or(s.playhead());
             // Like Premiere: selected clips under the playhead are cut, and only they (#164);
             // with none, the targeted tracks are.
             let sel = s.state.selection.clone();
             let selected_here =
                 s.active_sequence().is_some_and(|q| sel.iter().any(|c| q.find_item(*c).is_some_and(|(_, it)| it.start < t && t < it.start + it.duration)));
             let n = if selected_here {
-                s.edit_sequence("Add Edit", |q, ctx, _| Ok(edit::razor_items(q, &sel, t, ctx)))?
+                s.edit_sequence("Add Edit", |q, ctx, _| Ok(add_edit(q, t, ctx, |_, c| sel.contains(&c))))?
             } else {
                 let tg = s.targeting().targeted;
-                s.edit_sequence("Add Edit", |q, ctx, _| Ok(edit::razor(q, &tg, t, ctx)))?
+                s.edit_sequence("Add Edit", |q, ctx, _| Ok(add_edit(q, t, ctx, |tr, _| tg.is_empty() || tg.contains(&tr))))?
             };
             Ok(json!({"cuts": n.len()}))
         }),
         cmd!("sequence.addEditAllTracks", "Add Edit to All Tracks", ["Sequence"], Some("Cmd+Shift+K"), r#"{"time":ticks?}"#, has_seq, |s, p| {
-            let t = time_p(s, p, "").unwrap_or(s.playhead());
+            let t = frame_time_p(s, p, "").unwrap_or(s.playhead());
             let n = s.edit_sequence("Add Edit to All Tracks", |q, ctx, _| {
-                let mut n = edit::razor(q, &[], t, ctx);
+                let mut n = add_edit(q, t, ctx, |_, _| true);
                 n.extend(edit::captions::split_captions_at(q, &[], t, ctx));
                 Ok(n)
             })?;
@@ -3071,6 +3128,7 @@ fn build() -> Vec<CommandSpec> {
                 }
                 let scale_motion = bool_p(p, "scaleMotion").unwrap_or(false);
                 let p = p.clone();
+                let media = s.media.clone();
                 let scaled = s.edit_with_display_flag("Sequence Settings", |pr, _| {
                     let mut renamed = false;
                     if let Some(n) = str_p(&p, "name") {
@@ -3124,7 +3182,15 @@ fn build() -> Vec<CommandSpec> {
                     let scaled = if scale_motion { edit::frame_size::scale_motion(q, old_size, new_size) } else { 0 };
                     let display_changed = previous.display != q.settings.display;
                     previous.display = q.settings.display;
-                    Ok((scaled, display_changed && !renamed && scaled == 0 && previous == q.settings))
+                    let only_display = display_changed && !renamed && scaled == 0 && previous == q.settings;
+                    // NTMapp: another Timebase has its frames elsewhere
+                    if q.settings.frame_rate != previous.frame_rate {
+                        crate::multicam::seq_edit(pr, id, &media, |q, ctx| {
+                            edit::grid::change_timebase(q, previous.frame_rate, ctx);
+                            Ok(())
+                        })?;
+                    }
+                    Ok((scaled, only_display))
                 })?;
                 Ok(json!({"scaledClips": scaled}))
             }
@@ -3231,10 +3297,11 @@ fn build() -> Vec<CommandSpec> {
                 .filter(|tr| tg.contains(&tr.id))
                 .find_map(|tr| tr.item_at(t).map(|i| i.range()))
                 .ok_or_else(|| EngineError::Other("no clip at the playhead".into()))?;
-            let fd = s.sequence_rate().frame_duration();
+            // the frames the clip is on: sound may start and end between two
+            let rate = s.sequence_rate();
             s.edit_sequence("Mark Clip", |q, _, _| {
-                q.mark_in = Some(r.start);
-                q.mark_out = Some(r.end() - fd);
+                q.mark_in = Some(rate.snap(r.start));
+                q.mark_out = Some(rate.snap(r.end() - Tick(1)));
                 Ok(())
             })?;
             Ok(Value::Null)
@@ -3245,10 +3312,10 @@ fn build() -> Vec<CommandSpec> {
             let items: Vec<_> = sel.iter().filter_map(|c| seq.find_item(*c).map(|(_, i)| i.range())).collect();
             let a = items.iter().map(|r| r.start).min().unwrap_or_default();
             let b = items.iter().map(|r| r.end()).max().unwrap_or_default();
-            let fd = s.sequence_rate().frame_duration();
+            let rate = s.sequence_rate();
             s.edit_sequence("Mark Selection", |q, _, _| {
-                q.mark_in = Some(a);
-                q.mark_out = Some(b - fd);
+                q.mark_in = Some(rate.snap(a));
+                q.mark_out = Some(rate.snap(b - Tick(1)));
                 Ok(())
             })?;
             Ok(Value::Null)
@@ -3323,7 +3390,7 @@ fn build() -> Vec<CommandSpec> {
                     return Ok(v);
                 }
                 let (_seq, ph) = marker_list_mut(s)?;
-                let t = sequence_time_p(s, p, "", "markers.add")?.unwrap_or(ph);
+                let t = sequence_frame_p(s, p, "", "markers.add")?.unwrap_or(ph);
                 let name = str_p(p, "name").unwrap_or("").to_string();
                 let comment = str_p(p, "comment").unwrap_or("").to_string();
                 let (color, custom_color) = marker_color_p(p, "markers.add")?.unwrap_or((Label::Green, None));
@@ -3632,7 +3699,7 @@ fn build() -> Vec<CommandSpec> {
                     }
                     let before = q.find_item(c).map(|(_, i)| i.range());
                     // clamp across all linked partners, then apply the common delta
-                    let mut dd = clamp_trim_linked(q, &clips, edge, mode, d, ctx)?;
+                    let mut dd = edit::clamp_trim_group(q, &clips, edge, mode, d, ctx)?;
                     if mode == TrimMode::Ripple {
                         // the clip and its linked partners ripple as one edit
                         let mut group = vec![c];
@@ -3811,15 +3878,14 @@ fn build() -> Vec<CommandSpec> {
             Ok(json!({"speed": sp}))
         }),
         cmd!("timeline.razor", "Razor", [], None, r#"{"time":ticks,"track":"V1"|id?,"clip":id?}"#, has_seq, |s, p| {
-            let t = time_p(s, p, "").unwrap_or(s.playhead());
+            let t = frame_time_p(s, p, "").unwrap_or(s.playhead());
             let tr = track_p(s, p, "track", "timeline.razor")?;
             let clip = clip_p(p, "clip");
             let n = if let Some(c) = clip {
                 let clips = with_links(s, &[c]);
-                s.edit_sequence("Razor", |q, ctx, _| Ok(edit::razor_items(q, &clips, t, ctx)))?
+                s.edit_sequence("Razor", |q, ctx, _| Ok(add_edit(q, t, ctx, |_, c| clips.contains(&c))))?
             } else {
-                let tracks: Vec<TrackId> = tr.into_iter().collect();
-                s.edit_sequence("Razor", |q, ctx, _| Ok(edit::razor(q, &tracks, t, ctx)))?
+                s.edit_sequence("Razor", |q, ctx, _| Ok(add_edit(q, t, ctx, |on, _| tr.is_none_or(|tr| tr == on))))?
             };
             Ok(json!({"cuts": n.len()}))
         }),
@@ -4072,6 +4138,7 @@ fn build() -> Vec<CommandSpec> {
                         _ => None,
                     }
                     .ok_or_else(|| bad("effects.setParam", "no such effect on clip"))?;
+                    refuse_time_remap(e, "effects.setParam")?;
                     // Warp Stabilizer runs only while its Stabilize flag is set: changing any other
                     // parameter stops the analysis (the caller cancels the job) and needs the
                     // Stabilize button again, as Premiere does.
@@ -4194,6 +4261,10 @@ fn build() -> Vec<CommandSpec> {
                         && let Some(d) = e.def().and_then(|d| d.param(&pid))
                     {
                         e.params.insert(pid.clone(), filmcraft_project::Param::new(d.default.clone()));
+                    }
+                    // keyframes of an imported or older project may still go
+                    if !e.param(&pid).is_some_and(filmcraft_project::Param::is_animated) {
+                        refuse_time_remap(e, "effects.toggleAnimation")?;
                     }
                     let prm = crate::masks::target_param(e, p, &pid).ok_or_else(|| bad("effects.toggleAnimation", "no such param"))?;
                     prm.toggle_animation(mt);
@@ -4594,6 +4665,8 @@ fn reset_params(e: &mut filmcraft_project::EffectInstance, only: Option<&str>, f
     let Some(d) = e.def() else { return false };
     let mut fresh = d.instance();
     resolve_auto_points(&mut fresh, if d.intrinsic { frame } else { source }, source);
+    // NTMapp: keyframes of Time Remapping are not played: a reset takes them away instead of adding one
+    let keeps_keys = !e.is_time_remap();
     let mut any = false;
     for (id, prm) in fresh.params {
         if only.is_some_and(|o| o != id) {
@@ -4601,7 +4674,7 @@ fn reset_params(e: &mut filmcraft_project::EffectInstance, only: Option<&str>, f
         }
         any = true;
         match e.params.get_mut(&id) {
-            Some(old) if old.is_animated() => old.set_at(mt, prm.value),
+            Some(old) if keeps_keys && old.is_animated() => old.set_at(mt, prm.value),
             _ => {
                 e.params.insert(id, prm);
             }
@@ -4630,6 +4703,15 @@ fn parse_interpolation(name: &str) -> filmcraft_project::Interpolation {
         "easeout" => filmcraft_project::Interpolation::EaseOut,
         _ => filmcraft_project::Interpolation::Linear,
     }
+}
+
+/// NTMapp: refuses a new value or keyframe for Time Remapping, which playback and export do not follow
+/// yet. What a project or an imported file already holds stays, and can be reset or deleted.
+pub(crate) fn refuse_time_remap(e: &filmcraft_project::EffectInstance, cmd: &str) -> Result<()> {
+    if e.is_time_remap() {
+        return Err(bad(cmd, "Time Remapping is not supported yet and would change nothing: set the speed of the whole clip with clip.speedDuration"));
+    }
+    Ok(())
 }
 
 /// `effects.addKeyframe` / `deleteKeyframe` / `moveKeyframe` / `setKeyframe` / `setKeyframeInterpolation`.
@@ -4667,6 +4749,9 @@ fn keyframe_op(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
             _ => None,
         }
         .ok_or_else(|| bad("keyframe", "no such effect"))?;
+        if op != "delete" {
+            refuse_time_remap(e, "keyframe")?;
+        }
         // the parameter's hard range, as `effects.setParam` checks it (a mask's own parameters have no definition)
         let range = if p.get("mask").is_none_or(Value::is_null) {
             e.def().and_then(|d| d.param(&pid)).and_then(|d| match d.kind {
@@ -4746,11 +4831,13 @@ fn keyframe_op(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
     })
 }
 
-/// The active sequence's In to Out (Out inclusive; the whole sequence when neither is set).
+/// The active sequence's In to Out (Out inclusive; the whole sequence when neither is set). A mark
+/// that an older project or an imported one holds between frames counts from the nearest one.
 pub(crate) fn in_out_range(s: &Session) -> Result<TimeRange> {
     let q = s.active_sequence().ok_or(EngineError::NoSequence)?;
-    let a = q.mark_in.unwrap_or(Tick::ZERO);
-    let b = marked_end(q.mark_out, q.settings.frame_rate).unwrap_or(q.duration());
+    let rate = q.settings.frame_rate;
+    let a = q.mark_in.map_or(Tick::ZERO, |t| rate.snap_nearest(t));
+    let b = marked_end(q.mark_out.map(|t| rate.snap_nearest(t)), rate).unwrap_or(q.duration());
     if b <= a {
         return Err(EngineError::Other("In point is after Out point".into()));
     }
@@ -4765,7 +4852,7 @@ fn mark(s: &mut Session, p: &Value, is_in: bool) -> Result<Value> {
         let key = if is_in { "in" } else { "out" };
         return s.execute("project.setMarks", json!({"item": item.0, key: t.0}));
     }
-    let t = time_p(s, p, "").unwrap_or(s.playhead());
+    let t = frame_time_p(s, p, "").unwrap_or(s.playhead());
     s.edit_sequence(if is_in { "Mark In" } else { "Mark Out" }, |q, _, _| {
         if is_in {
             q.mark_in = Some(t);
@@ -4794,7 +4881,7 @@ fn mark(s: &mut Session, p: &Value, is_in: bool) -> Result<Value> {
 /// or the start of the sequence.
 fn set_work_area_point(s: &mut Session, p: &Value, is_in: bool) -> Result<Value> {
     let cmd = if is_in { "sequence.setWorkAreaIn" } else { "sequence.setWorkAreaOut" };
-    let t = sequence_time_p(s, p, "", cmd)?.unwrap_or(s.playhead());
+    let t = sequence_frame_p(s, p, "", cmd)?.unwrap_or(s.playhead());
     let fd = s.sequence_rate().frame_duration();
     let seq = s.active_sequence().ok_or(EngineError::NoSequence)?;
     let (start, end) = seq.work_area.map(|w| (w.start, w.end())).unwrap_or((Tick::ZERO, seq.duration()));
@@ -4870,7 +4957,8 @@ fn param_value_to_json(value: &ParamValue) -> Value {
 fn copy_selection(s: &mut Session) {
     let Some(q) = s.active_sequence() else { return };
     let sel = with_links(s, &s.state.selection);
-    let min = sel.iter().filter_map(|c| q.find_item(*c).map(|(_, i)| i.start)).min().unwrap_or_default();
+    let of_picture = |t: TrackId| q.track(t).is_some_and(edit::grid::holds_pictures);
+    let min = edit::grid::group_start(q.settings.frame_rate, sel.iter().filter_map(|c| q.find_item(*c).map(|(t, i)| (of_picture(t), i.start))));
     let max = sel.iter().filter_map(|c| q.find_item(*c).map(|(_, i)| i.end())).max().unwrap_or_default();
     // Copy Paste Includes Sequence Markers: the markers inside the copied span go along
     let markers: Vec<Marker> = if s.state.copy_paste_sequence_markers {
@@ -4894,18 +4982,19 @@ fn copy_selection(s: &mut Session) {
             }
         }
     }
-    let frame = (q.settings.width, q.settings.height);
-    set_clipboard(&mut s.state, frame, (clip, markers));
+    let from = q.settings.clone();
+    set_clipboard(&mut s.state, &from, (clip, markers));
     s.state.clipboard_transitions = transitions;
 }
 
 /// Timeline clips (track kind, track index, item) and the sequence markers that go with them.
 type Clipboard = (Vec<(TrackKind, usize, filmcraft_project::TrackItem)>, Vec<Marker>);
 
-/// `frame` is the frame size of the sequence the clips come from.
-fn set_clipboard(st: &mut crate::EditorState, frame: (u32, u32), (clips, markers): Clipboard) {
+/// `from` are the settings of the sequence the clips come from.
+fn set_clipboard(st: &mut crate::EditorState, from: &SequenceSettings, (clips, markers): Clipboard) {
     st.clipboard = clips;
-    st.clipboard_frame = frame;
+    st.clipboard_frame = (from.width, from.height);
+    st.clipboard_rate = from.frame_rate;
     st.clipboard_markers = markers;
     st.clipboard_transitions.clear();
     st.caption_clipboard.clear();
@@ -4916,9 +5005,27 @@ fn set_clipboard(st: &mut crate::EditorState, frame: (u32, u32), (clips, markers
 fn store_cut(s: &mut Session, cut: Option<Clipboard>) -> usize {
     let Some(cut) = cut else { return 0 };
     let copied = cut.0.len();
-    let frame = s.active_sequence().map(|q| (q.settings.width, q.settings.height)).unwrap_or_default();
-    set_clipboard(&mut s.state, frame, cut);
+    let from = s.active_sequence().map(|q| q.settings.clone()).unwrap_or_default();
+    set_clipboard(&mut s.state, &from, cut);
     copied
+}
+
+/// Add Edit (and the Razor) at `t`, a time on a frame, on the clips `wanted` accepts. A clip on a
+/// video track whose own edge lies between frames (an older project) stays whole when the cut would
+/// leave less than a frame of it on either side. Sound is cut anyway: it may be finer than a frame.
+// NTMapp: from upstream #5562.
+fn add_edit(q: &mut filmcraft_project::Sequence, t: Tick, ctx: &mut edit::EditCtx, wanted: impl Fn(TrackId, ClipId) -> bool) -> Vec<ClipId> {
+    let rate = q.settings.frame_rate;
+    let frame = rate.frame_at(t);
+    let (before, after) = (rate.tick_of(frame.saturating_sub(1)), rate.tick_of(frame.saturating_add(1)));
+    let clips: Vec<ClipId> = q
+        .all_tracks()
+        .filter_map(|tr| {
+            let i = tr.item_at(t).filter(|i| wanted(tr.id, i.id))?;
+            (tr.kind == TrackKind::Audio || (i.start <= before && after <= i.end())).then_some(i.id)
+        })
+        .collect();
+    edit::razor_items(q, &clips, t, ctx)
 }
 
 /// What Lift and Extract put on the clipboard, as in Premiere (#3019): the clips of the unlocked
@@ -4936,8 +5043,8 @@ fn cut_range(q: &filmcraft_project::Sequence, tracks: &[TrackId], range: TimeRan
             clips.extend(t.items.into_iter().filter(|i| i.start >= range.start && i.end() <= range.end()).map(|i| (kind, ti, i)));
         }
     }
-    let min = clips.iter().map(|c| c.2.start).min()?;
     let max = clips.iter().map(|c| c.2.end()).max()?;
+    let min = edit::grid::group_start(q.settings.frame_rate, clips.iter().map(|c| (c.0 == TrackKind::Video, c.2.start)));
     for c in &mut clips {
         c.2.start -= min;
     }
@@ -4951,7 +5058,8 @@ fn cut_range(q: &filmcraft_project::Sequence, tracks: &[TrackId], range: TimeRan
 
 /// Paste the clipboard at the playhead (`insert` ripples later clips right instead of
 /// overwriting). Caption clipboards go to the caption track. Pasted clips get fresh ids, links
-/// and groups of their own, are selected, and the playhead moves to their end.
+/// and groups of their own, are selected, and the playhead moves to their end. In a sequence of
+/// another frame rate their cuts go to its frames (NTMapp, [`edit::grid::FrameEdges`]).
 fn paste(s: &mut Session, insert: bool) -> Result<Value> {
     if !s.state.caption_clipboard.is_empty() {
         return crate::captions::paste(s, insert);
@@ -4959,6 +5067,7 @@ fn paste(s: &mut Session, insert: bool) -> Result<Value> {
     let at = s.playhead();
     let clip = s.state.clipboard.clone();
     let from = s.state.clipboard_frame;
+    let was = (s.state.clipboard_rate, at);
     let markers = if s.state.copy_paste_sequence_markers { s.state.clipboard_markers.clone() } else { Vec::new() };
     let transitions = s.state.clipboard_transitions.clone();
     let end = s.edit_sequence(if insert { "Paste Insert" } else { "Paste" }, |q, ctx, st| {
@@ -4986,6 +5095,8 @@ fn paste(s: &mut Session, insert: bool) -> Result<Value> {
             }
             placements.push((t.id, it));
         }
+        let edges = edit::grid::settle_placements(q, was, &mut placements, ctx);
+        let gap = edit::grid::insert_span(q, &placements);
         let end = placements.iter().map(|p| p.1.end()).max().unwrap_or(at);
         let ids = if insert { edit::insert(q, placements, ctx)? } else { edit::overwrite(q, placements, ctx)? };
         // the copied transitions go onto the pasted clips, on the track those clips landed on
@@ -4998,14 +5109,18 @@ fn paste(s: &mut Session, insert: bool) -> Result<Value> {
                 continue;
             }
             let Some(t) = q.track_mut(track) else { continue };
-            t.transitions.push(Transition { id: TransitionId(ctx.alloc()), start: x.start + at, from, to, ..x.clone() });
+            let mut x = Transition { id: TransitionId(ctx.alloc()), start: x.start + at, from, to, ..x.clone() };
+            edges.settle_transition(&mut x, t);
+            t.transitions.push(x);
             t.sort();
         }
         if insert && st.ripple_sequence_markers {
-            crate::sequence_tools::ripple_markers(&mut q.markers, at, end - at);
+            crate::sequence_tools::ripple_markers(&mut q.markers, gap.start, gap.duration);
         }
         for m in &markers {
-            q.markers.push(Marker { id: MarkerId(ctx.alloc()), start: m.start + at, ..m.clone() });
+            let mut m = Marker { id: MarkerId(ctx.alloc()), start: m.start + at, ..m.clone() };
+            edit::grid::settle_marker(q.settings.frame_rate, &mut m);
+            q.markers.push(m);
         }
         q.markers.sort_by_key(|m| m.start);
         st.selection = ids;
@@ -5057,6 +5172,24 @@ fn nest(s: &mut Session, p: &Value) -> Result<Value> {
     let start = items.iter().map(|i| i.2.start).min().unwrap_or_default();
     let end = items.iter().map(|i| i.2.end()).max().unwrap_or_default();
     let span = TimeRange::new(start, end - start);
+    // NTMapp: the picture of the nest starts and ends on frames, also when sound that is cut finer does not
+    let span = if items.iter().any(|i| i.0 == TrackKind::Video) {
+        let rate = q.settings.frame_rate;
+        let whole = edit::grid::frames_over(rate, span);
+        // An older project's clips may touch between two frames. The part of a frame added there would
+        // run into the clip that follows, and the nest would lose its place or its sound: it then keeps
+        // the edges of its clips.
+        let between = |t: &Tick| !edit::grid::on_frame(rate, *t);
+        let older = items.iter().any(|i| i.0 == TrackKind::Video && [i.2.start, i.2.end()].iter().any(between));
+        let in_the_way = |r: TimeRange| {
+            let own = q.all_tracks().filter(|t| t.items.iter().any(|x| sel.contains(&x.id)));
+            own.flat_map(|t| &t.items).any(|x| !sel.contains(&x.id) && x.range().overlaps(&r))
+        };
+        if older && in_the_way(whole) && !in_the_way(span) { span } else { whole }
+    } else {
+        span
+    };
+    let start = span.start;
     let tracks_of = |kind: TrackKind| -> Vec<usize> {
         let mut v: Vec<usize> = items.iter().filter(|i| i.0 == kind).map(|i| i.1).collect();
         v.sort_unstable();
@@ -5130,7 +5263,12 @@ fn nest(s: &mut Session, p: &Value) -> Result<Value> {
         for e in &mut v.effects {
             resolve_auto_points(e, (q.settings.width, q.settings.height), (q.settings.width, q.settings.height));
         }
-        let a = pr.make_track_item(nid, TrackKind::Audio, start, whole, rate).ok_or_else(|| EngineError::Other("cannot place the nested sequence".into()))?;
+        let mut a =
+            pr.make_track_item(nid, TrackKind::Audio, start, whole, rate).ok_or_else(|| EngineError::Other("cannot place the nested sequence".into()))?;
+        // NTMapp: a new clip's length goes to a frame; the nest is as long as what it replaces, also
+        // when that ends between two frames, so it neither leaves a gap nor runs into the next clip
+        v.duration = whole.duration;
+        a.duration = whole.duration;
         let (link, new_video, new_audio) = (pr.alloc_id(), pr.alloc_id(), pr.alloc_id());
         let seq = pr.sequence_mut(seq_id).ok_or(EngineError::NoSequence)?;
         edit::delete_items(seq, &removed);
@@ -5375,9 +5513,10 @@ fn ripple_delete_gap(s: &mut Session, g: crate::GapSelection) -> Result<Value> {
         s.state.gap_selection = None;
         return Err(EngineError::Other("the selected gap is no longer there".into()));
     }
+    let closes = s.active_sequence().and_then(|q| edit::closable_gap(q, g.track, g.range.start).ok()).unwrap_or(g.range);
     close_gap(s, g.track, g.range.start)?;
     s.state.gap_selection = None;
-    Ok(json!({"closed": g.range.duration.0}))
+    Ok(json!({"closed": closes.duration.0}))
 }
 
 /// `sequence.closeGap` with no gap selected: every span where no track has anything, between In

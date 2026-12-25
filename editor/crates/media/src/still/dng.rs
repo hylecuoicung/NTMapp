@@ -16,9 +16,9 @@ use filmcraft_frame::{AudioBuffer, VideoFrame};
 use filmcraft_time::FrameRate;
 use image::metadata::Orientation;
 
-use super::DEFAULT_STILL_DURATION;
+use super::{CACHE, DEFAULT_STILL_DURATION, Original, Pictures};
 use crate::raw::{self, RawInfo, RawSettings};
-use crate::{FrameCache, FrameRequest, MediaError, MediaInfo, MediaKind, MediaSource, Result, SharedSource, VideoStreamInfo};
+use crate::{FrameRequest, MediaError, MediaInfo, MediaKind, MediaSource, Result, SharedSource, VideoStreamInfo};
 
 /// The codec name of DNG stills in the media info.
 pub const CODEC: &str = "DNG";
@@ -118,17 +118,17 @@ pub fn as_shot(bytes: &[u8]) -> Option<(f64, f64)> {
 /// A DNG still: developed with its raw settings, once per reduced-resolution level asked for.
 pub struct DngStill {
     info: MediaInfo,
-    bytes: Arc<[u8]>,
     settings: RawSettings,
     as_shot: Option<(f64, f64)>,
-    /// Developed pictures by level ([`raw::scale_level`]).
-    cache: FrameCache<u8>,
+    /// Developed pictures by level ([`raw::scale_level`]). NTMapp: held within the stills' budget.
+    pictures: Pictures,
 }
 
 impl DngStill {
-    /// Develop `bytes` at full resolution with `settings` (an error if it cannot be developed).
-    pub fn open(name: &str, bytes: Arc<[u8]>, settings: RawSettings) -> Result<Self> {
-        let d = decode_with(name, &bytes, &settings, 0)?;
+    /// Develop `bytes`, the whole file `original`, at full resolution with `settings` (an error if
+    /// it cannot be developed).
+    pub fn open(name: &str, bytes: &[u8], original: Original, settings: RawSettings) -> Result<Self> {
+        let d = decode_with(name, bytes, &settings, 0)?;
         let info = MediaInfo {
             name: name.to_string(),
             kind: MediaKind::Still,
@@ -154,9 +154,7 @@ impl DngStill {
             drop_frame_timecode: false,
             file_size: Some(bytes.len() as u64),
         };
-        let cache = FrameCache::new(512 << 20);
-        cache.insert(0, Arc::new(d.frame));
-        Ok(Self { info, as_shot: as_shot(&bytes), bytes, settings, cache })
+        Ok(Self { info, as_shot: as_shot(bytes), settings, pictures: Pictures::new(original, Arc::new(d.frame), CACHE.clone()) })
     }
 }
 
@@ -166,12 +164,8 @@ impl MediaSource for DngStill {
     }
     fn video_frame(&self, req: FrameRequest) -> Result<Arc<VideoFrame>> {
         let level = raw::scale_level(req.scale);
-        if let Some(f) = self.cache.get(&level) {
-            return Ok(f);
-        }
-        let f = Arc::new(decode_with(&self.info.name, &self.bytes, &self.settings, level)?.frame);
-        self.cache.insert(level, f.clone());
-        Ok(f)
+        let name = &self.info.name;
+        self.pictures.get(name, level, false, |bytes| Ok(Arc::new(decode_with(name, bytes, &self.settings, level)?.frame)))
     }
     fn audio(&self, _start: i64, _frames: usize, _sample_rate: u32) -> Result<AudioBuffer> {
         Err(MediaError::NoStream("audio"))
@@ -181,7 +175,9 @@ impl MediaSource for DngStill {
     }
     fn with_raw_settings(&self, settings: &RawSettings) -> Option<SharedSource> {
         // a file that developed once develops again; if not, the caller keeps this source
-        DngStill::open(&self.info.name, self.bytes.clone(), *settings).ok().map(|s| Arc::new(s) as SharedSource)
+        let original = self.pictures.original.clone();
+        let bytes = original.read(&self.info.name).ok()?;
+        DngStill::open(&self.info.name, &bytes, original, *settings).ok().map(|s| Arc::new(s) as SharedSource)
     }
 }
 
