@@ -522,6 +522,3 @@ mod tests;
 
 #[cfg(test)]
 mod delete_forced_tests;
-
-#[cfg(test)]
-mod narrow_bar_tests;

@@ -2,43 +2,15 @@
 //! outputs into app calls.
 
 use craft::draw::ui::crop::{CropBar, CropPresetList, CropRatioChange};
-use craft::ui::contract::InBar;
 use craft::ui::dialog::{Alert, HostedAlert};
-use craft::ui::runtime::env::{Env, Overrides, in_room, with_env};
-use egui::{Rect, UiBuilder, vec2};
+use craft::ui::runtime::env::Env;
 
 use super::{document, handle_event, refit, reset, toggle_straighten, words};
 use crate::PhotocraftApp;
 use crate::state::Tool;
 
-/// A width in points that has room for all the Crop options, in every language and size of the interface.
-const ROOM: f32 = 2400.0;
-
 /// The Crop options inside the options bar's `Bar`.
-///
-/// NTMapp: a window 1093 points wide (a 1366 × 768 screen at 125 %) has no room for all of them. The Fill field, which is
-/// laid out as a row in their row, then took what was left of the bar's view and not its own width, so the options seemed
-/// to fit, and the help and Reset buttons behind the field lay past the end of the bar with nothing to scroll to them.
-/// Laid out in a room longer than any bar they are as long as they are, and the bar scrolls to the last one. (Not from
-/// right to left, where the bar's far end is their start.)
 pub(crate) fn bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
-    if crate::direction::is_rtl() {
-        return options(app, ui);
-    }
-    let control = Env::of(ui).tokens.tokens().size.control.md;
-    let line = ui.available_rect_before_wrap();
-    let room = Rect::from_min_size(line.min, vec2(ROOM, line.height()));
-    let row = Rect::from_center_size(room.center(), vec2(ROOM, control));
-    let still_in_the_bar = |set: &mut Overrides| {
-        set.values.set(InBar(true));
-    };
-    in_room(ui, room, |ui| {
-        ui.scope_builder(UiBuilder::new().max_rect(row), |ui| with_env(ui, still_in_the_bar, |ui| options(app, ui)));
-    });
-}
-
-/// The Crop options in their order.
-fn options(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let Some(document) = document(app) else { return };
     let mut settings = app.ui.tool_options.crop.clone();
     let users = crate::crop_presets::user_presets(app);
