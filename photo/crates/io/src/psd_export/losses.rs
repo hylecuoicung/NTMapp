@@ -32,9 +32,22 @@ pub fn losses(doc: &Document, filter_name: &dyn Fn(&str) -> String) -> Vec<Strin
             LayerContent::Text(t) if t.psd_raw.is_none() && photocraft_text::psd::build_tysh(t, doc.resolution_dpi, None).is_none() => {
                 lost.push(format!("layer \"{}\": its type as editable text", l.name));
             }
-            LayerContent::Smart(sm) => changed_filters(l, sm, filter_name, &mut lost),
+            LayerContent::Smart(sm) => {
+                changed_filters(l, sm, filter_name, &mut lost);
+                // The writer has nowhere to put it, so the file opens with the plain contents.
+                if sm.stack_mode.is_some() {
+                    lost.push(format!("layer \"{}\": its Stack Mode", l.name));
+                }
+            }
             _ => {}
         }
+        // Of a video layer the writer keeps the frame shown, as the layer's pixels.
+        if l.video.as_ref().is_some_and(|v| v.len() > 1) {
+            lost.push(format!("layer \"{}\": its video frames, except the one shown", l.name));
+        }
+    }
+    if !doc.variables.defs.is_empty() || !doc.variables.data_sets.is_empty() {
+        lost.push("the variables and data sets".into());
     }
     lost
 }
