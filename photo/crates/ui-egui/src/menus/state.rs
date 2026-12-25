@@ -28,6 +28,7 @@ pub(crate) fn zoom_out_at_minimum(app: &PhotocraftApp) -> bool {
 pub(super) fn undo_menu_label(app: &PhotocraftApp) -> Option<&'static str> {
     if crate::vector_ui::pen_can_undo(app)
         || crate::transform_tool::is_enabled(app, "edit.undo").is_some()
+        || crate::distort_ui::open_warp::open(app)
         || crate::crop_ui::is_enabled(app, "edit.undo").is_some()
         || crate::caf_ui::owns_history_shortcuts(app)
         || (app.ui.tool == crate::state::Tool::Remove && !app.remove_pending.is_empty())
@@ -53,6 +54,10 @@ pub fn is_enabled(app: &PhotocraftApp, id: &str) -> bool {
     }
     if crate::tool_shortcuts::tool(id).is_some() {
         return true;
+    }
+    // NTMapp: an open Puppet or Perspective Warp has Undo and Redo and greys what waits for it.
+    if let Some(on) = crate::distort_ui::open_warp::is_enabled(app, id) {
+        return on;
     }
     // Fit Artboard on Screen needs a board to fit (the bridged view command carries no engine rule).
     if id == "view.fitArtboardOnScreen" {

@@ -1,0 +1,159 @@
+//! NTMapp: an open Puppet Warp or Perspective Warp has the keys, the commands and the canvas until it is committed or
+//! cancelled.
+//!
+//! The canvas shows the warp's own copy of the document, so whatever reached the document behind it changed something
+//! nobody saw: Ctrl+Z took back an earlier step instead of the last pin, Delete removed the layer, the arrows moved it
+//! and the picked tool painted beside the mesh. So Undo, Redo, Delete and the arrows are the warp's. The commands that
+//! wait for a pending crop ([`crate::crop_ui::available_while_pending`]) wait for the warp too, and so do the saves,
+//! which would write the document without it. Of the tools only the ones that move the view run on its canvas.
+
+use craft::behavior::kurbo::Vec2;
+use photocraft_doc::DocId;
+use serde_json::Value;
+
+use crate::PhotocraftApp;
+
+/// The commands that open the warps. The control channel drives an open one through the same ids (`{"ui": …}`).
+const OPENERS: [&str; 4] = ["edit.puppetWarp", "edit.perspectiveWarp", "layer.smartObjects.puppetWarp", "layer.smartObjects.perspectiveWarp"];
+
+/// Whether a warp is open on document `id`.
+pub(crate) fn on(app: &PhotocraftApp, id: DocId) -> bool {
+    let warp = &app.distort;
+    warp.puppet.as_ref().is_some_and(|p| p.document == id) || warp.perspective.as_ref().is_some_and(|p| p.document == id)
+}
+
+/// Whether a warp is open on the active document.
+pub(crate) fn open(app: &PhotocraftApp) -> bool {
+    super::active_doc(app).is_some_and(|id| on(app, id))
+}
+
+/// Whether the open warp has a step to undo and one to redo.
+pub(crate) fn steps(app: &PhotocraftApp) -> Option<(bool, bool)> {
+    if !open(app) {
+        return None;
+    }
+    let pins = app.distort.puppet.as_ref().map(|p| (p.warp.can_undo(), p.warp.can_redo()));
+    pins.or_else(|| app.distort.perspective.as_ref().map(|p| (p.warp.can_undo(), p.warp.can_redo())))
+}
+
+/// The document whose open warp moved something: what closing it would lose.
+pub(crate) fn unsaved(app: &PhotocraftApp) -> Option<DocId> {
+    let warp = &app.distort;
+    let moved = warp.puppet.as_ref().is_some_and(|p| p.warp.result().is_some()) || warp.perspective.as_ref().is_some_and(|p| p.warp.result().is_some());
+    super::active_doc(app).filter(|id| moved && on(app, *id))
+}
+
+/// Whether command `id` runs while a warp is open: Undo and Redo do, on the warp's steps.
+fn available(id: &str) -> bool {
+    crate::crop_ui::available_while_pending(id) && !matches!(id, "image.crop" | "edit.toggleLastState") && !crate::transform_tool::saves_document(id)
+}
+
+/// Whether the open warp keeps command `id` back.
+pub(crate) fn blocks(app: &PhotocraftApp, id: &str) -> bool {
+    !available(id) && open(app)
+}
+
+/// Whether the menus' gate lets command `id` through while a warp is open. A save goes on to the refusal that says why
+/// ([`disabled_reason`]): one that does nothing without a word looks like a saved file.
+pub(crate) fn passes(id: &str) -> bool {
+    available(id) || OPENERS.contains(&id) || crate::transform_tool::saves_document(id)
+}
+
+/// Whether the open warp drops command `id` of a key without a word.
+pub(crate) fn holds_key(app: &PhotocraftApp, id: &str) -> bool {
+    blocks(app, id) && !crate::transform_tool::saves_document(id)
+}
+
+/// Why command `id` is greyed while a warp is open, in English.
+pub(crate) fn disabled_reason(app: &PhotocraftApp, id: &str) -> Option<String> {
+    blocks(app, id).then(|| WAIT.into())
+}
+
+/// The menu state of command `id` while a warp is open; `None` where the command's own rules decide.
+pub(crate) fn is_enabled(app: &PhotocraftApp, id: &str) -> Option<bool> {
+    let (undo, redo) = steps(app)?;
+    match id {
+        "edit.undo" => Some(undo),
+        "edit.redo" => Some(redo),
+        _ => (!available(id)).then_some(false),
+    }
+}
+
+/// What command `id` answers when it is run while a warp is open: Undo and Redo step the warp, and a save or a step in
+/// History waits for it. `None` for the other commands, and when no warp is open.
+pub(crate) fn intercept(app: &mut PhotocraftApp, id: &str) -> Option<Result<Value, String>> {
+    if !open(app) {
+        return None;
+    }
+    let waits = id == "edit.toggleLastState" || crate::crop_ui::jumps_in_history(id) || crate::transform_tool::saves_document(id);
+    match id {
+        "edit.undo" => step(app, false),
+        "edit.redo" => step(app, true),
+        _ if waits => return Some(Err(wait())),
+        _ => return None,
+    }
+    Some(Ok(Value::Null))
+}
+
+/// [`intercept`] for a command run from a menu, a key or the palette, where everything that changes the document waits.
+pub(crate) fn intercept_menu(app: &mut PhotocraftApp, id: &str, params: &Value) -> Option<Result<Value, String>> {
+    if blocks(app, id) && params.get("ui").is_none() {
+        return Some(Err(wait()));
+    }
+    intercept(app, id)
+}
+
+/// What a save answers that does not come from a menu or a key, as the one of the unsaved-changes prompt: it would write
+/// the document without the warp, and the prompt then closes it.
+pub(crate) fn before_save(app: &PhotocraftApp, id: &str) -> Option<Result<Value, String>> {
+    (crate::transform_tool::saves_document(id) && open(app)).then(|| Err(wait()))
+}
+
+const WAIT: &str = "Commit or cancel the warp first";
+
+fn wait() -> String {
+    tl!(WAIT).into()
+}
+
+/// Takes one step of the open warp back or forward; nothing during a drag or with no step to take.
+fn step(app: &mut PhotocraftApp, redo: bool) {
+    if app.distort.puppet.is_some() {
+        let _ = if redo { crate::puppet_ui::redo(app) } else { crate::puppet_ui::undo(app) };
+    } else if let Some(planes) = app.distort.perspective.as_mut() {
+        let _ = if redo { planes.warp.redo() } else { planes.warp.undo() };
+    }
+}
+
+/// Delete and Backspace remove the picked pins; Perspective Warp has nothing for them. `false` when no warp is open.
+pub(crate) fn delete_key(app: &mut PhotocraftApp) -> bool {
+    if !open(app) {
+        return false;
+    }
+    if app.distort.puppet.as_ref().is_some_and(|p| !p.warp.dragging()) {
+        let _ = crate::puppet_ui::delete_selected(app);
+    }
+    true
+}
+
+/// An arrow key moves the picked pins; `toward` is its direction in document units. `false` when no warp is open.
+pub(crate) fn arrow_key(app: &mut PhotocraftApp, toward: Vec2, far: bool) -> bool {
+    if !open(app) {
+        return false;
+    }
+    if app.distort.puppet.as_ref().is_some_and(|p| !p.warp.dragging()) {
+        crate::puppet_ui::nudge_selected(app, toward, far);
+    }
+    true
+}
+
+/// Enter commits the open warp and Escape drops it, as the options bar's check mark and cancel button do.
+pub(crate) fn finish(app: &mut PhotocraftApp, commit: bool) {
+    if !commit {
+        app.distort.puppet = None;
+        app.distort.perspective = None;
+    } else if app.distort.puppet.is_some() {
+        crate::puppet_ui::commit(app);
+    } else {
+        crate::perspective_ui::commit(app);
+    }
+}
