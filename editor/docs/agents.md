@@ -178,22 +178,26 @@ the apps it finds:
 
 Everything else in each file is kept (a TOML file keeps its comments and layout), and a `.bak`
 copy is saved first. Entries left by an uninstalled copy of the editor are removed. A damaged file
-is replaced only when you choose Replace. For any other AI app, the window shows the `mcpServers`
-entry with a button that copies it. Then quit each app fully and open it again
+is replaced only when you choose Replace; a file that cannot be read or written is left alone, and
+the window names its app beside the ones it connected. For any other AI app, the window shows the
+`mcpServers` entry with a button that copies it. Then quit each app fully and open it again
 (`crates/ui-egui/src/ai_connect.rs`).
 
 **Rough cuts for Premiere Pro.** In this fork, File ▸ Export ▸ Premiere Pro (XML)…
 (`file.exportPremiere {path, sequence?}`) writes the sequence as Final Cut Pro 7 XML under the
 name an editor looks for. Premiere Pro opens it with File ▸ Import and links the media by its
 paths (Link Media asks when the paths differ there). It is the file Final Cut Pro XML… writes,
-except for stereo: a clip that plays both channels of a stereo file on a stereo track is written
-as two linked clip items, one per channel, on a pair of tracks marked as the halves of one stereo
+except for stereo: a clip that plays two channels of a file, or a nested sequence, on a stereo track is
+written as two linked clip items, one per side, on a pair of tracks marked as the halves of one stereo
 track. Written as one clip item, as Final Cut Pro XML… still writes it, such a clip arrives in
 Premiere Pro as its left channel only
 ([storytold/filmcraft#6730](https://github.com/storytold/filmcraft/issues/6730)). The layout
-follows that issue and has not been tried in Premiere Pro from this fork. Mono clips, clips of one
-channel, 5.1 files, nested sequences and clips on tracks that are not stereo tracks are written as
-before.
+follows that issue and Premiere Pro's own files, and has not been tried in Premiere Pro from this fork.
+Mono clips, clips of one channel and clips on mono tracks are one clip item; of a 5.1 file the pair has
+the left and the right. Mute switches the track off, its volume goes into its clips' levels, and Scale to
+Frame Size becomes the clip's scale. The answer's `report` names what the format has no place for (a
+track's pan and effects, speed ramps, titles…). Captions are SRT files beside the XML (`captions` in the
+answer), which never replace a file that is there.
 Opening or importing the file here reads each pair as the one stereo clip again
 (`crates/interchange/src/premiere_xml.rs`).
 

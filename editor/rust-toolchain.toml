@@ -1,0 +1,7 @@
+# NTMapp: the Rust release that our checks and releases build with; Editor 0.21.10 was made with it. Without
+# a pin, every new Rust release changes the compiler of the next build by itself: 1.101 came out on
+# 2026-12-24, with new lints that fail the checks. Raise it in a commit of its own, together with
+# photo/rust-toolchain.toml. `rust-version` in Cargo.toml is the oldest release the sources support.
+[toolchain]
+channel = "1.100.1"
+components = ["clippy", "rustfmt"]

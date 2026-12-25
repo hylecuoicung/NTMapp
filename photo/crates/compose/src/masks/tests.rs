@@ -196,6 +196,14 @@ fn one_tile(sample: SampleType) -> Surface {
     surface
 }
 
+// NTMapp: clones of a surface share one tile map, so a tile's reference count stays the same
+// however many surfaces hold it. Whether something still keeps a surface shows only in its tiles
+// being alive once every other owner is gone.
+/// A look at the surface's tile that does not keep it alive.
+fn tile_of(surface: &Surface) -> Weak<photocraft_raster::Tile> {
+    Arc::downgrade(surface.tiles().next().unwrap().1)
+}
+
 #[test]
 fn charges_input_and_output_at_every_depth_including_off_canvas_tiles() {
     let result = one_tile(SampleType::F32);
@@ -252,36 +260,38 @@ fn oversized_results_are_usable_without_retention_or_other_eviction() {
     let small = Surface::new(FORMAT);
     let small_bytes = entry_bytes(&small, None);
     cache.insert(1, small, None, small_bytes, bytes - 1, cache.generation);
-    let tile = surface.tiles().next().unwrap().1.clone();
-    let owners = Arc::strong_count(&tile);
+    let tile = tile_of(&surface);
     cache.insert(2, surface.clone(), None, bytes, bytes - 1, cache.generation);
     assert!(cache.get(2).is_none());
     assert!(cache.get(1).is_some());
     assert_eq!(cache.bytes, small_bytes);
-    assert_eq!(Arc::strong_count(&tile), owners);
     assert_eq!(surface.pixel(0, 0), vec![0.0]);
+    drop(surface);
+    assert!(tile.upgrade().is_none(), "the cache kept the result it refused");
 }
 
 #[test]
 fn replacement_and_purge_release_accounted_bytes_and_tile_references() {
-    let first = one_tile(SampleType::U8);
-    let second = one_tile(SampleType::F32);
-    let first_bytes = entry_bytes(&first, None);
-    let second_bytes = entry_bytes(&second, None);
-    let first_tile = first.tiles().next().unwrap().1.clone();
-    let second_tile = second.tiles().next().unwrap().1.clone();
+    let (first, first_input) = (one_tile(SampleType::U8), one_tile(SampleType::U16));
+    let (second, second_input) = (one_tile(SampleType::F32), one_tile(SampleType::U8));
+    let first_bytes = entry_bytes(&first, Some(&first_input));
+    let second_bytes = entry_bytes(&second, Some(&second_input));
+    let first_tiles = [tile_of(&first), tile_of(&first_input)];
+    let second_tiles = [tile_of(&second), tile_of(&second_input)];
     let mut cache = Cache::default();
-    cache.insert(1, first.clone(), None, first_bytes, CACHE_BUDGET, cache.generation);
-    assert_eq!(Arc::strong_count(&first_tile), 3);
-    cache.insert(1, second.clone(), None, second_bytes, CACHE_BUDGET, cache.generation);
+    // The cache gets the only surfaces, so each tile lives exactly as long as its entry.
+    cache.insert(1, first, Some(first_input), first_bytes, CACHE_BUDGET, cache.generation);
+    assert_eq!(cache.bytes, first_bytes);
+    assert!(first_tiles.iter().all(|t| t.upgrade().is_some()), "an entry keeps its mask and the input its key names");
+    cache.insert(1, second, Some(second_input), second_bytes, CACHE_BUDGET, cache.generation);
     assert_eq!(cache.bytes, second_bytes);
     assert_eq!(cache.map.len(), 1);
-    assert_eq!(Arc::strong_count(&first_tile), 2);
-    assert_eq!(Arc::strong_count(&second_tile), 3);
+    assert!(first_tiles.iter().all(|t| t.upgrade().is_none()), "the replaced entry's tiles are still held");
+    assert!(second_tiles.iter().all(|t| t.upgrade().is_some()));
     assert_eq!(cache.clear(), second_bytes);
     assert_eq!(cache.bytes, 0);
     assert!(cache.map.is_empty());
-    assert_eq!(Arc::strong_count(&second_tile), 2);
+    assert!(second_tiles.iter().all(|t| t.upgrade().is_none()), "the purged entry's tiles are still held");
     assert_eq!(cache.clear(), 0);
 }
 

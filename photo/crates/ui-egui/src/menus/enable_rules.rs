@@ -209,6 +209,20 @@ fn free_transform_targets_one_artboard(app: &crate::PhotocraftApp) -> bool {
     targets == [id] && photocraft_engine::transform_cmds::box_targets(&st.doc, &targets) == [id]
 }
 
+/// NTMapp: why `id` with `params` must not change the active layer: it is hidden, so nobody would see it change. The
+/// engine refuses the same calls with the same sentence, the brush's own. None for what edits the targeted mask or
+/// channel in place of the layer, while type is edited (Cut then takes the text), and for a control call to a window
+/// that is open already.
+pub(crate) fn hidden_layer(app: &crate::PhotocraftApp, id: &str, params: &serde_json::Value) -> Option<&'static str> {
+    use photocraft_engine::hidden_target::edit_refusal;
+    if app.ui.text_edit.is_some() || params.get("ui").is_some() {
+        return None;
+    }
+    let id = if id.starts_with(crate::plugin_ui::PREFIX) { "plugin.run" } else { id };
+    edit_refusal(&app.session, id, params)?;
+    edit_refusal(&app.session, id, &app.with_mask_target(id, params.clone()))
+}
+
 /// Why a menu item that [`disabled`] greys for the layer selection is refused when it is invoked
 /// anyway (a shortcut, the control channel's `ui.menu.invoke`), before any session opens. A
 /// control call (`{"ui": …}`) for a Puppet Warp or Perspective Warp already open is not refused: it
@@ -216,6 +230,10 @@ fn free_transform_targets_one_artboard(app: &crate::PhotocraftApp) -> bool {
 pub fn refusal(app: &crate::PhotocraftApp, id: &str, params: &serde_json::Value) -> Option<String> {
     if id == "edit.freeTransform" && free_transform_targets_one_artboard(app) {
         return Some(tl!("Free Transform is unavailable for an artboard. Select a layer inside it to transform its contents.").into());
+    }
+    // NTMapp: before the dialog of an adjustment or a filter opens, and before a type layer is rasterized for one.
+    if let Some(why) = hidden_layer(app, id, params) {
+        return Some(why.into());
     }
     let open = match id {
         "edit.puppetWarp" => app.distort.puppet.is_some(),
@@ -242,6 +260,9 @@ pub fn refusal(app: &crate::PhotocraftApp, id: &str, params: &serde_json::Value)
 
 pub fn disabled(app: &crate::PhotocraftApp, id: &str) -> bool {
     if id == "edit.freeTransform" && free_transform_targets_one_artboard(app) {
+        return true;
+    }
+    if hidden_layer(app, id, &serde_json::Value::Null).is_some() {
         return true;
     }
     let Some(st) = app.session.active() else { return false };

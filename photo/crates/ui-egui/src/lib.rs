@@ -66,6 +66,8 @@ pub mod links;
 pub mod memory_warning;
 pub mod menu_catalog;
 pub mod menus;
+// NTMapp: no crash on a mesh without triangles.
+pub(crate) mod mesh_guard;
 mod modifier_keys;
 pub mod monitor_status;
 pub mod notices;
@@ -77,6 +79,7 @@ pub mod proxy;
 pub mod release_feed;
 pub mod render_path;
 pub(crate) mod scratch_reads;
+mod session_end;
 pub mod state;
 pub mod texel_guard;
 pub mod theme;
@@ -274,7 +277,7 @@ pub use services::{
     CursorPosFn, DiscardAutosaveFn, DiscardRecoveryEntryFn, ExportFn, ExportSettings, ExternalSvgEditor, ExternalSvgSession, ExternalVectorSave,
     ExternalVectorSource, FileStamp, FileStampFn, FormatChoices, ImportFn, Inbox, LoadTextFn, OpenExternalSvgFn, OpenUrlFn, OsEventsFn, PenEndFn,
     PhotoshopShortcutsFn, PlaceInbox, PrimaryDownFn, RecoverFn, Recoverable, RightButtonDownFn, SameFileFn, SaveFileFn, SaveTextFn, SaveWindowFn, Services,
-    SystemThemeFn, TabletPollFn, TrashFn, WindowFrameFn, WriteFn,
+    SessionEndFn, SystemThemeFn, TabletPollFn, TrashFn, WindowFrameFn, WriteFn,
 };
 pub(crate) use services::{opaque_layer, saves_flat_in_place};
 pub use text::cjk_fonts;
@@ -1157,6 +1160,9 @@ mod blur_pins_tests;
 
 #[cfg(test)]
 mod blur_pins_click_tests;
+
+#[cfg(test)]
+mod blur_pins_move_controls_tests;
 
 #[cfg(test)]
 mod filter_preview_locator_tests;

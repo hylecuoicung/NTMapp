@@ -282,8 +282,12 @@ pub(crate) fn on_prepared(app: &mut PhotocraftApp, e: &photocraft_engine::jobs::
     let Some(p) = app.transform_preparing.take() else { return true };
     let (made, (document, layer)) = (p.made, p.layer);
     let prepared = if matches!(e.outcome, photocraft_engine::jobs::JobOutcome::Done(_)) { p.out.lock().ok().and_then(|mut o| o.take()) } else { None };
+    // NTMapp: a prepared box that finds another document or layer active doesn't open, and the placed file or copy stays
+    // where it is, as when an open box is left. Only a cancelled or failed preparation takes it back.
+    let finished = prepared.is_some();
     let opened = match prepared.map(|prepared| (p.finish)(app, prepared)) {
         Some(Ok(())) => true,
+        Some(Err(_)) if made.is_some() => false,
         Some(Err(err)) => {
             crate::notices::error(app, err);
             false
@@ -294,7 +298,7 @@ pub(crate) fn on_prepared(app: &mut PhotocraftApp, e: &photocraft_engine::jobs::
     if let Some(made) = made {
         if opened && let Some(t) = app.ui.transform.as_mut() {
             t.made = Some(made);
-        } else {
+        } else if !finished {
             take_back_made(app, document, layer);
         }
     }
@@ -530,6 +534,10 @@ pub(crate) fn begin_content_aware(
 /// Undoes the layer a cancelled or failed session made (⌥⌘T's copy, a placed file), leaving
 /// nothing to redo.
 pub(super) fn take_back_made(app: &mut PhotocraftApp, document: DocId, layer: LayerId) {
+    // NTMapp: a placed file whose contents are open in another tab stays, or they would have no layer to be saved into.
+    if app.session.smart_links.iter().any(|link| link.parent == document && link.layer == layer) {
+        return;
+    }
     // Tabs can move or close while transforming. Only undo the creation in its own document,
     // and only while it is still the latest step (it may already have been undone).
     let Some(index) = app.session.documents().iter().position(|st| {
@@ -804,7 +812,12 @@ pub fn enter_warp(app: &mut PhotocraftApp, ctx: &egui::Context) {
     if warps_type(app) {
         return enter_type_warp(app, ctx);
     }
-    let existing = app.session.active().and_then(|d| d.doc.layer(LayerId(layer)).and_then(photocraft_engine::warp_cmds::smart_warp_doc_space));
+    // NTMapp: from upstream #29028. Only an untouched box edits the stored warp.
+    let existing = app
+        .session
+        .active()
+        .filter(|_| untouched)
+        .and_then(|d| d.doc.layer(LayerId(layer)).and_then(|l| photocraft_engine::warp_cmds::smart_warp_to_edit(&d.doc, l)));
     if untouched && existing.is_some() {
         finish_preview(app, ctx, true);
     }

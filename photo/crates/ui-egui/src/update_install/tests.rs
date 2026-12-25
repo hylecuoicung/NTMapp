@@ -243,3 +243,283 @@ fn a_download_that_pauses_for_good_says_the_part_is_kept() {
     assert!(paused.contains("kept") && !paused.contains(craft::update::protocol::PAUSED));
     assert!(other.contains("timed out"));
 }
+
+/// NTMapp: Explorer opens the app in the folder of the double-clicked file, and `Start-Process` reads a `[` in its
+/// working folder as a wildcard: started there, the helper installed nothing and the app stayed closed.
+#[test]
+fn a_folder_with_brackets_does_not_stop_the_helper() {
+    let cmd = powershell(&[]);
+    let root = std::env::var_os("SystemRoot").map_or_else(|| PathBuf::from(r"C:\Windows"), PathBuf::from);
+    assert_eq!(cmd.get_current_dir(), Some(root.as_path()), "the Windows folder, not the one the app was opened in");
+
+    let dir = r"D:\[KH ABC] TVC Tết\Photo";
+    let zip = PathBuf::from(r"C:\Temp\ntmdigital-photo-99.1.0-windows-x64-portable.zip");
+    let h = Helper { exe: PathBuf::from(format!(r"{dir}\ntmdigital-photo.exe")), ..helper(Step::Portable { zip, dir: dir.into() }) };
+    let script = script(&h).unwrap();
+    assert!(script.contains(&format!("$dest = '{dir}'")), "the files go into the folder as it is named: {script}");
+    assert!(!script.contains(&format!("-WorkingDirectory '{dir}'")), "the app would not open again: {script}");
+    assert!(script.contains(&format!("Escape('{dir}')")), "{script}");
+}
+
+/// NTMapp: what only the helper can say, since the app is gone or the file belongs to a running program.
+#[test]
+fn the_helper_tells_where_the_package_is_and_what_still_runs() {
+    let msi = r"C:\Temp\ntmdigital-photo-99.1.0-windows-x64.msi";
+    let zip = r"C:\Temp\ntmdigital-photo-99.1.0-windows-x64-portable.zip";
+    let msi_script = script(&helper(Step::Msi { msi: msi.into(), scope: MsiScope::PerUser })).unwrap();
+    let zip_script = script_for_portable(Path::new(zip));
+    for (script, package) in [(&msi_script, msi), (&zip_script, zip)] {
+        let (_, gone) = script.rsplit_once("} else {").expect("a branch for an app that is gone");
+        assert!(gone.contains("MessageBox") && gone.contains(package), "the way back is named: {gone}");
+    }
+    assert!(zip_script.contains("{programs}") && zip_script.contains(ntm_brand::photo::PRODUCT), "{zip_script}");
+    assert!(zip_script.contains(&ps_literal(REPLACED_FOLDER)), "busy files go where a later start removes them: {zip_script}");
+}
+
+/// NTMapp: security software may end the helper as soon as it starts, before it can say anything.
+#[test]
+fn a_helper_that_was_stopped_is_told_at_the_next_start() {
+    let dir = tempfile::tempdir().unwrap();
+    let work = dir.path().join("update");
+    std::fs::create_dir(&work).unwrap();
+    let step = Step::Portable { zip: work.join("update.zip"), dir: dir.path().join("app") };
+    let h = Helper { work: work.clone(), ..helper(step) };
+    let started = 1_800_000_000;
+    assert_eq!(take_last_update(&work, "99.0.0"), None, "no update ran");
+
+    note_started(&h, 4242, started);
+    assert!(helper_works(&work, started + 60, |pid| pid == 4242), "it still works: nothing is told yet");
+    assert!(!helper_works(&work, started + 60, |_| false));
+    assert!(!helper_works(&work, started + 24 * 60 * 60, |_| true), "another program has its number by now");
+    let stopped = take_last_update(&work, "99.0.0").expect("the update that never came");
+    assert_eq!(stopped, LastUpdate::Stopped { kind: "portable".into(), version: "99.1.0".into() });
+    assert_eq!(take_last_update(&work, "99.0.0"), None, "told once");
+
+    // the window says so, with the browser's link to the package, and the prompt waits for it
+    let mut app = crate::PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    let mut state = State::default();
+    assert!(!tells_failure(&state));
+    tell_last_update(&mut app, &mut state, &work, &stopped);
+    assert!(tells_failure(&state));
+    let job = state.job.as_ref().unwrap();
+    let view = app.framework.dialogs.get_by_id::<dialog::InstallDialog>(job.window).and_then(|d| d.json_fields()).unwrap();
+    assert!(view["state"] == "failed" && view["message"].as_str().unwrap().contains("99.1.0"), "{view}");
+    let url = &job.package.as_ref().unwrap().asset.url;
+    assert!(url.contains(crate::UPDATE_APP.repo) && url.ends_with("-99.1.0-windows-x64-portable.zip"), "{url}");
+
+    // a result says more than the note of the start, and both are done with
+    note_started(&h, 4242, started);
+    let result = serde_json::json!({"version": "99.1.0", "kind": "portable", "ok": false, "code": -1, "message": "disk full"});
+    std::fs::write(work.join(RESULT_FILE), result.to_string()).unwrap();
+    assert!(!helper_works(&work, started + 60, |_| true), "it wrote its result");
+    assert!(matches!(take_last_update(&work, "99.0.0"), Some(LastUpdate::Finished(o)) if o.message == "disk full"));
+    assert_eq!(take_last_update(&work, "99.0.0"), None);
+
+    // installed by hand since: nothing to tell, and nothing is left behind
+    note_started(&h, 4242, started);
+    assert_eq!(take_last_update(&work, "99.1.0"), None);
+    assert!(!work.exists());
+}
+
+#[test]
+fn a_link_is_only_built_from_a_version() {
+    let (release, package) = past_release("msi", "99.1.0");
+    let expected = format!("/{}v99.1.0/{}-99.1.0{MSI_SUFFIX}", crate::release_feed::TAG_PREFIX, ntm_brand::photo::EXE);
+    assert!(package.unwrap().asset.url.ends_with(&expected), "{expected}");
+    assert!(release.html_url.ends_with(&release.tag));
+    for odd in ["", "../../../someone/else", "99.1.0?x=1"] {
+        assert_eq!(past_release("msi", odd).1, None, "{odd}");
+    }
+}
+
+/// NTMapp: the old files a running program kept busy are renamed by the update and removed by a later start.
+#[test]
+fn files_moved_aside_by_an_update_go_at_a_later_start() {
+    let dir = tempfile::tempdir().unwrap();
+    let exe = dir.path().join("ntmdigital-photo.exe");
+    std::fs::write(&exe, "new").unwrap();
+    remove_replaced(dir.path());
+    let folder = dir.path().join(REPLACED_FOLDER);
+    std::fs::create_dir(&folder).unwrap();
+    std::fs::write(folder.join("20261224101500-0-ntmdigital-photo-cli.exe"), "old").unwrap();
+    remove_replaced(dir.path());
+    assert!(!folder.exists());
+    assert!(exe.exists(), "only that folder is emptied");
+}
+
+/// NTMapp: the zip holds no file of a renamed exe's name, so that copy keeps the browser.
+#[test]
+fn a_renamed_portable_exe_keeps_the_browser() {
+    let shipped = format!("{}.exe", ntm_brand::photo::EXE);
+    assert!(is_shipped_exe(&Path::new("app").join(&shipped)));
+    assert!(is_shipped_exe(&Path::new("app").join(shipped.to_uppercase())), "Windows names ignore case");
+    assert!(!is_shipped_exe(Path::new("app/Photo cua toi.exe")));
+}
+
+/// NTMapp: the helper run for real, by the Windows PowerShell of the computer the tests run on.
+#[cfg(windows)]
+mod on_windows {
+    use std::os::windows::fs::OpenOptionsExt as _;
+    use std::process::{Child, Stdio};
+    use std::time::{Duration, Instant};
+
+    use super::*;
+
+    const EXE: &str = "ntmdigital-photo.exe";
+    const DATA: &str = PORTABLE_DATA_DIR;
+
+    fn job(copy: &Portable) -> Helper {
+        let step = Step::Portable { zip: copy.zip.clone(), dir: copy.dest.clone() };
+        Helper { pid: ended(), exe: copy.dest.join(EXE), version: "99.1.0".into(), work: copy.work.clone(), step }
+    }
+
+    /// Waits for `child`; a helper that hangs (a window nobody answers) is ended and fails the test.
+    fn finish(mut child: Child) -> bool {
+        let started = Instant::now();
+        loop {
+            if let Some(status) = child.try_wait().unwrap() {
+                return status.success();
+            }
+            if started.elapsed() > Duration::from_secs(150) {
+                let _ = child.kill();
+                panic!("the helper hangs");
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+
+    /// A process that has ended, for the app that closed.
+    fn ended() -> u32 {
+        let mut app = craft::update::process::command("cmd.exe").args(["/c", "exit"]).spawn().unwrap();
+        app.wait().unwrap();
+        assert!(!process_runs(app.id()));
+        app.id()
+    }
+
+    fn system(file: &str) -> PathBuf {
+        PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32").join(file)
+    }
+
+    /// A portable copy in a folder with `[ ]`, Vietnamese letters and an apostrophe, a program running from it, and
+    /// the update's zip beside it.
+    struct Portable {
+        _root: tempfile::TempDir,
+        dest: PathBuf,
+        work: PathBuf,
+        zip: PathBuf,
+        cli: PathBuf,
+        running: Child,
+    }
+
+    impl Drop for Portable {
+        fn drop(&mut self) {
+            let _ = self.running.kill();
+            let _ = self.running.wait();
+        }
+    }
+
+    fn portable() -> Portable {
+        let root = tempfile::tempdir().unwrap();
+        let work = root.path().join("work");
+        // Windows' own long name: programs are found by the path they run from.
+        let long = std::fs::canonicalize(root.path()).unwrap();
+        let long = PathBuf::from(long.to_str().unwrap().trim_start_matches(r"\\?\"));
+        let (dest, new) = (long.join("[KH ABC] TVC Tết's").join("Photo app"), root.path().join("new"));
+        for dir in [&work, &dest.join(DATA), &new.join(DATA), &new.join("docs")] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        let cli_name = EXE.replace(".exe", "-cli.exe");
+        // the app itself ends at once when it is opened again
+        for dir in [&dest, &new] {
+            std::fs::copy(system("whoami.exe"), dir.join(EXE)).unwrap();
+        }
+        std::fs::write(dest.join("a.txt"), "old").unwrap();
+        std::fs::write(dest.join(DATA).join("settings.txt"), "mine").unwrap();
+        std::fs::write(dest.join("z.txt"), "old").unwrap();
+        let cli = dest.join(&cli_name);
+        std::fs::copy(system("cmd.exe"), &cli).unwrap();
+        std::fs::write(new.join("a.txt"), "new").unwrap();
+        std::fs::write(new.join(&cli_name), "new").unwrap();
+        std::fs::write(new.join("docs").join("b.txt"), "new").unwrap();
+        std::fs::write(new.join(DATA).join("settings.txt"), "theirs").unwrap();
+        std::fs::write(new.join("z.txt"), "new").unwrap();
+        let zip = work.join("update.zip");
+        let pack = format!("Compress-Archive -Path '{}\\*' -DestinationPath '{}'", new.display(), zip.display());
+        assert!(finish(powershell(&["-NoProfile".to_owned(), "-Command".to_owned(), pack]).spawn().unwrap()), "the zip");
+        // it reads commands from a pipe that stays open: it runs until it is ended
+        let running = craft::update::process::command(&cli).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+        assert!(process_runs(running.id()));
+        Portable { _root: root, dest, work, zip, cli, running }
+    }
+
+    fn read(file: &Path) -> String {
+        String::from_utf8_lossy(&std::fs::read(file).unwrap()).into_owned()
+    }
+
+    #[test]
+    fn a_portable_copy_updates_while_its_command_line_program_runs() {
+        let mut copy = portable();
+        assert!(run(&job(&copy)), "the helper ends well: the app was opened again");
+        let outcome = take_outcome(&copy.work.join(RESULT_FILE)).unwrap();
+        assert!(outcome.ok && outcome.version == "99.1.0", "{outcome:?}");
+        for file in ["a.txt", "docs/b.txt", "z.txt"] {
+            assert_eq!(read(&copy.dest.join(file)), "new", "{file}");
+        }
+        assert_eq!(read(&copy.cli), "new", "the program that runs is replaced too");
+        assert_eq!(read(&copy.dest.join(DATA).join("settings.txt")), "mine");
+        assert!(copy.running.try_wait().unwrap().is_none(), "and goes on running");
+
+        // its old file stays while it runs, and goes at a later start
+        let aside = copy.dest.join(REPLACED_FOLDER);
+        assert_eq!(std::fs::read_dir(&aside).unwrap().count(), 1);
+        remove_replaced(&copy.dest);
+        assert!(aside.exists());
+        copy.running.kill().unwrap();
+        copy.running.wait().unwrap();
+        // Windows lets go of an ended program's file a moment later
+        for _ in 0..50 {
+            remove_replaced(&copy.dest);
+            if !aside.exists() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        panic!("the old file is still there");
+    }
+
+    #[test]
+    fn a_portable_copy_that_cannot_be_updated_is_put_back_and_names_what_runs() {
+        let copy = portable();
+        // open in a program that lets nobody write or rename it (FILE_SHARE_READ only)
+        let held = std::fs::OpenOptions::new().read(true).share_mode(1).open(copy.dest.join("z.txt")).unwrap();
+        run(&job(&copy));
+        drop(held);
+        let outcome = take_outcome(&copy.work.join(RESULT_FILE)).unwrap();
+        assert!(!outcome.ok);
+        let why = outcome.message;
+        assert!(why.contains(copy.cli.file_name().unwrap().to_str().unwrap()), "{why}");
+        for file in ["a.txt", "z.txt"] {
+            assert_eq!(read(&copy.dest.join(file)), "old", "{file}");
+        }
+        assert_eq!(std::fs::metadata(&copy.cli).unwrap().len(), std::fs::metadata(system("cmd.exe")).unwrap().len(), "the old program is back");
+    }
+
+    #[test]
+    fn the_installers_own_answer_reaches_the_next_start() {
+        let root = tempfile::tempdir().unwrap();
+        let work = root.path().join("work [1]");
+        std::fs::create_dir_all(&work).unwrap();
+        let exe = root.path().join(EXE);
+        std::fs::copy(system("whoami.exe"), &exe).unwrap();
+        let package = work.join("missing.msi");
+        assert!(run(&Helper { pid: ended(), exe, version: "99.1.0".into(), work: work.clone(), step: Step::Msi { msi: package, scope: MsiScope::PerUser } }));
+        // 1619: the package can't be opened. msiexec did run, and said so.
+        let outcome = take_outcome(&work.join(RESULT_FILE)).unwrap();
+        assert!(!outcome.ok && outcome.code == 1619, "{outcome:?}");
+    }
+
+    /// Runs the helper for `job`; whether it ended without an error.
+    fn run(job: &Helper) -> bool {
+        finish(powershell(&powershell_arguments(&script(job).unwrap())).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap())
+    }
+}

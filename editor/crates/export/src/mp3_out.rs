@@ -54,7 +54,7 @@ pub(crate) fn export(
         }
     }
     out.write_all(&enc.flush()).map_err(io)?;
-    let n = out.finish(settings)?;
+    let n = out.finish(settings, progress)?;
     if settings.part_of_batch {
         progress.done.store(1, Ordering::Relaxed);
     }

@@ -938,7 +938,7 @@ fn small_placed_layer() -> Document {
     s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
     let id = s.active().unwrap().active_layer.unwrap().0;
     s.execute("edit.transform", json!({"layer": id, "matrix": [0.75, 0, 0, 0.75, 10, 4]})).unwrap();
-    s.active().unwrap().doc.clone()
+    (*s.active().unwrap().doc).clone()
 }
 
 /// The visible pixels' box of smart object `id`.
@@ -1020,7 +1020,7 @@ fn transforming_a_psd_placed_layer_does_not_depend_on_its_stored_size() {
             s.add_document(back, None);
             s.select_layer(layer).unwrap();
             s.execute(command, params.clone()).unwrap();
-            photocraft_compose::flatten(&s.active().unwrap().doc).px
+            photocraft_compose::flatten(&s.active().unwrap().doc).px.clone()
         };
         let plain = edited(1.0);
         for k in [2.0, 0.25] {

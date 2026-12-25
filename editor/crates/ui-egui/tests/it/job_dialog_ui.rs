@@ -7,8 +7,9 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::Sender;
 
-use egui::{Rect, ViewportCommand, ViewportEvent, ViewportId, pos2};
+use egui::{Event, Key, Modifiers, Rect, ViewportCommand, ViewportEvent, ViewportId, pos2};
 use egui_kittest::Harness;
+use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use filmcraft_engine::export_tools::{QueueItem, QueueStatus};
 use filmcraft_engine::{Job, JobKind, Session};
 use filmcraft_export::Progress;
@@ -67,6 +68,13 @@ impl Driver {
         let r = self.call("ui.key", json!({"key": key}));
         assert_eq!(r["ok"], true, "{r}");
         self.frames(3);
+    }
+
+    /// A key of the window itself going down (`pressed`) or up. Those are the keys a job holds back; the ones of
+    /// `ui.key` join the input behind that place.
+    fn window_key(&mut self, key: Key, pressed: bool) {
+        self.harness.input_mut().events.push(Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE });
+        self.frames(2);
     }
 
     fn click(&mut self, id: &str) {
@@ -264,6 +272,67 @@ fn closing_the_window_during_a_job_asks_first() {
     // that close goes through
     d.close_window();
     assert!(!d.sent(&ViewportCommand::CancelClose), "{:?}", d.window);
+}
+
+/// The question a quit asks is answered with the keys of any dialog: Enter takes its default answer, and Tab with
+/// Space the other one.
+#[test]
+fn the_quit_question_is_answered_from_the_keyboard() {
+    let mut d = Driver::new();
+    let progress = d.start_job(909, "Export cut.mp4", 60, JobKind::Export);
+    let press = |d: &mut Driver, key: Key| {
+        d.window_key(key, true);
+        d.window_key(key, false);
+    };
+    // without the question Enter answers nothing
+    press(&mut d, Key::Enter);
+    assert!(!progress.cancel.load(Ordering::Relaxed));
+    d.close_window();
+    assert_eq!(d.ids("jobDialog.quit"), ["jobDialog.quit"]);
+    press(&mut d, Key::Enter);
+    assert!(d.ids("jobDialog.quit").is_empty(), "Enter is Keep Working");
+    assert!(!progress.cancel.load(Ordering::Relaxed), "the export goes on");
+    d.close_window();
+    let on_quit = |d: &Driver| d.harness.query_all_by_label("Quit").any(|node| node.accesskit_node().is_focused());
+    for _ in 0..6 {
+        if on_quit(&d) {
+            break;
+        }
+        press(&mut d, Key::Tab);
+    }
+    assert!(on_quit(&d), "Tab reaches Quit");
+    press(&mut d, Key::Space);
+    assert!(progress.cancel.load(Ordering::Relaxed), "Space presses it");
+}
+
+/// Enter starts a render (Render Effects In to Out) and is let go while the render runs. It must not count as held
+/// from then on: its next press would be a repeat, which confirms no dialog. Alt let go during a job must not either:
+/// the wheel would zoom the Timeline without it.
+#[test]
+fn a_key_let_go_during_a_job_is_not_held_after_it() {
+    let mut d = Driver::new();
+    // the job stands for the render that Enter would start
+    d.app_mut().session.shortcuts.clear("sequence.renderEffectsInToOut", None, None).unwrap();
+    d.frames(2);
+    let hold_through_a_job = |d: &mut Driver, id: u64, key: Key| {
+        d.window_key(key, true);
+        let progress = d.start_job(id, "Rendering 1 preview segment", 60, JobKind::Preview);
+        d.window_key(key, false);
+        progress.finished.store(true, Ordering::Relaxed);
+        d.frames(3);
+        assert!(d.ids("jobDialog.").is_empty());
+        assert!(!d.harness.ctx.input(|i| i.key_down(key)), "{key:?} still counts as held");
+    };
+    hold_through_a_job(&mut d, 910, Key::Enter);
+    let clip = d.app().session.active_sequence().unwrap().video_tracks[0].items[0].id.0;
+    d.call("engine.execute", json!({"command": "timeline.select", "params": {"clips": [clip]}}));
+    d.call("ui.menu.invoke", json!({"id": "clip.speedDuration"}));
+    d.frames(3);
+    assert_eq!(d.ids("speedDuration.ok"), ["speedDuration.ok"]);
+    d.window_key(Key::Enter, true);
+    assert!(d.ids("speedDuration.ok").is_empty(), "the first Enter after the render confirms a dialog");
+    d.window_key(Key::Enter, false);
+    hold_through_a_job(&mut d, 911, Key::AltLeft);
 }
 
 #[test]
