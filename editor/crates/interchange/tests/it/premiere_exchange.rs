@@ -234,6 +234,10 @@ fn retimed_clips_of_premiere_and_of_our_older_files_show_their_part_of_the_file(
         clip((110, 140), (310, 340), None, &time_remap("100", "TRUE", false), named),
     ];
     assert_eq!(played(&document(&format!("<track>{}</track>", theirs.concat()), "")), expected);
+    // Premiere Pro's older files count the ticks like `in` and `out` (a public sample has 1009 to 1103
+    // in both, at 108.451 %); in a short clip the two counts are nearly the same length
+    let older = clip((0, 20), (300, 320), Some((300, 320)), &time_remap("110", "FALSE", false), &file(2));
+    assert_eq!(played(&document(&format!("<track>{older}</track>"), "")), [(330, 352, 1.1, false)]);
     // the same without ticks, as other applications write it
     let without = clip((0, 50), (100, 150), None, &time_remap("200", "FALSE", false), &file(2));
     assert_eq!(played(&document(&format!("<track>{without}</track>"), "")), expected[..1]);

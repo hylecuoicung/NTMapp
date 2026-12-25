@@ -913,13 +913,14 @@ impl<'a> Imp<'a, '_, '_> {
                 }
             }
         } else {
+            let low = start.unwrap_or(counted);
+            // a rounded speed is off by more the later the clip starts
+            let from_in = near + Tick(counted.0 / 10_000);
             match ticks {
-                // source time to the tick, unless they too count the clip as it plays (older Premiere Pro)
-                Some((a, b)) if (b - a - span).abs() <= (b - a - len).abs() + near => (a, b),
-                _ => {
-                    let low = start.unwrap_or(counted);
-                    (low, low + span)
-                }
+                // source time to the tick, unless they too count the clip as it plays (older Premiere
+                // Pro): a short clip has nearly the same length either way, but starts elsewhere
+                Some((a, b)) if (b - a - span).abs() <= (b - a - len).abs() + near && (a - low).abs() <= from_in => (a, b),
+                _ => (low, low + span),
             }
         };
         let (source, signed) = if reverse { (range.1, -speed) } else { (range.0, speed) };
