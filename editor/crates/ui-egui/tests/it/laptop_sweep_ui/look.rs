@@ -26,6 +26,8 @@ const WIDE: f32 = 320.0;
 const ROW_WIDE: f32 = 40.0;
 /// The least rows a list shows at once, when it has that many.
 const LEAST_ROWS: usize = 3;
+/// The least width of the words in a field that has no room for all of them: about seven letters.
+const LEAST_WORDS: f32 = 44.0;
 /// The most wheel turns spent on one control, and on one dialog or panel.
 const TURNS_EACH: usize = 30;
 const TURNS_ALL: usize = 220;
@@ -38,6 +40,11 @@ const LOST: usize = 12;
 /// The buttons of a take beside the lines of a script. One is as tall as the lines it stands for, so it has no height
 /// for a line that the view hides.
 const TAKE: &str = "script.take.";
+/// The controls of a track header. The Timeline lays out only the part of a header that is in view: one that is cut to
+/// less than this has to be scrolled to, by a good part of a track.
+const TRACK: &str = "timeline.track.";
+const TRACK_CUT: f32 = 4.0;
+const TRACK_TURN: f32 = 40.0;
 
 /// What a user clicks, drags or types into.
 pub fn is_control(kind: Kind) -> bool {
@@ -218,9 +225,17 @@ impl Look {
         self.hidden_side(node, frame) == Vec2::ZERO
     }
 
+    /// Whether `node` is a control of a track header of which next to nothing is in view.
+    fn is_cut_header(&self, node: NodeKey) -> bool {
+        self.full(node).height() < TRACK_CUT && self.key(node).starts_with(TRACK)
+    }
+
     /// How far the wheel has to turn for the side of `node` that `frame` or a view in it cuts off.
     fn hidden_side(&self, node: NodeKey, frame: Rect) -> Vec2 {
         let (full, part) = (self.full(node), self.part(node, frame));
+        if self.is_cut_header(node) {
+            return vec2(0.0, if full.center().y > frame.center().y { -TRACK_TURN } else { TRACK_TURN });
+        }
         // a list's row may be wider than its list, which cuts its text
         let wide = if self.kind(node).is_some_and(is_row) { ROW_WIDE } else { WIDE };
         let tall = if self.kind(node) == Some(Kind::Switch) && full.height() > 2.0 * TRACK_SWITCH { TRACK_SWITCH } else { TALL.min(full.height() * MOST) };
@@ -268,14 +283,20 @@ impl Look {
             .collect()
     }
 
-    /// The number fields under `root` that cut the value they show, by the texts `written` in the window.
+    /// The fields under `root` that cut what they show, by the texts `written` in the window: a number, or words down to a
+    /// few letters.
     pub fn cut_values(&self, root: NodeKey, frame: Rect, written: &[Written]) -> Vec<String> {
-        let fields = self.under(root).into_iter().filter(|node| self.kind(*node) == Some(Kind::SpinButton) && self.whole(*node, frame));
+        let least = |field: NodeKey| match self.kind(field)? {
+            Kind::SpinButton => Some(f32::INFINITY),
+            Kind::TextInput | Kind::SearchInput | Kind::EditableComboBox => Some(LEAST_WORDS),
+            _ => None,
+        };
+        let fields = self.under(root).into_iter().filter(|node| self.whole(*node, frame)).filter_map(|field| Some((field, least(field)?)));
         fields
-            .flat_map(|field| {
+            .flat_map(|(field, least)| {
                 let place = self.full(field);
-                let cut = written.iter().filter(move |text| place.contains(text.shown.center()) && text.is_cut());
-                cut.map(move |text| format!("{} cuts its value “{}”", self.describe(field), brief(&text.text)))
+                let cut = written.iter().filter(move |text| place.contains(text.shown.center()) && text.is_cut() && text.shown.width() < least);
+                cut.map(move |text| format!("{} cuts its text “{}”", self.describe(field), brief(&text.text)))
             })
             .collect()
     }
@@ -352,7 +373,7 @@ impl Search {
                 continue;
             }
             let full = look.full(node);
-            if full.width() < 1.0 || full.height() < 1.0 {
+            if (full.width() < 1.0 || full.height() < 1.0) && !look.is_cut_header(node) {
                 self.lost.insert(id);
                 if !look.key(node).starts_with(TAKE) {
                     self.reach.faults.push(format!("{} has no size", look.describe(node)));
@@ -371,11 +392,11 @@ impl Search {
     }
 }
 
-/// Looks for the controls of `scope`, turning the wheel to those that do not show. `Err` when what is looked at is not
-/// there.
+/// Looks for the controls of `scope`: page by page down from where it stands, then with a turn of the wheel to each one
+/// that did not show on a page. `Err` when what is looked at is not there.
 pub fn look_through(d: &mut Laptop, scope: &Scope<'_>) -> Result<Reach, String> {
     let mut search = Search::default();
-    let (mut pages, mut idle) = (0, 0);
+    let (mut pages, mut idle, mut turned) = (0, 0, false);
     for _ in 0..TURNS_ALL {
         let look = d.look();
         let Some((root, frame)) = scope.frame(&look) else {
@@ -390,21 +411,36 @@ pub fn look_through(d: &mut Laptop, scope: &Scope<'_>) -> Result<Reach, String> 
             search.reach.faults.push("the rest was not looked at".to_owned());
             break;
         }
-        let known = search.reach.seen.len();
-        if let Some(node) = search.look(&look, scope, root, frame) {
-            if !roll_to(d, scope, node.raw()) {
-                let now = d.look();
-                let part = scope.frame(&now).map_or(Rect::NOTHING, |(_, frame)| now.part(node, frame));
-                search.lost.insert(node.raw());
-                search.reach.faults.push(format!("{} is out of reach, only {} shows", now.describe(node), place(part)));
-            }
+        let known = search.seen.len();
+        let next = search.look(&look, scope, root, frame);
+        // what lies further down, and what is laid out only near the view, comes with the next page
+        let further = next.is_none_or(|node| {
+            let by = look.hidden_side(node, frame);
+            by.x == 0.0 && by.y < 0.0
+        });
+        if idle <= IDLE_PAGES {
+            idle = if search.seen.len() > known { 0 } else { idle + 1 };
+        }
+        let more = pages < PAGES && idle <= IDLE_PAGES && !(next.is_none() && pages == 0 && look.fits(root, frame));
+        if further && more && turn_page(d, root, frame, -1.0) {
+            (pages, turned) = (pages + 1, true);
             continue;
         }
-        idle = if search.reach.seen.len() > known { 0 } else { idle + 1 };
-        if (pages == 0 && look.fits(root, frame)) || pages >= PAGES || idle > IDLE_PAGES || !turn_page(d, root, frame, -1.0) {
+        let Some(node) = next else { break };
+        turned = true;
+        if !roll_to(d, scope, node.raw()) {
+            let now = d.look();
+            let part = scope.frame(&now).map_or(Rect::NOTHING, |(_, frame)| now.part(node, frame));
+            search.lost.insert(node.raw());
+            search.reach.faults.push(format!("{} is out of reach, only {} shows", now.describe(node), place(part)));
+        }
+    }
+    // the next look at it starts from the top
+    for _ in 0..if turned { PAGES } else { 0 } {
+        let Some((root, frame)) = scope.frame(&d.look()) else { break };
+        if !turn_page(d, root, frame, 1.0) {
             break;
         }
-        pages += 1;
     }
     d.rest_pointer();
     Ok(search.reach)
@@ -472,7 +508,8 @@ fn turn_wheel(d: &mut Laptop, raw: u64, full: Rect, points: &[Pos2], by: Vec2) -
         d.wheel(*at, by);
         let now = d.look();
         let Some(node) = now.find(raw) else { return true };
-        if (now.full(node).min - full.min).length() > 0.5 {
+        let at = now.full(node);
+        if (at.min - full.min).length() > 0.5 || (at.max - full.max).length() > 0.5 {
             return true;
         }
     }

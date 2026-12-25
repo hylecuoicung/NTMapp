@@ -1,5 +1,6 @@
 //! Every panel of the built-in workspaces, and every page, at every laptop size: it keeps some room, no text in it lies over
-//! another, and each control it has in a big window shows, comes into view with the wheel, or stands in a menu of the panel.
+//! another, no field cuts its value, and each control it has in a big window shows, comes into view with the wheel, or stands
+//! in a menu of the panel.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -251,7 +252,10 @@ impl Part {
             }
         }
         if !matches!(self, Self::Header) {
-            faults.extend(crossed_texts(&written(&d.harness, if at.is_positive() { at } else { look.window })));
+            let frame = if at.is_positive() { at } else { look.window };
+            let texts = written(&d.harness, frame);
+            faults.extend(crossed_texts(&texts));
+            faults.extend(look.cut_values(root, frame, &texts));
         }
         if let Self::Page = self {
             let main = MAIN.iter().filter_map(|key| look.keyed(key)).filter(|button| !look.whole(*button, look.window));

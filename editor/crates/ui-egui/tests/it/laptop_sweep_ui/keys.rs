@@ -178,12 +178,12 @@ fn enter(d: &mut Laptop, case: &Case, spot: Option<&Spot>) -> Option<String> {
     // a popover has no default, a button that is off has nothing to run, and a click on a row may have answered it all
     let default = case.find(&look).and_then(|dialog| default_button(&look, dialog)).filter(|button| !look.tree.is_disabled_key(*button))?;
     let name = look.name(default).to_owned();
-    let (kept, before) = (Kept::of(d), Shown::of(d));
+    let (kept, before, unsaved) = (Kept::of(d), Shown::of(d), d.app().session.is_dirty());
     d.press("Enter");
-    // it closes, or says why not, or asks something else
+    // it closes, or says why not, or asks something else, or saves the project (the error message, which stays open then)
     let mut answered = false;
     for _ in 0..10 {
-        answered = case.find(&d.look()).is_none() || Shown::of(d) != before;
+        answered = case.find(&d.look()).is_none() || Shown::of(d) != before || (unsaved && !d.app().session.is_dirty());
         if answered {
             break;
         }

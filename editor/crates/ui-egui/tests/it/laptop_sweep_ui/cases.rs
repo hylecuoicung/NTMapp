@@ -9,10 +9,11 @@ use craft::ui::runtime::egui::access::NodeKey;
 use egui::accesskit::Role as Kind;
 use filmcraft_engine::project::{ItemKind, Label, MediaRef, TrackItem};
 use filmcraft_engine::{Job, JobKind, Session};
+use filmcraft_ui_egui::dock::PanelKind;
 use filmcraft_ui_egui::state::MonitorChoice;
 use serde_json::{Value, json};
 
-use super::look::Look;
+use super::look::{Look, Scope, roll_to};
 use super::{Laptop, ROOMY, Size};
 use crate::support::{Drive, builder, demo_session};
 
@@ -527,11 +528,12 @@ pub fn text() -> Vec<Case> {
         })
         .panels(false),
         menu("Transcript Export", "transcriptExport", "transcript.export").ready(|d| {
-            let item = d.video(0).item.0;
-            let tenths = |n: i64| filmcraft_time::TICKS_PER_SECOND / 10 * n;
-            let word = |text: &str, from, to| json!({"text": text, "start": tenths(from), "end": tenths(to), "speaker": 0});
+            // a sequence has the words that its clips play
+            let clip = d.audio(0);
+            let at = |tenths: i64| clip.source_in.0 + filmcraft_time::TICKS_PER_SECOND / 10 * tenths;
+            let word = |text: &str, from, to| json!({"text": text, "start": at(from), "end": at(to), "speaker": 0});
             let words = [word("Ocean", 1, 4), word("waves", 5, 9)];
-            d.exec("transcript.set", json!({"item": item, "transcript": {"language": "en", "words": words}}));
+            d.exec("transcript.set", json!({"item": clip.item.0, "transcript": {"language": "en", "words": words}}));
         }),
         by("Text Properties", "graphics.textProperties", |d| d.click("graphics.textProperties"))
             .ready(|d| {
@@ -540,13 +542,12 @@ pub fn text() -> Vec<Case> {
                 d.frames(4);
             })
             .roomy(),
-        by("Fill Color of a Title", "", |d| d.click("graphics.prop.fill_color"))
-            .ready(|d| {
-                d.workspace("Captions and Graphics");
-                select_title(d);
-                d.frames(4);
-            })
-            .roomy(),
+        // it hangs from its well, and goes when that is out of view: so not in a window that gets small after it is open
+        by("Fill Color of a Title", "", |d| click_in(d, PanelKind::EssentialGraphics, "graphics.prop.fill_color")).ready(|d| {
+            d.workspace("Captions and Graphics");
+            select_title(d);
+            d.frames(4);
+        }),
         menu("Export as Graphics Template", "exportTemplate", "file.exportGraphicsTemplate").ready(select_title),
         menu("Replace Fonts", "replaceFonts", "file.replaceFonts").ready(select_title),
         menu("Add Flash Cue Marker", "flashCue", "markers.addFlashCue"),
@@ -576,6 +577,14 @@ pub fn text() -> Vec<Case> {
 fn long_warnings() -> Vec<String> {
     let line = |n| format!("Line {n}: the caption “Welcome to the wedding of Linh and Minh” ends after the next one starts and was made shorter");
     (1..=24).map(line).collect()
+}
+
+/// Clicks the control `key` of `panel` once the wheel has brought it into view.
+fn click_in(d: &mut Laptop, panel: PanelKind, key: &str) {
+    let panel = format!("panel.{}", panel.id());
+    let control = d.look().keyed(key).unwrap_or_else(|| panic!("no {key} in {panel}"));
+    roll_to(d, &Scope { root: &|look| look.keyed(&panel), wanted: &|_, _| true }, control.raw());
+    d.click(key);
 }
 
 /// Selects a title clip, made on the first call.

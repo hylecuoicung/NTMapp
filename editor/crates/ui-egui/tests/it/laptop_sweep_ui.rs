@@ -316,6 +316,19 @@ fn laptop_panels_of_the_workspace_with_all_panels() {
     report(&workspaces::sweep("All Panels"));
 }
 
+/// A second line of them takes a third of the picture's height in the workspace the app starts with.
+#[test]
+fn laptop_controls_of_the_program_monitor_keep_to_one_line() {
+    let mut d = Laptop::demo(ROOMY);
+    d.workspace("Editing");
+    for size in SIZES {
+        d.resize(size);
+        let [_, y, _, height] = d.expect_rect("program.timecode");
+        let [_, zoom, _, _] = d.expect_rect("program.zoom");
+        assert!(zoom < y + height, "{size}: the zoom list lies at {zoom}, under the time at {y}..{}", y + height);
+    }
+}
+
 /// The tests above go through every built-in workspace that is not laid out as another one.
 #[test]
 fn laptop_workspaces_are_all_in_the_sweep() {

@@ -218,9 +218,16 @@ fn open(d: &mut Laptop, click: Click, path: &[String]) -> Result<u64, String> {
         d.press("Escape");
     }
     let mut before = menus(&d.look());
-    d.ok("ui.click", json!({"x": click.at.x, "y": click.at.y, "button": click.button}));
-    d.frames(3);
-    let mut menu = newest(d, &mut before).ok_or_else(|| format!("it does not open with a click on {}", under(&d.look(), click.at)))?;
+    let clicked = |d: &mut Laptop, before: &mut BTreeSet<u64>| {
+        d.ok("ui.click", json!({"x": click.at.x, "y": click.at.y, "button": click.button}));
+        d.frames(3);
+        newest(d, before)
+    };
+    let Some(mut menu) = clicked(d, &mut before) else {
+        let there = under(&d.look(), click.at);
+        let next = if clicked(d, &mut before).is_some() { ", only with the next one" } else { "" };
+        return Err(format!("it does not open with a click on {there}{next}"));
+    };
     for name in path {
         let look = d.look();
         let items = look.find(menu).map(|node| look.under(node)).unwrap_or_default();
