@@ -170,10 +170,17 @@ pub fn intercept(app: &mut PhotocraftApp, id: &str, params: &Value) -> bool {
 }
 
 /// Puts up `prompt`. One over several documents shows the document it asks about first; each
-/// later one is shown as it comes up (see [`advance`]).
+/// later one is shown as it comes up (see [`advance`]). NTMapp: while a changed warp is open on a document that is not
+/// asked about first there is no question, and the status line says that the warp waits.
 fn ask(app: &mut PhotocraftApp, mut prompt: Prompt) {
     contents_first(app, &mut prompt);
     if !matches!(reach(&prompt.id), Some(Reach::Target)) {
+        // NTMapp: another tab at the front drops an open Puppet or Perspective Warp without a word.
+        if crate::distort_ui::open_warp::unsaved(app).is_some_and(|doc| prompt.docs.first() != Some(&doc)) {
+            app.ui.status = crate::distort_ui::open_warp::wait();
+            app.ui.status_error = true;
+            return;
+        }
         show_tab(app, prompt.docs.first().copied());
     }
     app.discard = Some(prompt);
