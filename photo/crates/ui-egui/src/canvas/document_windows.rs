@@ -496,7 +496,14 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     if main_focused {
         raise_in_stacking(ui.ctx(), None);
     }
+    // NTMapp: from upstream #24423. A pass that will be discarded laid the document area out where it will not show (the
+    // toolbar changed its columns to fit the window, #13426), so a window still waiting for its first place opens in the
+    // pass that does.
+    let placing_later = ui.ctx().will_discard();
     for (id, rect) in windows {
+        if placing_later && app.pending_float_placement.contains(&id) {
+            continue;
+        }
         // A window of tabs shows the active document when it holds it, whichever way it became active (#19797).
         if let Some(active) = app.session.active().map(|st| st.doc.id)
             && let Some((group, _)) = app.ui.document_windows.floating.iter_mut().find(|(g, _)| g.id == id)

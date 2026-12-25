@@ -41,6 +41,8 @@ revisions of craft-libs.
 - `src/contract/body/size.rs`, from craft-libs #10034, the part for a size the user gave (the pinned
   revision has no opening size): the app no longer closes when the resized brush picker opens from
   the options bar.
+- `src/contract/mod.rs`, in place of craft-libs #10619 (which changes craft-ui-widgets): Enter on a
+  check box or a radio button of a dialog presses OK; Space still switches it.
 
 ## When the folder can go
 

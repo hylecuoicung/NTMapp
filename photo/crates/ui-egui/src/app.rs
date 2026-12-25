@@ -323,6 +323,8 @@ impl eframe::App for PhotocraftApp {
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
         let frame_start = gpu_canvas::now_ms();
         let brush_repeats = crate::shortcut_dispatch::brush_shortcut_repeats(self, raw_input);
+        // NTMapp: Escape in a field of a bar or a panel puts its value back and gives the keyboard up (`field_keys`).
+        self.framework.escape_leaves_fields = crate::field_keys::escape_leaves(self, ctx, raw_input);
         self.framework_before_input_with_repeat(ctx, brush_repeats);
         #[cfg(not(target_arch = "wasm32"))]
         crate::text::installed_fonts::on_input(raw_input);
@@ -338,6 +340,8 @@ impl eframe::App for PhotocraftApp {
         native_menu::poll(self, ctx);
         // Arrows on Layers panel rows a click focused move the layers, as on the canvas.
         crate::panels::layers_arrows_to_tool(self, ctx, raw_input);
+        // NTMapp: Enter in a field gives the keyboard back to the picture, and Free Transform takes it (`field_keys`).
+        crate::field_keys::before_input(self, ctx, raw_input);
         // NTMapp: arrows move the layer after Alt+wheel and after a click on a panel or list (`canvas_keys`).
         crate::canvas_keys::before_input(self, ctx, raw_input);
         // NTMapp: the text being edited has the keyboard again after a pick in a bar or a panel (`type_tool::bar_keys`).
@@ -356,6 +360,16 @@ impl eframe::App for PhotocraftApp {
         }
         #[cfg(not(target_arch = "wasm32"))]
         self.withdraw_stale_input(ctx);
+        // NTMapp: from upstream #23503, #24832 and #25730. The pen's barrel button is the right button (Windows Ink drops
+        // it; pen_barrel.rs).
+        if let Some(read) = self.services.pen_barrel.as_mut() {
+            let input = read();
+            let modifiers = crate::pen_barrel::batch_modifiers(raw_input, ctx.input(|i| i.modifiers));
+            // The runtime turns a pen press made with the button down into the tools' secondary press; the rewrite
+            // below leaves it only the Alt presses (pen_barrel.rs, #25086).
+            stylus::StylusFeed::of(ctx).source().set_barrel(input.held || input.pressed);
+            self.stylus.barrel.apply(input, &mut raw_input.events, modifiers);
+        }
         // A pen held still is no touch screen's press-and-hold right click (stylus.rs).
         let pen_down = self.stylus.pen_contacts.observe(&raw_input.events);
         stylus::pen_hold_is_no_right_click(ctx, pen_down);
