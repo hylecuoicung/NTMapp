@@ -61,6 +61,8 @@ pub(crate) struct BarrelRightClick {
     /// The barrel button's current press already made a right press (a tap with it held), so its
     /// click is not a second right-click.
     used: bool,
+    /// NTMapp: a left press is down, a stroke the button had no part in.
+    contact: bool,
     /// Where the pointer last was, for a click that comes without a press of its own.
     last_pos: Option<Pos2>,
 }
@@ -72,6 +74,8 @@ impl BarrelRightClick {
             self.used = false;
         }
         let active = input.held || input.pressed;
+        // NTMapp: a finger that touches the button in the middle of a stroke makes no right-click in it, nor after it.
+        self.used |= self.contact && (active || input.clicked);
         // Alt+right is a drag (brush resize, the colour HUD), so a press in the air that Alt joins may drag as a tap does.
         let alt = modifiers.alt;
         // The tip pressed after all, or Alt went down: a tap, whose moves may make a right-drag again.
@@ -119,10 +123,15 @@ impl BarrelRightClick {
                     let pos = if r.dragging { pos } else { r.origin };
                     out.push(Event::PointerButton { pos, button: PointerButton::Secondary, pressed: false, modifiers });
                 }
+                Event::PointerButton { button: PointerButton::Primary, pressed, .. } => {
+                    self.contact = pressed;
+                    out.push(e);
+                }
                 // The pointer left or the window lost focus with the press still down: it is over,
                 // so a later, unrelated left release stays a left release. egui keeps its buttons
                 // down through either event, so the right press is released here.
                 Event::PointerGone | Event::WindowFocused(false) => {
+                    self.contact = false;
                     if let Some(r) = self.press.take() {
                         let pos = if r.dragging { self.last_pos.unwrap_or(r.origin) } else { r.origin };
                         out.push(Event::PointerButton { pos, button: PointerButton::Secondary, pressed: false, modifiers });
@@ -248,6 +257,19 @@ mod tests {
         let got = run(&mut b, CLICK, vec![]);
         assert_eq!(got, vec![moved(70.0), button(70.0, PointerButton::Secondary, true), button(70.0, PointerButton::Secondary, false)]);
         assert_eq!(run(&mut b, NONE, vec![]), vec![], "once");
+    }
+
+    /// NTMapp: the side button brushed by a finger while the pen paints is no right-click in the stroke, nor when it is
+    /// let go just after it. The next click of the button is one again.
+    #[test]
+    fn the_button_clicked_during_a_stroke_does_nothing() {
+        let mut b = BarrelRightClick::default();
+        run(&mut b, NONE, vec![button(50.0, PointerButton::Primary, true)]);
+        assert_eq!(run(&mut b, CLICK, vec![moved(60.0)]), vec![moved(60.0)]);
+        assert_eq!(run(&mut b, HELD, vec![moved(70.0)]), vec![moved(70.0)]);
+        assert_eq!(run(&mut b, STILL_HELD, vec![button(70.0, PointerButton::Primary, false)]), vec![button(70.0, PointerButton::Primary, false)]);
+        assert_eq!(run(&mut b, BarrelInput { held: false, pressed: false, clicked: true, tipless: false }, vec![]), vec![]);
+        assert_eq!(run(&mut b, CLICK, vec![]).len(), 3);
     }
 
     /// Ctrl going down in the same batch as the driver's click is held for that click.
