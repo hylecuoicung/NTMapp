@@ -10,7 +10,7 @@
 //! opening a WASAPI stream can take 0.5-1 s and a playhead drag cannot wait for it (#2633).
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::{Duration, Instant};
 
@@ -148,7 +148,7 @@ where
             if buf.len() > 1_048_576 || scratch.try_reserve(buf.len().saturating_sub(scratch.len())).is_err() {
                 buf.fill(T::EQUILIBRIUM);
                 if !health.failed.swap(true, Ordering::SeqCst) {
-                    eprintln!("filmcraft: unable to allocate the audio conversion buffer");
+                    log::warn!("unable to allocate the audio conversion buffer");
                 }
                 return;
             }
@@ -358,8 +358,8 @@ impl CpalOut {
     }
 
     /// Open the configured output device and play `fill` on it. `expect` is the (sample rate,
-    /// channels) a restarted stream must keep: the mixer was set up for them.
-    fn open(&mut self, fill: Arc<Mutex<Fill>>, expect: Option<(u32, u16)>) -> Result<(), String> {
+    /// channels) the stream must have: the mixer was set up for them.
+    fn open(&mut self, fill: Arc<Mutex<Fill>>, expect: (u32, u16)) -> Result<(), String> {
         let host = host(&self.hw.device_class);
         let DeviceChoice { device: dev, fallback } = output_device(&host, &self.hw.default_output, &self.fallback).ok_or("no output device")?;
         self.note = fallback;
@@ -371,9 +371,7 @@ impl CpalOut {
         // A retry builds a fresh mixer from these values even if this mixer can no longer run.
         self.rate = cfg.sample_rate();
         self.channels = cfg.channels();
-        if let Some((rate, ch)) = expect
-            && (rate, ch) != (cfg.sample_rate(), cfg.channels())
-        {
+        if expect != (cfg.sample_rate(), cfg.channels()) {
             return Err(format!("the output device now runs at {} Hz with {} channels", cfg.sample_rate(), cfg.channels()));
         }
         let mut config: cpal::StreamConfig = cfg.into();
@@ -395,7 +393,7 @@ impl CpalOut {
         // The old stream (and its audio thread) goes first: only one stream ever runs the mixer.
         self.stream = None;
         self.health.clear_errors();
-        self.open(fill, Some(expect))
+        self.open(fill, expect)
     }
 }
 
@@ -490,7 +488,7 @@ fn render(fill: &Mutex<Fill>, buf: &mut [f32], channels: usize, played: &AtomicU
     if health.failed.load(Ordering::SeqCst) || catch_unwind(AssertUnwindSafe(|| (*guard)(buf, channels))).is_err() {
         buf.fill(0.0);
         if !health.failed.swap(true, Ordering::SeqCst) {
-            eprintln!("filmcraft: the audio mixer failed; playing without sound");
+            log::warn!("the audio mixer failed; playing without sound");
         }
         return;
     }
@@ -504,7 +502,8 @@ fn stream_error(health: &Health, e: cpal::Error) {
         _ => health.errored.store(true, Ordering::SeqCst),
     }
     if !health.reported.swap(true, Ordering::SeqCst) {
-        eprintln!("filmcraft: audio stream error: {e}");
+        // NTMapp: into the log, which a Windows app has in place of a console
+        log::warn!("audio stream error: {e}");
     }
 }
 
@@ -523,7 +522,10 @@ impl AudioOut for CpalOut {
         self.health = Arc::new(Health::default());
         self.watchdog.reset(self.epoch.elapsed());
         let fill = Arc::new(Mutex::new(fill));
-        self.open(fill.clone(), None)?;
+        // NTMapp: `fill` was mixed for the rate and channels told last. The output can have changed
+        // since (the default device is another one now): played at its rate the sound had the wrong
+        // speed and pitch. The error leaves the new ones to be asked for, and the caller mixes again.
+        self.open(fill.clone(), (self.rate, self.channels))?;
         self.fill = Some(fill);
         Ok(self.rate)
     }
@@ -611,7 +613,8 @@ const RELEASE_WAIT: Duration = Duration::from_millis(250);
 pub struct CpalScrubOut {
     tx: Sender<ScrubCmd>,
     /// The rate the grain is mixed at, read off the device's configuration without opening it.
-    rate: u32,
+    /// NTMapp: the scrub thread corrects it when the device it opens runs at another by now.
+    rate: Arc<AtomicU32>,
 }
 
 enum ScrubCmd {
@@ -624,14 +627,18 @@ enum ScrubCmd {
 
 impl CpalScrubOut {
     pub fn new(hw: &AudioHardwarePrefs, document_rate: Option<u32>) -> Self {
-        Self::spawn(scrub_rate(hw, document_rate), hw.clone(), document_rate, open_scrub)
+        let rate = Arc::new(AtomicU32::new(scrub_rate(hw, document_rate)));
+        let runs_at = rate.clone();
+        Self::spawn(rate, hw.clone(), document_rate, move |hw: &AudioHardwarePrefs, document_rate: Option<u32>, fill: Fill| {
+            open_scrub(hw, document_rate, fill, &runs_at)
+        })
     }
 
     /// The output at mix rate `rate`, with `open` opening its stream on the scrub thread. The
     /// tests pass one that never touches a device: cpal's WASAPI device enumerator lives in the
     /// COM apartment of the thread that first used it, and a test's thread ends with its test.
     fn spawn<S>(
-        rate: u32,
+        rate: Arc<AtomicU32>,
         hw: AudioHardwarePrefs,
         document_rate: Option<u32>,
         open: impl FnMut(&AudioHardwarePrefs, Option<u32>, Fill) -> Result<(S, Arc<Mutex<Fill>>), String> + Send + 'static,
@@ -652,7 +659,7 @@ impl CpalScrubOut {
 
 impl ScrubOut for CpalScrubOut {
     fn sample_rate(&self) -> u32 {
-        self.rate
+        self.rate.load(Ordering::Relaxed)
     }
     fn play(&mut self, fill: Fill) {
         self.send(ScrubCmd::Play(fill));
@@ -668,7 +675,7 @@ impl ScrubOut for CpalScrubOut {
         }
     }
     fn configure(&mut self, hw: &AudioHardwarePrefs, document_rate: Option<u32>) {
-        self.rate = scrub_rate(hw, document_rate);
+        self.rate.store(scrub_rate(hw, document_rate), Ordering::Relaxed);
         self.send(ScrubCmd::Configure(hw.clone(), document_rate));
     }
 }
@@ -738,10 +745,12 @@ fn scrub_rate(hw: &AudioHardwarePrefs, document_rate: Option<u32>) -> u32 {
         .map_or(48_000, |c| c.sample_rate())
 }
 
-fn open_scrub(hw: &AudioHardwarePrefs, document_rate: Option<u32>, fill: Fill) -> Result<(cpal::Stream, Arc<Mutex<Fill>>), String> {
+fn open_scrub(hw: &AudioHardwarePrefs, document_rate: Option<u32>, fill: Fill, rate: &AtomicU32) -> Result<(cpal::Stream, Arc<Mutex<Fill>>), String> {
     let host = host(&hw.device_class);
     let dev = output_device(&host, &hw.default_output, &Mutex::new(None)).ok_or("no output device")?.device;
     let cfg = stream_config(hw, document_rate, &dev)?;
+    // the grains after this one are mixed at the device's own rate
+    rate.store(cfg.sample_rate(), Ordering::Relaxed);
     let mut config: cpal::StreamConfig = cfg.into();
     if let cpal::SupportedBufferSize::Range { min, max } = cfg.buffer_size()
         && (*min..=*max).contains(&hw.buffer_size)
@@ -861,7 +870,7 @@ mod tests {
             let _ = log.send("opened");
             Ok((FakeStream(log.clone()), Arc::new(Mutex::new(fill))))
         };
-        (CpalScrubOut::spawn(48_000, AudioHardwarePrefs::default(), None, open), events)
+        (CpalScrubOut::spawn(Arc::new(AtomicU32::new(48_000)), AudioHardwarePrefs::default(), None, open), events)
     }
 
     fn silence() -> Fill {

@@ -179,6 +179,11 @@ pub struct Playback {
     /// (monotonic host s; 0 = not retrying). Pause/play proves a fresh stream works, so a stream the
     /// device keeps dropping is reopened on a timer (see [`AUDIO_RETRY_S`]).
     audio_retry_at: f64,
+    /// NTMapp: an output that stalled is left open, and this is what it had played then: when it
+    /// plays on after all (a device slow to wake), playback opens it again where the wall clock got to.
+    audio_late: Option<u64>,
+    /// How often this playback has come back to a late output (see [`AUDIO_WAKES`]).
+    audio_wakes: u32,
     /// Audio underruns for the current (or last) play (desktop: sound is mixed ahead).
     #[cfg(not(target_arch = "wasm32"))]
     pub audio_stats: std::sync::Arc<play_ahead::AudioStats>,

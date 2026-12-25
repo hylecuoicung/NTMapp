@@ -1,6 +1,6 @@
 #[cfg(not(target_arch = "wasm32"))]
 use super::play_ahead;
-use super::{AUDIO_RETRY_S, AUDIO_STALL_S, FilmcraftApp, Tick, json, panels, shuttle};
+use super::{AUDIO_RETRY_S, AUDIO_STALL_S, AUDIO_WAKES, FilmcraftApp, Tick, json, panels, shuttle};
 use crate::state;
 #[cfg(test)]
 use filmcraft_engine::Session;
@@ -60,6 +60,7 @@ impl FilmcraftApp {
         }
         self.playback.audio_clock = false;
         self.playback.audio_retry_at = 0.0;
+        self.playback.audio_late = None;
     }
 
     /// Start the clock (and audio) once the first frames are ready or the preroll timed out.
@@ -68,6 +69,7 @@ impl FilmcraftApp {
         self.playback.anchor_time = now;
         self.playback.anchor_tick = self.session.playhead();
         self.playback.audio_seen = (0, now);
+        self.playback.audio_wakes = 0;
         self.start_audio(now);
         // Export preview is read-only: never arm editing/recording passes from its transport.
         if self.ui.mode != state::Mode::Export {
@@ -92,22 +94,32 @@ impl FilmcraftApp {
         }
         self.release_scrub_output();
         let a = self.audio.as_mut().ok_or("no audio output (check Settings > Audio Hardware)")?;
-        let sr = a.sample_rate().max(1);
         a.stop();
-        let step = f64::from(audio.sample_rate.max(1)) / f64::from(sr);
         let seconds = audio.seconds();
-        let mut pos = 0.0f64;
-        let fill = Box::new(move |buf: &mut [f32], ch: usize| {
-            for frame in buf.chunks_mut(ch.max(1)) {
-                let i = pos as usize;
-                let f = (pos - i as f64) as f32;
-                let x0 = audio.samples.get(i).copied().unwrap_or(0.0);
-                let x1 = audio.samples.get(i + 1).copied().unwrap_or(0.0);
-                frame.fill(x0 + (x1 - x0) * f);
-                pos += step;
+        let fill = |sr: u32| {
+            let audio = audio.clone();
+            let step = f64::from(audio.sample_rate.max(1)) / f64::from(sr.max(1));
+            let mut pos = 0.0f64;
+            Box::new(move |buf: &mut [f32], ch: usize| {
+                for frame in buf.chunks_mut(ch.max(1)) {
+                    let i = pos as usize;
+                    let f = (pos - i as f64) as f32;
+                    let x0 = audio.samples.get(i).copied().unwrap_or(0.0);
+                    let x1 = audio.samples.get(i + 1).copied().unwrap_or(0.0);
+                    frame.fill(x0 + (x1 - x0) * f);
+                    pos += step;
+                }
+            })
+        };
+        let sr = a.sample_rate();
+        if let Err(e) = a.start(fill(sr)) {
+            // NTMapp: refused because the output now runs at another rate: once more for that
+            let now_at = a.sample_rate();
+            if now_at == sr {
+                return Err(e);
             }
-        });
-        a.start(fill)?;
+            a.start(fill(now_at))?;
+        }
         self.playback.audio_clock = false;
         self.playback.tts_preview = true;
         Ok(seconds)
@@ -146,6 +158,7 @@ impl FilmcraftApp {
         self.scrub.device_stopped();
         self.playback.audio_clock = false;
         self.playback.audio_retry_at = 0.0;
+        self.playback.audio_late = None;
         if self.session.mixrec.active() {
             let t = self.session.playhead();
             if let Err(e) = self.session.execute("mixer.recordStop", json!({"time": t.0})) {
@@ -189,7 +202,20 @@ impl FilmcraftApp {
         }
     }
 
+    /// Mix the sequence from the playhead on and play it on the output.
     pub(super) fn start_audio(&mut self, now: f64) {
+        let format = |app: &Self| app.audio.as_ref().map(|a| (a.sample_rate(), a.channels()));
+        let mixed_for = format(self);
+        self.open_audio(now);
+        // NTMapp: the output was changed (headphones put in, another default device in Windows) to
+        // one of another rate, which refused the mix made for the old one: mix again for it.
+        if !self.playback.audio_clock && format(self) != mixed_for {
+            self.open_audio(now);
+        }
+    }
+
+    fn open_audio(&mut self, now: f64) {
+        self.playback.audio_late = None;
         let Some(seq_id) = self.session.state.active_sequence else { return };
         let start_tick = self.session.playhead();
         self.release_scrub_output();
@@ -307,6 +333,27 @@ impl FilmcraftApp {
             self.playback.audio_seen = (0, now);
             self.start_audio(now);
         }
+        // NTMapp: an output that stalled plays on after all (a device slow to wake): open it again
+        // where the wall clock got to, or the rest of this playback would stay silent.
+        if let Some(stood_at) = self.playback.audio_late
+            && let Some(audio) = self.audio.as_mut()
+        {
+            audio.recover();
+            match audio.played_frames() {
+                Some(played) if played == stood_at => {}
+                Some(_) => {
+                    self.playback.audio_wakes += 1;
+                    self.playback.anchor_tick = self.session.playhead();
+                    self.playback.anchor_time = now;
+                    self.playback.audio_seen = (0, now);
+                    self.start_audio(now);
+                }
+                None => {
+                    self.playback.audio_late = None;
+                    self.playback.audio_retry_at = now + AUDIO_RETRY_S;
+                }
+            }
+        }
         let rate = self.session.sequence_rate();
         if self.playback.audio_clock
             && let Some(audio) = self.audio.as_mut()
@@ -337,7 +384,9 @@ impl FilmcraftApp {
                 self.playback.anchor_tick += Tick::from_seconds_f64(played * self.playback.speed);
                 self.playback.anchor_time = now;
                 self.playback.audio_clock = false;
-                if let Some(a) = self.audio.as_mut() {
+                if self.playback.audio_wakes < AUDIO_WAKES {
+                    self.playback.audio_late = Some(f);
+                } else if let Some(a) = self.audio.as_mut() {
                     a.stop();
                 }
                 log::warn!("audio output stalled (no samples consumed for {AUDIO_STALL_S} s); playing without sound");
