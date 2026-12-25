@@ -28,13 +28,16 @@ pub fn has_extension(path: &str) -> bool {
     std::path::Path::new(path).extension().and_then(|e| e.to_str()).is_some_and(|e| EXTENSIONS.contains(&e.to_ascii_lowercase().as_str()))
 }
 
-fn report_json(r: &filmcraft_interchange::Report) -> Vec<String> {
+pub(crate) fn report_json(r: &filmcraft_interchange::Report) -> Vec<String> {
     r.entries.iter().map(|e| if e.count > 1 { format!("{} (×{})", e.message, e.count) } else { e.message.clone() }).collect()
 }
 
+/// NTMapp: what is said of the clips that [`filmcraft_interchange::place_channels`] counts.
+pub(crate) const PARTED: &str = "a clip that plays its left and right from two sound streams of its file now plays the left one on both sides";
+
 /// NTMapp: tells the user what `report` says of the document `path`: each note in the Events panel, and a
 /// message that they are there. Only the command's answer had them, which the menus do not show.
-fn tell(s: &mut Session, path: &str, report: &filmcraft_interchange::Report) {
+pub(crate) fn tell(s: &mut Session, path: &str, report: &filmcraft_interchange::Report) {
     let notes = report_json(report);
     let file = std::path::Path::new(path).file_name().map_or_else(|| path.into(), |n| n.to_string_lossy());
     match notes.as_slice() {
@@ -241,11 +244,7 @@ pub(crate) fn place(s: &mut Session, document: Document, bin: Option<BinId>) -> 
         proj.resolve_placed_auto_points(|seq| !before.contains(&seq), |source| !is_file_media(source) || linked.contains_key(&source.id));
         Ok((seqs, linked, offline, parted))
     })?;
-    report.push_n(
-        filmcraft_interchange::Level::Warning,
-        "a clip that plays its left and right from two sound streams of its file now plays the left one on both sides",
-        parted,
-    );
+    report.push_n(filmcraft_interchange::Level::Warning, PARTED, parted);
     s.note_reads(&linked.keys().copied().collect::<Vec<_>>());
     let mut linked_count = 0;
     for (id, (mpath, src)) in linked {

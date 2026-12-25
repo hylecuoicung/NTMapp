@@ -122,8 +122,6 @@ use audio::shuttle_mix_rate;
 pub use audio::{AUDIO_RETRY_S, AUDIO_STALL_S, playback_mix};
 pub use gpu::gpu_compositor_unsupported;
 pub use hooks::{AudioDevices, AudioOut};
-#[cfg(not(target_arch = "wasm32"))]
-pub use updates_install::wait_for_the_new_shortcut;
 // Kept for readers not yet migrated: HostHooks, ClipboardMedia, RelinkHint, SystemThemeFn; remove when they migrate
 pub use hooks::{ClipboardMedia, HostHooks, RelinkHint, SystemThemeFn};
 

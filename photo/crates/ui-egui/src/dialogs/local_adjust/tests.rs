@@ -390,6 +390,39 @@ fn a_cancelled_ok_brings_the_old_look_back_and_a_closed_document_takes_its_previ
 }
 
 #[test]
+fn the_masks_of_a_cancelled_or_refused_ok_are_not_lost() {
+    for smart in [true, false] {
+        let (mut app, id) = previewed(smart);
+        let sent = masks_in(&app, id);
+        assert!(!sent.is_empty());
+        app.background_jobs = true;
+        crate::dialogs::testing::confirm(&mut app, id).unwrap();
+        let job = app.session.job_on(app.session.active().unwrap().doc.id).expect("OK runs as a background job").id;
+        assert!(crate::jobs_ui::cancel(&mut app, job));
+        let ctx = app.ctx().clone();
+        crate::jobs_ui::tick(&mut app, &ctx);
+        assert!(app.ui.notices.iter().any(|n| n.lines.iter().any(|l| l.contains("Its masks are kept"))), "the user is told");
+        let id = open_window(&mut app);
+        assert_eq!(masks_in(&app, id), sent, "smart object {smart}: the window opens with them");
+    }
+}
+
+#[test]
+fn ok_without_the_memory_for_it_keeps_the_window_open() {
+    use photocraft_raster::memory::{Policy, configure};
+    let (mut app, id) = previewed(false);
+    app.session.execute("image.canvasSize", json!({"width": 400, "height": 400})).unwrap();
+    let sent = masks_in(&app, id);
+    app.background_jobs = true;
+    configure(Policy { percent: None, absolute_bytes: 8 << 20 });
+    let ok = crate::dialogs::testing::confirm(&mut app, id);
+    configure(Policy::default());
+    assert!(!app.session.has_jobs(), "nothing started: {ok:?}");
+    assert_eq!(top_window(&app), Some(id), "the window stays");
+    assert_eq!(masks_in(&app, id), sent);
+}
+
+#[test]
 fn with_preview_off_ok_shows_no_older_preview() {
     // Preview off keeps the last preview for when it is switched on again; OK must not show it, as it may be of other
     // values than the ones OK runs.

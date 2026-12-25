@@ -21,7 +21,6 @@
 //! Everything but the registry reads and the spawn is plain Rust that the Linux tests cover.
 
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime};
 
 use craft::update::msi_context::{MsiScope, ProbeError};
 use craft::update::{Asset, Release};
@@ -47,8 +46,6 @@ const HELPER_SECONDS: i64 = 60 * 60;
 /// NTMapp: the folder beside a portable copy's exe for the old files that a running program kept busy during
 /// an update, until a later start removes them ([`remove_replaced`]).
 const REPLACED_FOLDER: &str = "replaced-by-update";
-/// NTMapp: how long after the installer's end the first window opens ([`settle_time`]).
-const SETTLE: Duration = Duration::from_secs(5);
 
 /// How a copy was installed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -512,33 +509,6 @@ pub(crate) fn read_result(text: &str, running: &str) -> Option<Outcome> {
         Some(Outcome::Updated { version: file.version, restart })
     } else {
         Some(Outcome::StillOld { version: file.version, running: running.to_owned(), log: file.log })
-    }
-}
-
-/// NTMapp: how much longer the first window waits, `age` after the helper wrote `result`. An installer has only
-/// just put the new Start menu shortcut in place, and a window that opens before Windows has read it keeps a
-/// blank icon on the taskbar until the app is closed. A portable copy has no shortcut, and a failed install
-/// brought no new one.
-fn settle_time(result: &str, age: Duration) -> Duration {
-    let last = serde_json::from_str::<ResultFile>(result.trim_start_matches('\u{feff}'));
-    if last.is_ok_and(|last| last.kind == "msi" && matches!(last.code, Some(0 | 1641 | 3010))) { SETTLE.saturating_sub(age) } else { Duration::ZERO }
-}
-
-/// NTMapp: sleeps for the [`settle_time`] of the update installed just now, if there was one. For the program's
-/// start, right before its window: it blocks. The helper of the version before this one may have started it, so
-/// the wait is here and not in the helper.
-pub fn wait_for_the_new_shortcut() {
-    if !cfg!(windows) {
-        return;
-    }
-    let path = result_file(&work_dir());
-    let Ok(written) = std::fs::metadata(&path).and_then(|file| file.modified()) else { return };
-    // A time still to come (the clock was set back) says nothing.
-    let (Ok(age), Ok(result)) = (SystemTime::now().duration_since(written), std::fs::read_to_string(&path)) else { return };
-    let wait = settle_time(&result, age);
-    if !wait.is_zero() {
-        log::info!("an update was installed just now: the window opens in {} ms", wait.as_millis());
-        std::thread::sleep(wait);
     }
 }
 
@@ -1227,24 +1197,6 @@ mod tests {
         assert_eq!(read_result(not_closed, "0.29.0"), Some(Outcome::NotClosed));
         assert_eq!(read_result("not json", "0.29.0"), None);
         assert_eq!(read_result(r#"{"kind":"other","ok":true}"#, "0.29.0"), None);
-    }
-
-    #[test]
-    fn the_first_window_after_an_install_waits_for_the_new_shortcut() {
-        let msi = |code: i64| format!(r#"{{"kind":"msi","code":{code},"version":"0.30.0","log":"L"}}"#);
-        let at = Duration::from_millis;
-        for code in [0, 1641, 3010] {
-            assert_eq!(settle_time(&msi(code), at(800)), SETTLE - at(800), "{code}");
-        }
-        assert_eq!(settle_time(&format!("\u{feff}{}", msi(0)), at(0)), SETTLE, "as Windows PowerShell writes it");
-        assert_eq!(settle_time(&msi(0), SETTLE), Duration::ZERO, "the time is over");
-        assert_eq!(settle_time(&msi(0), at(86_400_000)), Duration::ZERO, "a result nobody read");
-        assert_eq!(settle_time(&msi(1603), at(0)), Duration::ZERO, "the old version's shortcut is known");
-        let not_closed = r#"{"kind":"msi","ok":false,"closed":false,"version":"0.30.0","log":"L"}"#;
-        assert_eq!(settle_time(not_closed, at(0)), Duration::ZERO, "nothing was installed");
-        let portable = r#"{"kind":"portable","ok":true,"version":"0.30.0","log":"L"}"#;
-        assert_eq!(settle_time(portable, at(0)), Duration::ZERO, "a portable copy has none");
-        assert_eq!(settle_time("not json", at(0)), Duration::ZERO);
     }
 
     /// NTMapp: the helper run for real, by the Windows PowerShell of the computer the tests run on.

@@ -651,6 +651,9 @@ pub struct Jobs {
     /// The job a command registered while `spawn` was set (picked up by `start`).
     pending: Option<Running>,
     running: Vec<Running>,
+    /// Documents a job is still to start on, with its label ([`Session::hold_documents`]).
+    // NTMapp: raws whose last RAW Develop step waits for its turn.
+    held: Vec<(DocId, String)>,
     /// Ended jobs not yet collected by [`Session::poll_jobs`].
     events: Vec<JobEvent>,
     /// The last few ended jobs, for `jobs.list`.
@@ -677,6 +680,7 @@ impl Default for Jobs {
             spawn: false,
             pending: None,
             running: Vec::new(),
+            held: Vec::new(),
             events: Vec::new(),
             recent: Vec::new(),
             #[cfg(not(target_arch = "wasm32"))]
@@ -1798,8 +1802,29 @@ impl Session {
         if !journal || independent_of_document(id) {
             return None;
         }
-        let job = self.active_job()?;
-        Some(format!("“{}” is still running on this document; wait for it to finish or cancel it (Esc)", job.label))
+        self.busy_reason()
+    }
+
+    /// Why the active document can't be edited or written now: a job runs on it, or is still to ([`Self::hold_documents`]).
+    pub fn busy_reason(&self) -> Option<String> {
+        if let Some(job) = self.active_job() {
+            return Some(format!("“{}” is still running on this document; wait for it to finish or cancel it (Esc)", job.label));
+        }
+        let doc = self.active()?.doc.id;
+        let (_, label) = self.jobs.held.iter().find(|(held, _)| *held == doc)?;
+        Some(format!("“{label}” is still to run on this document; wait for it to finish"))
+    }
+
+    /// The documents a job of the given label is still to start on, in place of those given before. Until then they
+    /// are locked as by the running job: the job would change edits made now, and a file written now would lack it.
+    // NTMapp: raws opened together get their last RAW Develop step one after the other.
+    pub fn hold_documents(&mut self, documents: Vec<(DocId, String)>) {
+        self.jobs.held = documents;
+    }
+
+    /// Whether the active document is one of [`Self::hold_documents`].
+    pub fn active_held(&self) -> bool {
+        self.active().is_some_and(|st| self.jobs.held.iter().any(|(held, _)| *held == st.doc.id))
     }
 
     /// Cancel the jobs editing document `doc` (it is closing). A job past its commit keeps

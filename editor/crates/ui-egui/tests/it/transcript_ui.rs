@@ -101,12 +101,21 @@ fn transcript_toolbar_removes_pauses() {
     };
     let before = gap(&mut d);
     assert!(before > 2.0, "the fixture starts with a long gap: {before}");
+    // NTMapp: a locked music track stays where it is, and the status line says so
+    d.ok("engine.execute", json!({"command": "timeline.setTrack", "params": {"track": "A2", "locked": true}}));
     assert!(d.ids("text.transcript.removePauses").iter().any(|id| id == "text.transcript.removePauses"), "the toolbar offers Remove Pauses");
     let _ = d.harness.get_by_role_and_label(egui::accesskit::Role::Button, "Remove Pauses");
     d.ok("ui.click", json!({"id": "text.transcript.removePauses"}));
     d.frames(3);
     let after = gap(&mut d);
     assert!(after < before / 2.0, "the pause was removed: {before} -> {after}");
+    assert!(d.app().ui.status.contains("A2"), "{:?}", d.app().ui.status);
+    d.app().ui.status.clear();
+    d.ok("ui.click", json!({"id": "text.transcript.word.0"}));
+    d.frames(3);
+    d.ok("ui.click", json!({"id": "text.transcript.extract"}));
+    d.frames(3);
+    assert!(d.app().ui.status.contains("A2"), "Extract: {:?}", d.app().ui.status);
 }
 
 /// #5614: Remove Pauses and Create captions both remain available in a narrow Text panel.

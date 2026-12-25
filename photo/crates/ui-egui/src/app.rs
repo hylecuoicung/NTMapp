@@ -209,6 +209,8 @@ impl PhotocraftApp {
             raw_reply: None,
             raw_shelf: Vec::new(),
             raw_redevelop: Vec::new(),
+            raw_steps: Vec::new(),
+            raw_kept: Default::default(),
             raw_save: None,
             wide_angle: None,
             color_picker_live: Vec::new(),

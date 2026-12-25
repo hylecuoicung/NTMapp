@@ -137,10 +137,15 @@ pub fn try_reserve(bytes: u64) -> Result<Reservation, String> {
     Ok(Reservation(bytes))
 }
 
-/// Admit a legacy operation that needs a whole buffer, including concurrent working sets and
-/// the current process RSS. Streaming workers keep the smaller [`try_reserve`] allowance.
-/// This deliberately refuses work before an allocation rather than relying on OS paging.
-pub fn try_reserve_operation(bytes: u64) -> Result<Reservation, String> {
+/// Whether [`try_reserve_operation`] could admit `bytes` once every other operation has returned its working set:
+/// it answers at once and reserves nothing, for a dialog that must know before its operation starts.
+// NTMapp: RAW Develop and Local Adjustments ask it before OK closes their window.
+pub fn check_operation(bytes: u64) -> Result<(), String> {
+    if bytes > operation_allowance() { Err(operation_refused()) } else { Ok(()) }
+}
+
+/// The working memory one operation may take now, other operations' working sets aside.
+fn operation_allowance() -> u64 {
     let b = refresh();
     let (sample, _, _) = stats();
     // Resident tiles are evictable when spilling is on, so only the untiled part of RSS is
@@ -148,10 +153,20 @@ pub fn try_reserve_operation(bytes: u64) -> Result<Reservation, String> {
     // for working sets, so normal-sized operations are never refused by a high RSS sample.
     let evictable = if crate::spill::enabled() { crate::spill::stats().resident_bytes as u64 } else { 0 };
     let untiled = sample.process_resident_bytes.saturating_sub(evictable);
-    let available = if sample.total_bytes == 0 { b.transient_bytes } else { b.effective_process_bytes.saturating_sub(untiled).max(b.transient_bytes) };
-    let refused = || "not enough working memory for this operation; reduce its region or use a streaming format".to_string();
+    if sample.total_bytes == 0 { b.transient_bytes } else { b.effective_process_bytes.saturating_sub(untiled).max(b.transient_bytes) }
+}
+
+fn operation_refused() -> String {
+    "not enough working memory for this operation; reduce its region or use a streaming format".to_string()
+}
+
+/// Admit a legacy operation that needs a whole buffer, including concurrent working sets and
+/// the current process RSS. Streaming workers keep the smaller [`try_reserve`] allowance.
+/// This deliberately refuses work before an allocation rather than relying on OS paging.
+pub fn try_reserve_operation(bytes: u64) -> Result<Reservation, String> {
+    let available = operation_allowance();
     if bytes > available {
-        return Err(refused());
+        return Err(operation_refused());
     }
     // It fits on its own: wait (bounded) for concurrent operations to return their working
     // sets instead of failing an operation that only overlapped another one.
@@ -161,7 +176,7 @@ pub fn try_reserve_operation(bytes: u64) -> Result<Reservation, String> {
             return Ok(Reservation(bytes));
         }
         if !wait.for_release() {
-            return Err(refused());
+            return Err(operation_refused());
         }
     }
 }
@@ -258,6 +273,17 @@ mod tests {
         releaser.join().unwrap();
         assert!(second.is_ok(), "overlapping work is serialized, not refused");
         assert!(try_reserve_operation(u64::MAX).is_err(), "work that can never fit is refused at once");
+    }
+    #[test]
+    fn checking_an_operation_neither_waits_for_others_nor_reserves() {
+        let _turn = reserving();
+        let available = refresh().transient_bytes;
+        let held = try_reserve_operation(available / 2 + 1).unwrap();
+        let before = stats().2;
+        assert!(check_operation(available / 2 + 1).is_ok(), "it fits once the other one ends");
+        assert!(check_operation(u64::MAX).is_err(), "it can never fit");
+        assert_eq!(stats().2, before);
+        drop(held);
     }
     #[test]
     fn reservations_are_bounded_and_returned() {

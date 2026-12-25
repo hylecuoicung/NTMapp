@@ -6,8 +6,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering::Relaxed};
 use std::time::Duration;
 
-use filmcraft_media::DemoScene;
-use filmcraft_media::reader::ByteReader;
+use filmcraft_media::reader::{ByteReader, Reopen};
+use filmcraft_media::{DemoScene, FrameRequest};
+use filmcraft_project::ItemId;
+use filmcraft_time::Tick;
 use serde_json::json;
 
 use crate::export_tools::offline_in_export;
@@ -44,6 +46,13 @@ impl ByteReader for DroppingReader {
     fn read_at(&self, offset: u64, buf: &mut [u8]) -> std::io::Result<()> {
         self.0.away()?;
         self.1.read_at(offset, buf)
+    }
+    fn reopen(&self) -> Option<Reopen> {
+        let (drive, open) = (self.0.clone(), self.1.reopen()?);
+        Some(Arc::new(move || {
+            drive.away()?;
+            Ok(Arc::new(DroppingReader(drive.clone(), open()?)) as _)
+        }))
     }
 }
 
@@ -106,6 +115,127 @@ fn a_drive_that_drops_out_for_a_moment_leaves_no_trace_in_an_export() {
             drive.from.store(i64::MAX, Relaxed);
         }
         drive.reads.store(0, Relaxed);
+    }
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// Two photos of ten frames each, `a.png` and `b.png`, on a drive.
+fn two_photos(root: &Path, patience: Duration) -> (Session, Vec<ItemId>, Arc<Drive>) {
+    let files = [root.join("a.png"), root.join("b.png")];
+    for (k, file) in files.iter().enumerate() {
+        let shade = |x: u32, y: u32| image::Rgba([(x * 4) as u8, (y * 7) as u8, 200 * k as u8, 255]);
+        image::RgbaImage::from_fn(64, 36, shade).save(file).unwrap();
+    }
+    let (mut s, items, seq) = session_with(&[&files[0], &files[1]]);
+    let q = Arc::make_mut(&mut s.project).sequence_mut(seq).unwrap();
+    q.audio_tracks[0].items.clear();
+    let rate = q.settings.frame_rate;
+    for (k, c) in (0..).zip(&mut q.video_tracks[0].items) {
+        (c.start, c.duration) = (rate.tick_of(k * 10), rate.tick_of(10));
+    }
+    let drive = on_a_drive(&mut s, patience);
+    items.iter().for_each(|item| s.media.remove(*item));
+    (s, items, drive)
+}
+
+/// Shows `photos` with room in memory for one: only the last one is still there.
+fn show_with_room_for_one(s: &Session, photos: &[ItemId]) {
+    filmcraft_media::still::set_budget(1);
+    for item in photos {
+        let photo = s.media.full_res_source(&s.project, *item, &*s.services).unwrap();
+        photo.video_frame(FrameRequest::full(Tick::ZERO)).unwrap();
+    }
+}
+
+/// A photo that had left the memory is read from its file again: while the drive was away it was black
+/// in the film, and that was "Done".
+#[test]
+fn photos_read_again_wait_for_their_drive() {
+    let root = tmp_dir("photo-drop-out");
+    let (mut s, items, drive) = two_photos(&root, Duration::from_secs(60));
+    show_with_room_for_one(&s, &items);
+    let (whole, _) = export(&mut s, &root, "whole.gif").unwrap();
+    // from the look at the first photo to reading the second again
+    for from in 0..6 {
+        show_with_room_for_one(&s, &items);
+        drive.reads.store(0, Relaxed);
+        drive.from.store(from, Relaxed);
+        drive.until.store(from + 4, Relaxed);
+        let (dropped, r) = export(&mut s, &root, &format!("dropped-{from}.gif")).unwrap();
+        drive.from.store(i64::MAX, Relaxed);
+        assert!(drive.reads.load(Relaxed) >= from + 4, "the drive was away");
+        assert!(dropped == whole, "away at read {from}: another film");
+        assert_eq!((&r["offlineMedia"], &r["result"]["damaged"]), (&json!([]), &json!(null)), "away at read {from}");
+    }
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_photo_that_stays_away_ends_the_export_with_its_name() {
+    let root = tmp_dir("photo-stay-away");
+    let (mut s, items, drive) = two_photos(&root, Duration::from_millis(300));
+    for from in 0..6 {
+        show_with_room_for_one(&s, &items);
+        drive.reads.store(0, Relaxed);
+        drive.from.store(from, Relaxed);
+        let failed = export(&mut s, &root, "lost.gif").unwrap_err().to_string();
+        drive.from.store(i64::MAX, Relaxed);
+        assert!(failed.contains(".png could not be read at 00:00:00") && failed.contains("not ready"), "away from read {from}: {failed}");
+        assert!(!root.join("lost.gif").exists(), "no film is left behind");
+    }
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// A photo that another program is just saving is no picture for a moment.
+#[test]
+fn a_photo_that_is_no_picture_when_it_is_read_again_is_named_in_the_result() {
+    let root = tmp_dir("photo-half-saved");
+    let (mut s, items, _) = two_photos(&root, Duration::from_secs(60));
+    show_with_room_for_one(&s, &items);
+    std::fs::write(root.join("a.png"), b"\x89PNG\r\n\x1a\nhalf saved").unwrap();
+    let (_, r) = export(&mut s, &root, "a.gif").unwrap();
+    let damaged = r["result"]["damaged"].as_array().unwrap_or_else(|| panic!("{r}"));
+    assert_eq!(damaged.iter().map(|d| (&d["name"], &d["kind"])).collect::<Vec<_>>(), [(&json!("a.png"), &json!("still"))], "{r}");
+    let notes = crate::export_tools::footage_notes(&s, r["job"].as_u64().unwrap());
+    assert!(notes.iter().any(|note| note.starts_with("a.png: damaged picture from 00:00:00")), "{notes:?}");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// The sound studio got a hole in the sound where the drive was away for a moment, and was not told.
+#[test]
+fn an_aaf_waits_for_its_drive() {
+    let root = tmp_dir("aaf-drop-out");
+    let movie = root.join("a.mov");
+    make_movie(&movie, DemoScene::Aurora, 160, 90, 24);
+    let (mut s, ..) = session_with(&[&movie]);
+    // the documents have a date in them: their media are compared
+    let media = |s: &mut Session, name: &str, effects: bool| {
+        let path = root.join(name).to_string_lossy().into_owned();
+        let p = json!({"path": path, "audio": "separate", "renderAudioEffects": effects, "mixdownVideo": effects});
+        let r = s.execute("file.exportAaf", p)?;
+        let files: Vec<Vec<u8>> = r["mediaFiles"].as_array().unwrap().iter().map(|f| std::fs::read(f.as_str().unwrap()).unwrap()).collect();
+        crate::Result::Ok((files, r["report"].to_string()))
+    };
+    for effects in [true, false] {
+        let drive = on_a_drive(&mut s, Duration::from_secs(60));
+        let (whole, _) = media(&mut s, &format!("whole-{effects}.aaf"), effects).unwrap();
+        assert_eq!(whole.len(), if effects { 2 } else { 1 });
+        let reads = drive.reads.load(Relaxed);
+        assert!(reads > 1, "the export reads its file itself");
+        for from in [0, reads / 2, reads - 1] {
+            drive.reads.store(0, Relaxed);
+            drive.from.store(from, Relaxed);
+            drive.until.store(from + 4, Relaxed);
+            let (dropped, report) = media(&mut s, &format!("dropped-{effects}-{from}.aaf"), effects).unwrap();
+            drive.from.store(i64::MAX, Relaxed);
+            assert!(dropped == whole, "effects {effects}, away at read {from} of {reads}: other media");
+            assert!(!report.contains("damaged"), "{report}");
+        }
+        let drive = on_a_drive(&mut s, Duration::from_millis(300));
+        drive.from.store(reads / 2, Relaxed);
+        let failed = media(&mut s, "lost.aaf", effects).unwrap_err().to_string();
+        assert!(failed.contains("a.mov could not be read") && failed.contains("not ready"), "effects {effects}: {failed}");
+        assert!(!root.join("lost.aaf").exists());
     }
     let _ = std::fs::remove_dir_all(&root);
 }
