@@ -12,15 +12,18 @@
 //! and read back by id or display name; anything unknown is reported.
 //!
 //! Coordinates: Basic Motion `center` is written relative to the frame centre as a fraction of the
-//! frame width/height (0,0 = centred); `centerOffset` (anchor) likewise relative to the source.
-//! Keyframe `when` values and clip markers are source (media) frames, like `in`/`out`.
+//! source's width/height (0,0 = centred), half a source less for a nested sequence;
+//! `centerOffset` (anchor) likewise relative to the source. Clip markers are source (media) frames.
+//! Keyframe `when` values are too, like `in`/`out`, unless the clip is retimed: then all three count
+//! the frames of the clip as it plays (`retimed_span`).
+// NTMapp: `center` and the retimed clips are ours; see README.md.
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
 use std::collections::{HashMap, HashSet};
 
 use crate::build::{
     Builder, Imported, MAX_IMPORTED_TRACKS, MediaSpec, base_item, db_to_gain, empty_sequence, gain_to_db, item_media, item_path, kind_from_ext,
-    label_from, param, param_modified, set_param, settings_for, standard_effects, transition_effect, transition_name, unscaled,
+    label_from, param, param_modified, scaled, set_param, settings_for, standard_effects, transition_effect, transition_name, unscaled,
 };
 use crate::interchange::{
     BinId, ClipId, EffectInstance, Generator, Interpolation, ItemId, ItemKind, Keyframe, Label, Marker, MarkerId, MarkerKind, MediaKind, Param,
@@ -48,12 +51,111 @@ struct ClipRemap {
     reverse: bool,
     hold: bool,
     has_remap: bool,
+    // NTMapp: the rest is what `retimed_span` goes by.
+    /// The filter is as Premiere Pro and Final Cut Pro write it: its parameters signed or with their
+    /// range, or with a speed graph.
+    native: bool,
+    /// The speed changes within the clip.
+    variable: bool,
+    /// The speed graph: a frame of the clip as it plays, and the media frame it shows.
+    graph: Vec<(f64, f64)>,
 }
 
 impl Default for ClipRemap {
     fn default() -> Self {
-        Self { speed: 1.0, reverse: false, hold: false, has_remap: false }
+        Self { speed: 1.0, reverse: false, hold: false, has_remap: false, native: false, variable: false, graph: Vec::new() }
     }
+}
+
+/// The parameter attribute by which Premiere Pro says that a value follows its own conventions.
+// NTMapp: written on Basic Motion, whose `center` other applications count differently.
+const PREMIERE: (&str, &str) = ("authoringApp", "PremierePro");
+
+fn premiere_param(p: Node) -> bool {
+    p.attribute(PREMIERE.0) == Some(PREMIERE.1)
+}
+
+/// NTMapp: what the keyframes of a clip item count: source frames, or for a retimed clip the frames
+/// its `in` and `out` count.
+#[derive(Clone, Copy)]
+struct KeyClock {
+    rate: FrameRate,
+    /// The clip's `in`, as a time.
+    at: Tick,
+    /// The source time `in` stands for.
+    source: Tick,
+    /// The speed from there on, below zero when the clip plays backwards.
+    speed: f64,
+}
+
+impl KeyClock {
+    fn source_frames(rate: FrameRate) -> Self {
+        Self { rate, at: Tick::ZERO, source: Tick::ZERO, speed: 1.0 }
+    }
+
+    /// The source time of the keyframe at `when`.
+    fn source_time(self, when: i64) -> Tick {
+        let on = scaled(self.rate.tick_of(when) - self.at, self.speed);
+        if self.speed < 0.0 { self.source - on } else { self.source + on }
+    }
+
+    /// The `when` of a keyframe at source time `t`, and whether that is exact.
+    fn when(self, t: Tick) -> (i64, bool) {
+        let on = unscaled(t - self.source, self.speed);
+        let at = if self.speed < 0.0 { self.at - on } else { self.at + on };
+        let frame = frames_round(self.rate, at);
+        // dividing by the speed may leave a tick or two
+        (frame, (self.rate.tick_of(frame) - at).abs() <= Tick(8))
+    }
+
+    /// A parameter's keyframes as they are written, each with its `when`, in the order it counts.
+    fn written(self, p: &Param) -> Vec<(i64, bool, &Keyframe)> {
+        let mut keys: Vec<_> = p.keyframes.iter().map(|k| (self.when(k.time), k)).map(|((when, exact), k)| (when, exact, k)).collect();
+        if self.speed < 0.0 {
+            keys.reverse();
+        }
+        // a fast clip plays several source frames in one of its own: one keyframe for each of those
+        if self.speed != 1.0 {
+            keys.dedup_by_key(|k| k.0);
+        }
+        keys
+    }
+}
+
+/// NTMapp: a retimed clip item in its source, as [`Imp::retimed_span`] reads it.
+struct RetimedSpan {
+    /// The source range it plays, the low end first.
+    range: (Tick, Tick),
+    speed: f64,
+    reverse: bool,
+    keys: KeyClock,
+}
+
+/// NTMapp: the media frame a speed graph shows at frame `at` of the clip; beyond its ends it goes on
+/// as it does there.
+fn graph_frame(graph: &[(f64, f64)], at: f64) -> Option<f64> {
+    let last = graph.len().checked_sub(1).filter(|last| *last > 0)?;
+    let next = graph.iter().position(|k| k.0 > at).unwrap_or(last).max(1);
+    let (a, b) = (graph.get(next - 1)?, graph.get(next)?);
+    (b.0 > a.0).then(|| a.1 + (b.1 - a.1) * (at - a.0) / (b.0 - a.0))
+}
+
+/// NTMapp: the `in` of a clip played at `speed` from source frame `frame`. Premiere Pro starts a clip
+/// on source frame `ceil(in * speed)`: this is the `in` that gives that frame or, for a fast clip that
+/// has none, the next `in`, which shows nothing from before the clip's in-point.
+fn retimed_in(frame: i64, speed: f64) -> i64 {
+    let at = frame as f64 / speed;
+    if (at - at.round()).abs() < 1e-6 {
+        return at.round() as i64;
+    }
+    let before = at.floor();
+    if (before * speed - 1e-6).ceil() == frame as f64 { before as i64 } else { before as i64 + 1 }
+}
+
+/// NTMapp: the rate a `<rate>` element for `rate` stands for: the format has whole timebases only.
+fn written_rate(rate: FrameRate) -> FrameRate {
+    let (tb, ntsc) = timebase(rate);
+    rate_from_timebase(tb, ntsc)
 }
 
 const BLEND_XML: &[(&str, u32)] = &[
@@ -147,7 +249,10 @@ struct Imp<'a, 'c, 'r> {
 
 /// The 1-based `sourcetrack/trackindex` of an audio clip item.
 fn audio_track_index(c: Node) -> Option<i64> {
-    let st = child(c, "sourcetrack")?;
+    source_track_index(child(c, "sourcetrack")?)
+}
+
+fn source_track_index(st: Node) -> Option<i64> {
     if child_text(st, "mediatype").is_some_and(|m| m != "audio") {
         return None;
     }
@@ -557,10 +662,20 @@ impl<'a> Imp<'a, '_, '_> {
         };
         let in_f = child_i64(c, "in").unwrap_or(0);
         let out_f = child_i64(c, "out").unwrap_or(in_f);
-        let src_in = child_i64(c, "pproTicksIn").map(Tick).unwrap_or_else(|| rate.tick_of(in_f));
-        let src_out = child_i64(c, "pproTicksOut").map(Tick).unwrap_or_else(|| rate.tick_of(out_f));
+        let mut src_in = child_i64(c, "pproTicksIn").map(Tick).unwrap_or_else(|| rate.tick_of(in_f));
+        let mut src_out = child_i64(c, "pproTicksOut").map(Tick).unwrap_or_else(|| rate.tick_of(out_f));
         let remap = self.time_remap(c);
-        let (mut speed, reverse, hold) = (remap.speed, remap.reverse, remap.hold);
+        let (mut speed, mut reverse, hold) = (remap.speed, remap.reverse, remap.hold);
+        // NTMapp: a retimed clip's `in`, `out` and keyframes in source time; the rest goes on from there.
+        let mut keys = KeyClock::source_frames(rate);
+        let shown = (start >= 0 && end >= 0).then(|| {
+            let cuts = seq_rate.tick_of(end) - seq_rate.tick_of(start);
+            (cuts, cuts + seq_rate.tick_of(in_shift) + seq_rate.tick_of(out_shift))
+        });
+        if let Some(r) = self.retimed_span(c, &remap, rate, shown) {
+            (src_in, src_out) = (r.range.0.max(Tick::ZERO), r.range.1);
+            (speed, reverse, keys) = (r.speed, r.reverse, r.keys);
+        }
         let src_len = (src_out - src_in).abs();
         let (start_t, dur) = match (start >= 0, end >= 0) {
             (true, true) => (seq_rate.tick_of(start), seq_rate.tick_of(end) - seq_rate.tick_of(start)),
@@ -639,7 +754,7 @@ impl<'a> Imp<'a, '_, '_> {
         ti.markers = read_markers(c, rate, &mut self.b);
         let src_frame = self.source_frame(item).unwrap_or(frame);
         for f in c.children().filter(|x| x.has_tag_name("filter")) {
-            self.filter(&mut ti, f, rate, frame, src_frame);
+            self.filter(&mut ti, f, keys, frame, src_frame);
         }
         let refs: Vec<String> = children(c, "link").filter_map(|l| child_text(l, "linkclipref")).map(str::to_string).collect();
         Some((ti, refs))
@@ -703,8 +818,10 @@ impl<'a> Imp<'a, '_, '_> {
             if child_text(eff, "effectid") == Some("timeremap") {
                 remap.has_remap = true;
                 for p in children(eff, "parameter") {
+                    remap.native |= premiere_param(p);
                     match child_text(p, "parameterid") {
                         Some("speed") => {
+                            remap.native |= child(p, "valuemin").is_some();
                             let v = child_f64(p, "value").unwrap_or(100.0);
                             if v == 0.0 {
                                 remap.hold = true;
@@ -720,7 +837,15 @@ impl<'a> Imp<'a, '_, '_> {
                             }
                         }
                         Some("reverse") => remap.reverse |= child_bool(p, "value").unwrap_or(false),
+                        // NTMapp: where the clip starts and how far it gets on average is still read from the graph.
+                        Some("graphdict") => {
+                            let key = |k| Some((child_f64(k, "when").filter(|v| v.is_finite())?, child_f64(k, "value").filter(|v| v.is_finite())?));
+                            remap.graph = children(p, "keyframe").filter_map(key).collect();
+                            remap.graph.sort_by(|a, b| a.0.total_cmp(&b.0));
+                            remap.native = true;
+                        }
                         Some("variablespeed") if child_bool(p, "value") == Some(true) || child_f64(p, "value").is_some_and(|v| v != 0.0) => {
+                            remap.variable = true;
                             self.report
                                 .warn_limited(self.report_limit, "variable speed (time remap keyframes) is not supported; a constant speed was used");
                         }
@@ -732,14 +857,105 @@ impl<'a> Imp<'a, '_, '_> {
         remap
     }
 
+    /// NTMapp: a retimed clip item whose `in` and `out` count the frames of the clip as it plays. So
+    /// Premiere Pro and Final Cut Pro write them, and this writer: at 50 % source frame 204 is `in` 408
+    /// (storytold/filmcraft#2429), and a clip played backwards counts from the end of its media
+    /// (#6729). `None` when the clip is not retimed, or when they are source frames, as other
+    /// applications and earlier versions of this writer have them: `out - in` then is as long as the
+    /// source the clip plays, not as long as the clip. `shown` is the clip's length on the timeline,
+    /// without and with the transitions beside it.
+    fn retimed_span(&self, c: Node<'a>, remap: &ClipRemap, rate: FrameRate, shown: Option<(Tick, Tick)>) -> Option<RetimedSpan> {
+        if !remap.has_remap || remap.hold {
+            return None;
+        }
+        let in_f = child_i64(c, "in").unwrap_or(0);
+        let out_f = child_i64(c, "out").unwrap_or(in_f);
+        let at = rate.tick_of(in_f);
+        let len = rate.tick_of(out_f) - at;
+        if len <= Tick::ZERO {
+            return None;
+        }
+        let (mut speed, mut reverse) = (remap.speed, remap.reverse);
+        // a changing speed: from where to where the part shown gets in the media
+        let drawn = if remap.variable { graph_frame(&remap.graph, in_f as f64).zip(graph_frame(&remap.graph, out_f as f64)) } else { None };
+        if let Some((from, to)) = drawn
+            && from != to
+        {
+            speed = (to - from).abs() / out_f.saturating_sub(in_f) as f64;
+            reverse = to < from;
+        }
+        if speed == 1.0 && !reverse && drawn.is_none() {
+            return None;
+        }
+        let frame = rate.tick_of(1);
+        let ticks = child_i64(c, "pproTicksIn").map(Tick).zip(child_i64(c, "pproTicksOut").map(Tick));
+        let off = |span: Tick| shown.map(|(cuts, full)| (span - cuts).abs().min((span - full).abs()));
+        let as_it_plays = match (off(len), off(unscaled(len, speed))) {
+            (Some(plays), Some(source)) if (plays - source).abs() > frame => plays < source,
+            // the lengths are too close to tell; this writer's earlier documents all have ticks
+            _ => remap.native || (!reverse && ticks.is_none()),
+        };
+        if !as_it_plays {
+            return None;
+        }
+        let (counted, span) = (scaled(at, speed), scaled(len, speed));
+        let near = frame + scaled(frame, speed);
+        let frames = |f: f64| Tick((f * frame.0 as f64).round() as i64);
+        let start = drawn.map(|(from, _)| frames(from));
+        let range = if reverse {
+            // counted from the media's end, and so are the ticks when they agree with `in`
+            let end = self.source_length(c);
+            match (end, ticks) {
+                (Some(end), Some((a, b))) if (a - counted).abs() <= near && (b - a - span).abs() <= near => (end - b, end - a),
+                _ => {
+                    let high = start.or_else(|| end.map(|end| end - counted)).or_else(|| graph_frame(&remap.graph, in_f as f64).map(frames))?;
+                    (high - span, high)
+                }
+            }
+        } else {
+            match ticks {
+                // source time to the tick, unless they too count the clip as it plays (older Premiere Pro)
+                Some((a, b)) if (b - a - span).abs() <= (b - a - len).abs() + near => (a, b),
+                _ => {
+                    let low = start.unwrap_or(counted);
+                    (low, low + span)
+                }
+            }
+        };
+        let (source, signed) = if reverse { (range.1, -speed) } else { (range.0, speed) };
+        Some(RetimedSpan { range, speed, reverse, keys: KeyClock { rate, at, source, speed: signed } })
+    }
+
+    /// NTMapp: the length the document gives the file or the nested sequence a clip item plays.
+    fn source_length(&self, c: Node<'a>) -> Option<Tick> {
+        let def = match (child(c, "file"), child(c, "sequence")) {
+            (Some(f), _) if elements(f).next().is_some() => f,
+            (Some(f), _) => *self.files.get(&node_key(f))?,
+            (_, Some(s)) if child(s, "media").is_some() => s,
+            (_, Some(s)) => *self.seq_defs.get(&node_key(s))?,
+            _ => return None,
+        };
+        child_i64(def, "duration").filter(|d| *d > 0).map(|d| read_rate(def).unwrap_or_default().tick_of(d))
+    }
+
     fn apply_clip_channels(&self, ti: &mut TrackItem, c: Node<'a>, item: ItemId, kind: TrackKind) {
+        // NTMapp: two source tracks are left and right of a stereo clip: the editor's Premiere Pro
+        // import makes one clip item of the two such a clip is written as.
+        let pair: Vec<u16> = children(c, "sourcetrack").filter_map(source_track_index).filter_map(|i| u16::try_from(i.checked_sub(1)?).ok()).collect();
+        if kind == TrackKind::Audio && pair.len() == 2 {
+            ti.source_channels = pair;
+            return;
+        }
+        // Premiere Pro says so when a clip is one channel of its file, played in the middle.
+        let mono = c.attribute("premiereChannelType") == Some("mono");
+        let channels = self.b.p.item(item).and_then(|i| i.as_media()).and_then(|m| m.info.audio()).map_or(0, |a| a.channels);
         // `sourcetrack/trackindex` (1-based) picks the source channel of a mono track split off a multichannel file (filmcraft#463).
         // Index 1 is also what a stereo clip on a stereo track carries, so it means channel 0 only when another clip
         // item of the same file in this sequence uses a higher index (the file is split); otherwise it keeps the
         // default (empty) channel mapping.
         if kind == TrackKind::Audio
             && let Some(idx) = audio_track_index(c)
-            && (idx > 1 || (idx == 1 && self.clip_seq_file(c).is_some_and(|k| self.split_files.contains(&k))))
+            && (idx > 1 || (idx == 1 && (self.clip_seq_file(c).is_some_and(|k| self.split_files.contains(&k)) || (mono && channels > 1))))
             && let Ok(ch) = u16::try_from(idx - 1)
         {
             ti.source_channels = vec![ch];
@@ -747,8 +963,7 @@ impl<'a> Imp<'a, '_, '_> {
             // a mono clip is centred (both sides at unity), so the halves would otherwise sum on both
             // sides, +3 dB for uncorrelated channels, +6 dB for dual mono. An `audiopan` filter
             // (read below) still overrides this.
-            let stereo = matches!(&self.b.p.item(item).map(|i| &i.kind), Some(ItemKind::Media(m)) if m.info.audio().is_some_and(|a| a.channels == 2));
-            if stereo && ch <= 1 {
+            if channels == 2 && ch <= 1 && !mono {
                 set_param(self.b.catalog, ti, "panner", "balance", Param::new(ParamValue::Float(if ch == 0 { -100.0 } else { 100.0 })));
             }
         }
@@ -762,7 +977,7 @@ impl<'a> Imp<'a, '_, '_> {
         }
     }
 
-    fn filter(&mut self, ti: &mut TrackItem, f: Node, rate: FrameRate, frame: (u32, u32), src: (u32, u32)) {
+    fn filter(&mut self, ti: &mut TrackItem, f: Node, keys: KeyClock, frame: (u32, u32), src: (u32, u32)) {
         let Some(e) = child(f, "effect") else { return };
         let enabled = child_bool(f, "enabled").unwrap_or(true);
         let id = child_text(e, "effectid").unwrap_or("");
@@ -780,25 +995,32 @@ impl<'a> Imp<'a, '_, '_> {
             "timeremap" => {}
             "basic" => {
                 if let Some(p) = find("scale") {
-                    set_param(self.b.catalog, ti, "motion", "scale", read_param(p, rate, |v| v));
+                    set_param(self.b.catalog, ti, "motion", "scale", read_param(p, keys, |v| v));
                 }
                 if let Some(p) = find("rotation") {
-                    set_param(self.b.catalog, ti, "motion", "rotation", read_param(p, rate, |v| v));
+                    set_param(self.b.catalog, ti, "motion", "rotation", read_param(p, keys, |v| v));
                 }
                 if let Some(p) = find("center") {
-                    let pr = read_point_param(p, rate, |x, y| Vec2::new(fw / 2.0 + x * fw, fh / 2.0 + y * fh));
+                    // NTMapp: Premiere Pro counts in what the clip shows, and a nested sequence from
+                    // its corner: centred is -0.5, -0.5 (storytold/filmcraft#1562).
+                    let (w, h, from) = match premiere_param(p) {
+                        true if self.b.p.sequence(ti.item).is_some() => (sw, sh, 0.5),
+                        true => (sw, sh, 0.0),
+                        false => (fw, fh, 0.0),
+                    };
+                    let pr = read_point_param(p, keys, |x, y| Vec2::new(fw / 2.0 + (x + from) * w, fh / 2.0 + (y + from) * h));
                     if pr.is_animated() || pr.value.as_vec2().is_some_and(|v| (v.x - fw / 2.0).abs() > 1e-9 || (v.y - fh / 2.0).abs() > 1e-9) {
                         set_param(self.b.catalog, ti, "motion", "position", pr);
                     }
                 }
                 if let Some(p) = find("centerOffset") {
-                    let pr = read_point_param(p, rate, |x, y| Vec2::new(sw / 2.0 + x * sw, sh / 2.0 + y * sh));
+                    let pr = read_point_param(p, keys, |x, y| Vec2::new(sw / 2.0 + x * sw, sh / 2.0 + y * sh));
                     if pr.is_animated() || pr.value.as_vec2().is_some_and(|v| (v.x - sw / 2.0).abs() > 1e-9 || (v.y - sh / 2.0).abs() > 1e-9) {
                         set_param(self.b.catalog, ti, "motion", "anchor", pr);
                     }
                 }
                 if let Some(p) = find("antiflicker") {
-                    set_param(self.b.catalog, ti, "motion", "anti_flicker", read_param(p, rate, |v| v));
+                    set_param(self.b.catalog, ti, "motion", "anti_flicker", read_param(p, keys, |v| v));
                 }
                 if let Some(m) = ti.effect_mut("motion") {
                     m.enabled = enabled;
@@ -806,17 +1028,17 @@ impl<'a> Imp<'a, '_, '_> {
             }
             "opacity" => {
                 if let Some(p) = find("opacity") {
-                    set_param(self.b.catalog, ti, "opacity", "opacity", read_param(p, rate, |v| v));
+                    set_param(self.b.catalog, ti, "opacity", "opacity", read_param(p, keys, |v| v));
                 }
             }
             "audiolevels" => {
                 if let Some(p) = find("level") {
-                    set_param(self.b.catalog, ti, "volume", "level", read_param(p, rate, gain_to_db));
+                    set_param(self.b.catalog, ti, "volume", "level", read_param(p, keys, gain_to_db));
                 }
             }
             "audiopan" => {
                 if let Some(p) = find("pan") {
-                    set_param(self.b.catalog, ti, "panner", "balance", read_param(p, rate, |v| v * 100.0));
+                    set_param(self.b.catalog, ti, "panner", "balance", read_param(p, keys, |v| v * 100.0));
                 }
             }
             _ => {
@@ -831,8 +1053,8 @@ impl<'a> Imp<'a, '_, '_> {
                 for pd in &def.params {
                     let Some(p) = find(&pd.id).or_else(|| find(&pd.label)) else { continue };
                     let pr = match &pd.default {
-                        ParamValue::Float(_) => read_param(p, rate, |v| v),
-                        ParamValue::Vec2(_) => read_point_param(p, rate, Vec2::new),
+                        ParamValue::Float(_) => read_param(p, keys, |v| v),
+                        ParamValue::Vec2(_) => read_point_param(p, keys, Vec2::new),
                         ParamValue::Bool(_) => Param::new(ParamValue::Bool(child_bool(p, "value").unwrap_or(false))),
                         ParamValue::Choice(_) => Param::new(ParamValue::Choice(child_i64(p, "value").unwrap_or(0).max(0) as u32)),
                         ParamValue::Color(_) => Param::new(ParamValue::Color(child(p, "value").map(read_color).unwrap_or([0.0, 0.0, 0.0, 1.0]))),
@@ -943,13 +1165,13 @@ fn read_color(v: Node) -> [f32; 4] {
     [c("red", 0.0), c("green", 0.0), c("blue", 0.0), c("alpha", 255.0)]
 }
 
-fn read_param(p: Node, rate: FrameRate, map: impl Fn(f64) -> f64) -> Param {
+fn read_param(p: Node, keys: KeyClock, map: impl Fn(f64) -> f64) -> Param {
     let v = child_f64(p, "value").unwrap_or(0.0);
     let mut pr = Param::new(ParamValue::Float(map(v)));
     for k in children(p, "keyframe") {
         let when = child_i64(k, "when").unwrap_or(0);
         let kv = child_f64(k, "value").unwrap_or(v);
-        let mut kf = Keyframe::new(rate.tick_of(when), ParamValue::Float(map(kv)));
+        let mut kf = Keyframe::new(keys.source_time(when), ParamValue::Float(map(kv)));
         kf.interp = keyframe_interp(k);
         pr.keyframes.push(kf);
     }
@@ -972,13 +1194,13 @@ fn read_xy(v: Node) -> (f64, f64) {
     (child_f64(v, "horiz").unwrap_or(0.0), child_f64(v, "vert").unwrap_or(0.0))
 }
 
-fn read_point_param(p: Node, rate: FrameRate, map: impl Fn(f64, f64) -> Vec2) -> Param {
+fn read_point_param(p: Node, keys: KeyClock, map: impl Fn(f64, f64) -> Vec2) -> Param {
     let (x, y) = child(p, "value").map(read_xy).unwrap_or((0.0, 0.0));
     let mut pr = Param::new(ParamValue::Vec2(map(x, y)));
     for k in children(p, "keyframe") {
         let when = child_i64(k, "when").unwrap_or(0);
         let (kx, ky) = child(k, "value").map(read_xy).unwrap_or((x, y));
-        let mut kf = Keyframe::new(rate.tick_of(when), ParamValue::Vec2(map(kx, ky)));
+        let mut kf = Keyframe::new(keys.source_time(when), ParamValue::Vec2(map(kx, ky)));
         kf.interp = keyframe_interp(k);
         pr.keyframes.push(kf);
     }
@@ -1025,6 +1247,8 @@ struct Exp<'a, 'r> {
     report_limit: Option<usize>,
     w: XmlWriter,
     file_ids: HashMap<ItemId, String>,
+    /// NTMapp: the rate each written `<file>` has.
+    file_rates: HashMap<ItemId, FrameRate>,
     seq_ids: HashMap<ItemId, String>,
     master_ids: HashMap<ItemId, String>,
     writing: HashSet<ItemId>,
@@ -1051,6 +1275,7 @@ pub fn export_with_report_limit(
         report_limit,
         w: XmlWriter::new(Some("xmeml")),
         file_ids: HashMap::new(),
+        file_rates: HashMap::new(),
         seq_ids: HashMap::new(),
         master_ids: HashMap::new(),
         writing: HashSet::new(),
@@ -1063,6 +1288,11 @@ pub fn export_with_report_limit(
     x.write_sequence(seq_id, true);
     x.w.close();
     Ok(x.w.finish())
+}
+
+/// The rate of a file's `<file>` element: its picture's, or the sequence's for sound alone.
+fn file_rate(m: &crate::interchange::MediaClip, seq_rate: FrameRate) -> FrameRate {
+    m.info.video.as_ref().map(|v| m.interpret_frame_rate.unwrap_or(v.frame_rate)).unwrap_or(seq_rate)
 }
 
 impl Exp<'_, '_> {
@@ -1285,11 +1515,28 @@ impl Exp<'_, '_> {
         let hold = c.frame_hold;
         let src_in = hold.unwrap_or(c.source_in);
         let src_out = if hold.is_some() { src_in + c.duration } else { c.source_out() };
-        let (start_f, end_f, in_f) = (frames_round(rate, c.start), frames_round(rate, c.end()), frames_round(rate, src_in));
+        let (start_f, end_f) = (frames_round(rate, c.start), frames_round(rate, c.end()));
+        // NTMapp: a retimed clip counts its own frames, a clip played backwards from the end of its
+        // media (`retimed_span` reads them), and its keyframes count with it.
+        let speed = c.speed.abs();
+        let plays = hold.is_none() && speed.is_finite() && speed > 0.0;
+        let end = if plays && c.reverse { self.written_length(base, rate) } else { None };
+        let retimed = end.is_some() || (plays && !c.reverse && speed != 1.0);
+        let (from, to) = match end {
+            Some(end) => ((end - src_out).max(Tick::ZERO), (end - src_in).max(Tick::ZERO)),
+            None => (src_in, src_out),
+        };
+        let in_f = if retimed { retimed_in(frames_round(rate, from), speed) } else { frames_round(rate, src_in) };
+        let keys = match (retimed, end) {
+            (false, _) => KeyClock::source_frames(rate),
+            (true, None) => KeyClock { rate, at: rate.tick_of(in_f), source: src_in, speed },
+            (true, Some(_)) => KeyClock { rate, at: rate.tick_of(in_f), source: src_out, speed: -speed },
+        };
         // At normal speed (and on a freeze frame) the source span is the record span. Rounded on its own
         // it can come out a frame shorter or longer than `end - start` (filmcraft#340), so derive it from them.
+        // NTMapp: and in a retimed clip, whose own frames are the timeline's.
         let out_f =
-            if hold.is_some() || c.speed.abs() == 1.0 { in_f.saturating_add(end_f.saturating_sub(start_f)) } else { frames_round(rate, src_out) };
+            if hold.is_some() || retimed || speed == 1.0 { in_f.saturating_add(end_f.saturating_sub(start_f)) } else { frames_round(rate, src_out) };
         self.w.open(tag, &[("id", xid)]);
         if generator.is_none() && !is_seq {
             let mid = self.master_id(base);
@@ -1298,14 +1545,15 @@ impl Exp<'_, '_> {
         self.w.text("name", &c.name);
         self.w.text("enabled", bool_str(c.enabled));
         let media_dur = self.p.item(base).map(|i| i.duration()).unwrap_or(Tick::ZERO).max(src_out);
-        self.w.text("duration", frames_round(rate, media_dur).max(out_f));
+        let media_f = frames_round(rate, media_dur);
+        self.w.text("duration", if retimed { (media_f as f64 / speed + 1e-6).floor() as i64 } else { media_f }.max(out_f));
         write_rate(&mut self.w, rate);
         self.w.text("start", start_f);
         self.w.text("end", end_f);
         self.w.text("in", in_f);
         self.w.text("out", out_f);
-        self.w.text("pproTicksIn", src_in.0);
-        self.w.text("pproTicksOut", src_out.0);
+        self.w.text("pproTicksIn", from.0);
+        self.w.text("pproTicksOut", to.0);
         if let Some(g) = &generator {
             self.write_generator(g);
         } else if is_seq {
@@ -1325,7 +1573,7 @@ impl Exp<'_, '_> {
                 None => self.report.warn_limited(self.report_limit, "blend mode not representable in FCP7 XML; Normal used"),
             }
         }
-        self.write_filters(c, kind, seq, base);
+        self.write_filters(c, kind, seq, base, keys);
         for (lid, lkind, ti, ci) in links {
             self.w.open("link", &[]);
             self.w.text("linkclipref", lid);
@@ -1339,6 +1587,19 @@ impl Exp<'_, '_> {
         self.w.close();
         write_markers(&mut self.w, &c.markers, rate);
         self.w.close();
+    }
+
+    /// NTMapp: the length this document gives a file or a nested sequence, as it is read back.
+    fn written_length(&self, item: ItemId, seq_rate: FrameRate) -> Option<Tick> {
+        let (rate, frames) = match &self.p.item(item)?.kind {
+            ItemKind::Media(m) if crate::build::generator_of(self.p, item).is_none() => {
+                let rate = self.file_rates.get(&item).copied().unwrap_or_else(|| file_rate(m, seq_rate));
+                (rate, frames_round(written_rate(rate), m.info.duration))
+            }
+            ItemKind::Sequence(s) => (s.settings.frame_rate, frames_round(s.settings.frame_rate, s.duration())),
+            _ => return None,
+        };
+        (frames > 0).then(|| written_rate(rate).tick_of(frames))
     }
 
     fn write_generator(&mut self, g: &Generator) {
@@ -1393,7 +1654,8 @@ impl Exp<'_, '_> {
             return;
         };
         let name = self.p.item(item).map(|i| i.name.clone()).unwrap_or_default();
-        let frate = m.info.video.as_ref().map(|v| m.interpret_frame_rate.unwrap_or(v.frame_rate)).unwrap_or(seq_rate);
+        let frate = file_rate(m, seq_rate);
+        self.file_rates.insert(item, frate);
         self.w.open("file", &[("id", &fid)]);
         let path = item_path(self.p, item).unwrap_or("");
         self.w.text("name", if name.is_empty() { file_name(path).to_string() } else { name });
@@ -1403,7 +1665,8 @@ impl Exp<'_, '_> {
             self.w.text("pathurl", path);
         }
         write_rate(&mut self.w, frate);
-        self.w.text("duration", frames_round(frate, m.info.duration));
+        // NTMapp: frames of the rate written above, which is a whole timebase where a phone's is not
+        self.w.text("duration", frames_round(written_rate(frate), m.info.duration));
         let tc = m.info.start_timecode.unwrap_or(0);
         self.write_timecode(tc, frate, false);
         self.w.open("media", &[]);
@@ -1432,8 +1695,7 @@ impl Exp<'_, '_> {
         self.w.close();
     }
 
-    fn write_filters(&mut self, c: &TrackItem, kind: TrackKind, seq: &Sequence, base: ItemId) {
-        let rate = seq.settings.frame_rate;
+    fn write_filters(&mut self, c: &TrackItem, kind: TrackKind, seq: &Sequence, base: ItemId, keys: KeyClock) {
         let (fw, fh) = (seq.settings.width as f64, seq.settings.height as f64);
         let (sw, sh) = match self.p.item(base).map(|i| &i.kind) {
             Some(ItemKind::Media(m)) => m.info.video.as_ref().map(|v| (v.width as f64, v.height as f64)).unwrap_or((fw, fh)),
@@ -1441,10 +1703,20 @@ impl Exp<'_, '_> {
             _ => (fw, fh),
         };
         if kind == TrackKind::Video {
+            // NTMapp: the format has no Scale to Frame Size, so the scale it comes to is written.
+            let fit = self.frame_fit(c, seq, base);
+            let still;
+            let c = if fit != 1.0 && c.effect("motion").is_some_and(|m| !m.enabled) {
+                // it holds while the clip's own Motion is off, which then must not come with it
+                still = TrackItem { effects: c.effects.iter().filter(|e| e.effect != "motion").cloned().collect(), ..c.clone() };
+                &still
+            } else {
+                c
+            };
             let motion_changed = ["position", "scale", "scale_width", "rotation", "anchor", "anti_flicker"]
                 .iter()
                 .any(|p| param_modified(self.opts.catalog, c, "motion", p));
-            if motion_changed {
+            if motion_changed || fit != 1.0 {
                 if param_modified(self.opts.catalog, c, "motion", "scale_width")
                     || param(c, "motion", "uniform_scale").and_then(|p| p.value.as_bool()) == Some(false)
                 {
@@ -1455,29 +1727,31 @@ impl Exp<'_, '_> {
                 self.float_param(
                     c,
                     FloatParam { effect: "motion", pid: "scale", label: "Scale", min: 0.0, max: 1000.0, xml_id: "scale" },
-                    rate,
-                    |v| v,
+                    keys,
+                    |v| v * fit,
                 );
                 self.float_param(
                     c,
                     FloatParam { effect: "motion", pid: "rotation", label: "Rotation", min: -8640.0, max: 8640.0, xml_id: "rotation" },
-                    rate,
+                    keys,
                     |v| v,
                 );
-                self.point_param(c, PointParam { effect: "motion", pid: "position", label: "Center", xml_id: "center", size: (fw, fh) }, rate, |v| {
-                    ((v.x - fw / 2.0) / fw, (v.y - fh / 2.0) / fh)
+                // NTMapp: as Premiere Pro counts it, in what the clip shows; see the reader.
+                let from = if self.p.sequence(base).is_some() { 0.5 } else { 0.0 };
+                self.point_param(c, PointParam { effect: "motion", pid: "position", label: "Center", xml_id: "center", size: (fw, fh) }, keys, |v| {
+                    ((v.x - fw / 2.0) / sw - from, (v.y - fh / 2.0) / sh - from)
                 });
                 self.point_param(
                     c,
                     PointParam { effect: "motion", pid: "anchor", label: "Anchor Point", xml_id: "centerOffset", size: (sw, sh) },
-                    rate,
+                    keys,
                     |v| ((v.x - sw / 2.0) / sw, (v.y - sh / 2.0) / sh),
                 );
                 if param_modified(self.opts.catalog, c, "motion", "anti_flicker") {
                     self.float_param(
                         c,
                         FloatParam { effect: "motion", pid: "anti_flicker", label: "Anti-flicker Filter", min: 0.0, max: 1.0, xml_id: "antiflicker" },
-                        rate,
+                        keys,
                         |v| v,
                     );
                 }
@@ -1488,7 +1762,7 @@ impl Exp<'_, '_> {
                 self.float_param(
                     c,
                     FloatParam { effect: "opacity", pid: "opacity", label: "opacity", min: 0.0, max: 100.0, xml_id: "opacity" },
-                    rate,
+                    keys,
                     |v| v,
                 );
                 self.close_effect();
@@ -1497,13 +1771,7 @@ impl Exp<'_, '_> {
                 if param(c, "time_remap", "speed").is_some_and(|p| p.is_animated()) {
                     self.report.warn_limited(self.report_limit, "speed ramps (time remapping keyframes) are not exported to FCP7 XML");
                 }
-                self.open_effect("Time Remap", "timeremap", "motion", "motion", "video", true);
-                let sp = if c.frame_hold.is_some() { 0.0 } else { c.speed * 100.0 };
-                self.simple_param("variablespeed", "variablespeed", "0");
-                self.simple_param("speed", "speed", &num(sp));
-                self.simple_param("reverse", "reverse", bool_str(c.reverse));
-                self.simple_param("frameblending", "frameblending", "FALSE");
-                self.close_effect();
+                self.time_remap(c, "video");
             }
         } else {
             if c.gain_db != 0.0 {
@@ -1515,7 +1783,7 @@ impl Exp<'_, '_> {
                 self.float_param(
                     c,
                     FloatParam { effect: "volume", pid: "level", label: "Level", min: 0.0, max: 3.98109, xml_id: "level" },
-                    rate,
+                    keys,
                     move |v| db_to_gain(v + g),
                 );
                 self.close_effect();
@@ -1524,7 +1792,7 @@ impl Exp<'_, '_> {
             // importer pans the halves of a split stereo file to their sides (filmcraft#371).
             if param_modified(self.opts.catalog, c, "panner", "balance") || c.source_channels.len() == 1 {
                 self.open_effect("Audio Pan", "audiopan", "audiopan", "audiopan", "audio", true);
-                self.float_param(c, FloatParam { effect: "panner", pid: "balance", label: "Pan", min: -1.0, max: 1.0, xml_id: "pan" }, rate, |v| {
+                self.float_param(c, FloatParam { effect: "panner", pid: "balance", label: "Pan", min: -1.0, max: 1.0, xml_id: "pan" }, keys, |v| {
                     v / 100.0
                 });
                 self.close_effect();
@@ -1534,8 +1802,54 @@ impl Exp<'_, '_> {
             }
         }
         for e in standard_effects(self.opts.catalog, c) {
-            self.generic_effect(e, kind, rate);
+            self.generic_effect(e, kind, keys);
         }
+        // NTMapp: Premiere Pro retimes a clip's sound only when it says so itself (storytold/filmcraft#6729).
+        if kind == TrackKind::Audio && c.frame_hold.is_none() && (c.speed != 1.0 || c.reverse) {
+            self.time_remap(c, "audio");
+        }
+    }
+
+    fn time_remap(&mut self, c: &TrackItem, media: &str) {
+        self.open_effect("Time Remap", "timeremap", "motion", "motion", media, true);
+        let sp = if c.frame_hold.is_some() { 0.0 } else { c.speed * 100.0 };
+        self.simple_param("variablespeed", "variablespeed", "0");
+        // NTMapp: with its range, as Premiere Pro writes it; earlier versions of this writer left that
+        // out, and wrote `in` and `out` as source frames (`ClipRemap::native`).
+        self.w.open("parameter", &[]);
+        self.w.text("parameterid", "speed");
+        self.w.text("name", "speed");
+        self.w.text("valuemin", -100_000);
+        self.w.text("valuemax", 100_000);
+        self.w.text("value", num(sp));
+        self.w.close();
+        self.simple_param("reverse", "reverse", bool_str(c.reverse));
+        self.simple_param("frameblending", "frameblending", "FALSE");
+        self.close_effect();
+    }
+
+    /// NTMapp: what a clip set to Scale to Frame Size is scaled by to fit the sequence's frame; 1 for
+    /// any other clip. Pixels that are not square count as wide as they show.
+    fn frame_fit(&mut self, c: &TrackItem, seq: &Sequence, base: ItemId) -> f64 {
+        if !c.scale_to_frame {
+            return 1.0;
+        }
+        let ((w, h), par) = match self.p.item(base).map(|i| &i.kind) {
+            Some(ItemKind::Media(m)) if crate::build::generator_of(self.p, base).is_none() => match &m.info.video {
+                Some(v) => ((v.width, v.height), v.par),
+                None => return 1.0,
+            },
+            Some(ItemKind::Sequence(s)) => ((s.settings.width, s.settings.height), s.settings.par),
+            _ => return 1.0,
+        };
+        let shape = |(num, den): (u32, u32)| if num > 0 && den > 0 { f64::from(num) / f64::from(den) } else { 1.0 };
+        let (frame_w, frame_h) = (f64::from(seq.settings.width) * shape(seq.settings.par), f64::from(seq.settings.height));
+        let fit = (frame_w / (f64::from(w) * shape(par))).min(frame_h / f64::from(h));
+        if !fit.is_finite() || fit <= 0.0 {
+            return 1.0;
+        }
+        self.report.info_limited(self.report_limit, "Scale to Frame Size has no FCP7 XML equivalent; it was written as the clip's scale");
+        fit
     }
 
     fn open_effect(&mut self, name: &str, id: &str, category: &str, etype: &str, media: &str, enabled: bool) {
@@ -1564,26 +1878,31 @@ impl Exp<'_, '_> {
         self.w.close();
     }
 
-    fn float_param(&mut self, c: &TrackItem, spec: FloatParam, rate: FrameRate, map: impl Fn(f64) -> f64) {
+    /// The start of a parameter: Basic Motion's say that they follow Premiere Pro's conventions.
+    fn open_param(&mut self, effect: &str) {
+        self.w.open("parameter", if effect == "motion" { &[PREMIERE] } else { &[] });
+    }
+
+    fn float_param(&mut self, c: &TrackItem, spec: FloatParam, keys: KeyClock, map: impl Fn(f64) -> f64) {
         let FloatParam { effect, pid, label, min, max, xml_id } = spec;
         let default = self.opts.catalog.effect(effect).and_then(|d| d.param(pid).and_then(|p| p.default.as_f64())).unwrap_or(0.0);
         let p = param(c, effect, pid).cloned().unwrap_or_else(|| Param::new(ParamValue::Float(default)));
-        self.w.open("parameter", &[]);
+        self.open_param(effect);
         self.w.text("parameterid", xml_id);
         self.w.text("name", label);
         self.w.text("valuemin", num(min));
         self.w.text("valuemax", num(max));
         self.w.text("value", num(map(p.value.as_f64().unwrap_or(default))));
-        self.keyframes(&p, rate, |v| v.as_f64().map(|x| num(map(x))), None::<fn(&mut XmlWriter, &ParamValue)>);
+        self.keyframes(&p, keys, |v| v.as_f64().map(|x| num(map(x))), None::<fn(&mut XmlWriter, &ParamValue)>);
         self.w.close();
     }
 
-    fn point_param(&mut self, c: &TrackItem, spec: PointParam, rate: FrameRate, map: impl Fn(Vec2) -> (f64, f64)) {
+    fn point_param(&mut self, c: &TrackItem, spec: PointParam, keys: KeyClock, map: impl Fn(Vec2) -> (f64, f64)) {
         let PointParam { effect, pid, label, xml_id, size } = spec;
         let centre = Vec2::new(size.0 / 2.0, size.1 / 2.0);
         let fix = |v: Vec2| Vec2::new(if v.x.is_nan() { centre.x } else { v.x }, if v.y.is_nan() { centre.y } else { v.y });
         let p = param(c, effect, pid).cloned().unwrap_or_else(|| Param::new(ParamValue::Vec2(centre)));
-        self.w.open("parameter", &[]);
+        self.open_param(effect);
         self.w.text("parameterid", xml_id);
         self.w.text("name", label);
         let (x, y) = map(fix(p.value.as_vec2().unwrap_or(centre)));
@@ -1591,10 +1910,10 @@ impl Exp<'_, '_> {
         self.w.text("horiz", num(x));
         self.w.text("vert", num(y));
         self.w.close();
-        for k in &p.keyframes {
+        for (when, _, k) in keys.written(&p) {
             let (kx, ky) = map(fix(k.value.as_vec2().unwrap_or(centre)));
             self.w.open("keyframe", &[]);
-            self.w.text("when", frames_round(rate, k.time));
+            self.w.text("when", when);
             self.w.open("value", &[]);
             self.w.text("horiz", num(kx));
             self.w.text("vert", num(ky));
@@ -1625,24 +1944,24 @@ impl Exp<'_, '_> {
     fn keyframes(
         &mut self,
         p: &Param,
-        rate: FrameRate,
+        keys: KeyClock,
         val: impl Fn(&ParamValue) -> Option<String>,
         _custom: Option<fn(&mut XmlWriter, &ParamValue)>,
     ) {
-        for k in &p.keyframes {
+        for (when, exact, k) in keys.written(p) {
             let Some(v) = val(&k.value) else { continue };
-            if !on_frame(rate, k.time) {
+            if !exact {
                 self.report.info_limited(self.report_limit, "sub-frame keyframes were rounded to frames");
             }
             self.w.open("keyframe", &[]);
-            self.w.text("when", frames_round(rate, k.time));
+            self.w.text("when", when);
             self.w.text("value", v);
             self.write_interp(k.interp);
             self.w.close();
         }
     }
 
-    fn generic_effect(&mut self, e: &EffectInstance, kind: TrackKind, rate: FrameRate) {
+    fn generic_effect(&mut self, e: &EffectInstance, kind: TrackKind, keys: KeyClock) {
         let Some(def) = self.opts.catalog.effect(&e.effect) else {
             self.report.warn_limited(self.report_limit, format!("unknown effect \"{}\" was not exported", e.effect));
             return;
@@ -1659,7 +1978,7 @@ impl Exp<'_, '_> {
                     self.w.text("parameterid", &pd.id);
                     self.w.text("name", &pd.label);
                     self.w.text("value", num(*v));
-                    self.keyframes(p, rate, |v| v.as_f64().map(num), None::<fn(&mut XmlWriter, &ParamValue)>);
+                    self.keyframes(p, keys, |v| v.as_f64().map(num), None::<fn(&mut XmlWriter, &ParamValue)>);
                     self.w.close();
                 }
                 ParamValue::Vec2(v) => {
