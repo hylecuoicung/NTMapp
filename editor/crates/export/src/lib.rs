@@ -30,6 +30,7 @@ pub mod presets;
 mod raster;
 pub mod settings;
 pub mod still;
+mod watch;
 pub use audio_out::LoudnessReport;
 pub use job::{Exporter, Step, stepped, timecode_track_supported};
 pub use mxf_out::opatom_audio_paths;
@@ -39,6 +40,7 @@ pub use presets::{ExportPreset, builtin_presets};
 pub use settings::*;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, RwLock};
+pub use watch::Damage;
 
 use filmcraft_isobmff::SampleEntry;
 use filmcraft_project::{ItemId, Project};
@@ -98,6 +100,9 @@ pub enum ExportError {
     Encode(String),
     #[error("cancelled")]
     Cancelled,
+    /// NTMapp: footage that could not be read any more, with its name and the time code.
+    #[error("{0}")]
+    Unreadable(String),
 }
 
 pub type Result<T> = std::result::Result<T, ExportError>;
@@ -185,6 +190,10 @@ pub struct Report {
     /// software encoder ran instead (and why, when the hardware encoder said).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<String>,
+    /// NTMapp: the places where the footage is damaged: its last good picture is held there, and the
+    /// sound is silent.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub damaged: Vec<Damage>,
 }
 
 #[cfg(test)]
@@ -204,6 +213,9 @@ mod mxf_tests;
 
 #[cfg(test)]
 mod determinism_tests;
+
+#[cfg(test)]
+mod watch_tests;
 
 #[cfg(test)]
 mod hdr_tests;

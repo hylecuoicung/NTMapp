@@ -673,7 +673,10 @@ pub fn render(s: &mut Session, mode: RenderMode, p: &Value) -> Result<Value> {
     let (prog, res) = (job.progress.clone(), job.result.clone());
     let nseg = todo.len();
     let run = move || {
+        // NTMapp: a file that can't be read is waited for, as by an export: a black preview would be kept
+        let provider = provider.waiting(prog.clone(), crate::job_media::media_in(&project, seq, None, (true, false)));
         let t0 = web_time::Instant::now();
+        let mut damaged = Vec::new();
         let mut bytes = 0u64;
         let mut done_frames = 0u64;
         let mut outcome: std::result::Result<(), String> = Ok(());
@@ -705,6 +708,7 @@ pub fn render(s: &mut Session, mode: RenderMode, p: &Value) -> Result<Value> {
                 Ok(r) => {
                     bytes += r.bytes;
                     done_frames += r.frames;
+                    damaged.extend(r.damaged);
                     let fin = dir.join(&name);
                     if let Err(e) = std::fs::rename(&part, &fin) {
                         outcome = Err(e.to_string());
@@ -726,6 +730,7 @@ pub fn render(s: &mut Session, mode: RenderMode, p: &Value) -> Result<Value> {
             seconds: secs,
             bytes,
             render_fps: done_frames as f64 / secs.max(1e-6),
+            damaged,
             ..Default::default()
         });
         if let Err(e) = &r {
@@ -775,6 +780,8 @@ pub fn render_audio(s: &mut Session, p: &Value) -> Result<Value> {
     let (prog, res) = (job.progress.clone(), job.result.clone());
     let nseg = todo.len();
     let run = move || {
+        // NTMapp: as the preview render does
+        let provider = provider.waiting(prog.clone(), crate::job_media::media_in(&project, seq, None, (false, true)));
         let t0 = web_time::Instant::now();
         let mut bytes = 0u64;
         let mut outcome: std::result::Result<(), String> = Ok(());
@@ -803,6 +810,9 @@ pub fn render_audio(s: &mut Session, p: &Value) -> Result<Value> {
                     }
                     let n = (g.first_sample + g.samples - pos).min(sr) as usize;
                     let buf = filmcraft_render::audio::mix_sequence(&project, q, pos, n, &provider);
+                    if let Some(lost) = provider.lost() {
+                        return Err(std::io::Error::other(lost));
+                    }
                     floats.clear();
                     for i in 0..n {
                         floats.push(buf.channels[0][i]);

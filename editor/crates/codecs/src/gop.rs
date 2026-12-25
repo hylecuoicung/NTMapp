@@ -200,6 +200,8 @@ struct State {
     /// Next sample (decode order) to feed, and the sync sample the current run started from.
     next: usize,
     start: usize,
+    /// NTMapp: `next` is a sample the decoder failed on.
+    stuck: bool,
     /// Highest pts output in this run. Earlier pictures can still be in flight
     /// when a later disposable sample is skipped.
     out_max: i64,
@@ -708,6 +710,7 @@ impl GopCache {
                 spare: Vec::new(),
                 next: usize::MAX,
                 start: 0,
+                stuck: false,
                 out_max: i64::MIN,
                 skipped: VecDeque::new(),
                 frames: BTreeMap::new(),
@@ -1036,7 +1039,8 @@ impl GopCache {
         let running = st.next != usize::MAX && st.next <= n && st.start <= key;
         // Decoding on through a short stretch into the next GOP is cheaper than a restart, and
         // playback wants those frames anyway.
-        let near = st.next <= key && key - st.next <= CONTINUE_THROUGH;
+        // NTMapp: not through a sample that does not decode, or damage in one GOP took the next ones too
+        let near = !st.stuck && st.next <= key && key - st.next <= CONTINUE_THROUGH;
         let continuing = running && (st.next > key || near) && (i >= st.next || st.waiting_for(i, want_pts));
         if !continuing {
             SEEKS.fetch_add(1, Ordering::Relaxed);
@@ -1046,6 +1050,7 @@ impl GopCache {
             }
             st.next = key;
             st.start = key;
+            st.stuck = false;
             st.out_max = i64::MIN;
             st.skipped.clear();
         }
@@ -1083,8 +1088,24 @@ impl GopCache {
             let Some(decoder) = st.decoder.as_mut() else {
                 return Err(CodecError::Decode("no video decoder".into()));
             };
-            let out = timed(|| decoder.decode(&data, s.pts(k)))?;
+            let out = match timed(|| decoder.decode(&data, s.pts(k))) {
+                Ok(out) => out,
+                Err(e) => {
+                    st.stuck = true;
+                    // NTMapp: the wanted picture went in before the damage: it is still in the decoder
+                    if i < k {
+                        let out = timed(|| decoder.flush());
+                        self.store_output(st, out, want_pts);
+                        st.next = usize::MAX;
+                        if let Some(frame) = st.cached(want_pts, draft).cloned() {
+                            return Ok(Taken { pts: want_pts, frame, raw: st.raw.contains(&want_pts) });
+                        }
+                    }
+                    return Err(e);
+                }
+            };
             st.next += 1;
+            st.stuck = false;
             DECODED.fetch_add(1, Ordering::Relaxed);
             keep(&mut mine, self.store_output(st, out, want_pts));
             if st.cached(want_pts, draft).is_some() {

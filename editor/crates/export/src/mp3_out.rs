@@ -12,9 +12,9 @@ use filmcraft_render::SourceProvider;
 use filmcraft_time::TimeRange;
 
 use crate::audio_out::AudioOut;
-use crate::{ExportError, ExportSettings, Out, Progress, Result};
+use crate::{Damage, ExportError, ExportSettings, Out, Progress, Result};
 
-/// Encode the mix of `range` to `settings.path`; returns (bytes written, samples per channel).
+/// Encode the mix of `range` to `settings.path`; returns (bytes written, samples per channel, damaged footage).
 pub(crate) fn export(
     project: &Arc<Project>,
     seq: ItemId,
@@ -22,7 +22,7 @@ pub(crate) fn export(
     range: TimeRange,
     sources: &dyn SourceProvider,
     progress: &Progress,
-) -> Result<(u64, u64)> {
+) -> Result<(u64, u64, Vec<Damage>)> {
     let cancelled = || progress.cancel.load(Ordering::Relaxed);
     let seq_sr = project.sequence(seq).ok_or(ExportError::NoSequence)?.settings.sample_rate;
     let (rate, channels, kbps) = settings.mp3_stream(seq_sr);
@@ -47,6 +47,7 @@ pub(crate) fn export(
         if cancelled() {
             return Err(ExportError::Cancelled);
         }
+        a.watch.check()?; // NTMapp: a file given up on
         let refs: Vec<&[f32]> = planar.iter().map(Vec::as_slice).collect();
         out.write_all(&enc.encode(&refs)).map_err(io)?;
         if !settings.part_of_batch {
@@ -58,5 +59,5 @@ pub(crate) fn export(
     if settings.part_of_batch {
         progress.done.store(1, Ordering::Relaxed);
     }
-    Ok((n, frames))
+    Ok((n, frames, a.watch.damage()))
 }

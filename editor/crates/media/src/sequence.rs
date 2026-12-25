@@ -248,7 +248,13 @@ impl MediaSource for ImageSequenceSource {
         let level = crate::raw::scale_level(req.scale);
         for i in candidates.filter(|&i| self.frames[i].is_some()).take(8) {
             match self.decode(i, level) {
-                Ok(f) => return Ok(f),
+                Ok(f) => {
+                    // NTMapp: a number the sequence leaves out is no damage, a frame that does not decode is
+                    if last_err.is_some() {
+                        crate::damage::mark();
+                    }
+                    return Ok(f);
+                }
                 Err(e) => last_err = Some(e),
             }
         }

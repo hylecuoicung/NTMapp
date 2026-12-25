@@ -627,6 +627,26 @@ pub fn replaces(s: &Session, cmd: &str, p: &Value) -> Vec<String> {
     files().unwrap_or_default().into_iter().filter(|f| Path::new(f).exists()).collect()
 }
 
+/// NTMapp: the offline media in the range that the export command `cmd` with the parameters `p` would
+/// export, for the app to ask about first: the export shows the slate for them. None when it would be
+/// refused.
+pub fn offline_in_export(s: &Session, cmd: &str, p: &Value) -> Vec<crate::media_pool::OfflineMedia> {
+    let quick = quick_params(s, p).1;
+    let p = if cmd == "export.quick" { &quick } else { p };
+    let Ok((seq, _, settings, _)) = planned(s, p, cmd) else { return Vec::new() };
+    crate::job_media::offline_media_in(&s.media, &s.project, seq, settings.range, (settings.has_video(), settings.has_audio()), &*s.services)
+}
+
+/// NTMapp: what was not right with the footage of the finished job `job`, a line each: the offline
+/// media an export drew the slate for, and the places where a file is damaged.
+pub fn footage_notes(s: &Session, job: u64) -> Vec<String> {
+    let offline = s.export_offline.get(&job).map(|o| o.lock().unwrap_or_else(|e| e.into_inner()).clone()).unwrap_or_default();
+    let report = s.jobs.iter().find(|j| j.id == job).and_then(|j| j.result.lock().unwrap_or_else(|e| e.into_inner()).clone());
+    let damaged = report.and_then(std::result::Result::ok).map(|r| r.damaged).unwrap_or_default();
+    let offline = offline.into_iter().map(|o| format!("{}: media offline ({})", o.name, if o.path.is_empty() { o.status } else { &o.path }));
+    offline.chain(damaged.iter().map(ToString::to_string)).collect()
+}
+
 /// Run an export of `seq` in `project` as a background job (or now, with `wait`); returns the job id
 /// and the caption sidecar it writes last, as [`sidecar`] reports it.
 pub fn spawn_export(
@@ -672,7 +692,10 @@ pub fn spawn_export(
         s.stepped.push(crate::SteppedJob { job: id, exporter, provider, progress: prog, result: res });
         return Ok((id, sidecar));
     }
+    let used = crate::job_media::media_in(&project, seq, None, (true, true));
     let run = move || {
+        // NTMapp: a file that can't be read is waited for, and stops the export when it stays away
+        let provider = provider.waiting(prog.clone(), used);
         let r = filmcraft_export::on_own_threads(settings.max_threads, || filmcraft_export::export(&project, seq, &settings, &provider, &prog))
             .map_err(|e| e.to_string());
         *offline.lock().unwrap_or_else(|x| x.into_inner()) = provider.offline_used();

@@ -19,9 +19,10 @@ use filmcraft_audio_dsp::AudioEffect;
 use filmcraft_audio_dsp::effects::Limiter;
 use filmcraft_project::{ItemId, Project, Sequence};
 use filmcraft_render::SourceProvider;
-use filmcraft_time::TimeRange;
+use filmcraft_time::{Tick, TimeRange};
 
 use crate::mix_store::MixStore;
+use crate::watch::Watch;
 use crate::{ExportError, ExportSettings, Result};
 
 /// What loudness normalization measured and did.
@@ -52,6 +53,7 @@ pub(crate) struct AudioOut {
     store: Option<MixStore>,
     /// True while measuring passes re-pull the range: the store must outlive their ends.
     measuring: bool,
+    pub watch: Watch,
     #[cfg(test)]
     store_enabled: bool,
     #[cfg(test)]
@@ -61,6 +63,7 @@ pub(crate) struct AudioOut {
 impl AudioOut {
     pub fn new(project: Arc<Project>, seq: ItemId, settings: &ExportSettings, range: TimeRange) -> Result<Self> {
         let q = project.sequence(seq).ok_or(ExportError::NoSequence)?;
+        let watch = Watch::new(project.clone(), q);
         let r = settings.resolve(q.settings.width, q.settings.height, q.settings.frame_rate, q.settings.sample_rate);
         let mut seq = q.clone();
         seq.settings.sample_rate = r.sample_rate;
@@ -91,6 +94,7 @@ impl AudioOut {
             loudness: None,
             store: None,
             measuring: false,
+            watch,
             #[cfg(test)]
             store_enabled: true,
             #[cfg(test)]
@@ -140,6 +144,7 @@ impl AudioOut {
             let n = (self.end - pos).min(self.sr as i64) as usize;
             // live: the store being filled is not readable yet
             let buf = self.mix_live(pos, n, sources);
+            self.watch.check()?; // NTMapp: a file given up on
             if store.as_mut().is_some_and(|s| s.append(&buf).is_err()) {
                 store = None;
             }
@@ -233,16 +238,14 @@ impl AudioOut {
         let out_ch = if self.channels == 6 { 6 } else { 2 };
         let mut st = if real > 0 {
             let layout = filmcraft_audio_dsp::channels::Layout::from_channels(out_ch);
-            filmcraft_render::audio::mix_sequence_layout(
-                &self.project,
-                &self.seq,
-                pos,
-                real,
-                sources,
-                layout,
-                filmcraft_audio_dsp::channels::Mixdown::FrontRear,
-            )
-            .channels
+            // NTMapp: damaged sound is silent, and noted (`watch`)
+            let sr = i64::from(self.sr.max(1));
+            let span = (Tick::from_units(pos, sr), Tick::from_units(pos + real as i64, sr));
+            let fold = filmcraft_audio_dsp::channels::Mixdown::FrontRear;
+            let mix = |sources: &dyn SourceProvider| {
+                filmcraft_render::audio::mix_sequence_layout(&self.project, &self.seq, pos, real, sources, layout, fold).channels
+            };
+            self.watch.sound(sources, span, mix)
         } else {
             vec![Vec::new(); out_ch]
         };
