@@ -7,7 +7,7 @@ use crate::PhotocraftApp;
 use craft::menu::Row;
 
 /// Menu ids of installed plug-ins: `plugin.filter.<plug-in id>`.
-const PREFIX: &str = "plugin.filter.";
+pub(crate) const PREFIX: &str = "plugin.filter.";
 
 /// Held by tests that install a plug-in and by tests that compare two builds of the menus. The
 /// plug-in registry is shared by the whole test process, so an install between two builds adds a
@@ -31,7 +31,8 @@ pub fn rows(app: &PhotocraftApp, rows: &mut Vec<Row>) {
     // (#2540). Borrow the path of "Install Plug-in…", the item we sit above.
     let path: Vec<String> = rows[at].path.clone();
     let path: Vec<&str> = path.iter().map(String::as_str).collect();
-    let enabled = app.session.is_enabled("plugin.run");
+    // NTMapp: greyed on a hidden layer, as the other filters are.
+    let enabled = app.session.is_enabled("plugin.run") && crate::enable_rules::hidden_layer(app, PREFIX, &Value::Null).is_none();
     let mut extra: Vec<Row> = plugins
         .iter()
         .map(|p| {

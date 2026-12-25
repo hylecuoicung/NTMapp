@@ -236,26 +236,20 @@ fn write_number(d: &mut Descriptor, key: &str, value: &J) -> Result<(), String> 
     Ok(())
 }
 
+/// NTMapp: whether `params` has local adjustments, which [`export_item`] leaves out: they have no verified PSD mapping.
+/// Also when they are switched off, or can't be read.
+pub(super) fn has_masks(params: &J) -> bool {
+    params.get(MASKS).is_some_and(|masks| !masks.is_null() && masks.as_array().is_none_or(|masks| !masks.is_empty()))
+}
+
 pub(super) fn export_item(params: &J) -> Result<Descriptor, String> {
     let object = params.as_object().ok_or("Camera Raw parameters must be an object")?;
     let defaults = default_params().ok_or("cannot encode Camera Raw defaults")?;
     for key in object.keys() {
         // NTMapp: `encodingGamma` only notes the document's transfer curve (raws open in ProPhoto) and nothing develops
-        // with it, so it is no reason to leave the filter out.
+        // with it, so it is no reason to leave the filter out. Nor are local adjustments ([`has_masks`]).
         if !matches!(key.as_str(), "layer" | "encodingGamma" | MASKS) && !key.starts_with("__") && defaults.get(key).is_none() {
             return Err(format!("Camera Raw setting `{key}` has no verified PSD mapping"));
-        }
-    }
-    // NTMapp: local adjustments are kept beside the settings and have no verified PSD mapping. Active ones refuse
-    // the export, so the save warns and leaves the filter out; neutral ones are the default and are written as nothing.
-    if let Some(masks) = object.get(MASKS).filter(|v| !v.is_null()) {
-        use photocraft_algo::camera_raw::masks::{LocalMask, MAX_MASKS, active};
-        if masks.as_array().is_some_and(|m| m.len() > MAX_MASKS) {
-            return Err(format!("Camera Raw `{MASKS}` has too many masks"));
-        }
-        let masks: Vec<LocalMask> = serde_json::from_value(masks.clone()).map_err(|e| format!("bad Camera Raw `{MASKS}`: {e}"))?;
-        if active(&masks) {
-            return Err(format!("Camera Raw setting `{MASKS}` has no verified PSD mapping"));
         }
     }
     for wheel in ["gradeShadows", "gradeMidtones", "gradeHighlights", "gradeGlobal"] {

@@ -31,10 +31,10 @@ pub use selection::top_level;
 use selection::{doc_state, find_layers, select_all_layers, select_linked};
 pub(crate) use selection::{mask_targets, recorded_step, reselect};
 pub use selection::{select, selected, set_selection};
-pub(crate) use structure::{can_group_layers, check_group_depth, relink_copies};
+pub(crate) use structure::{can_group_layers, can_merge_down, check_group_depth, merge_down_target, relink_copies};
+use structure::{can_merge_layers, link_layers, lock_layers, merge_layers, rename_layer, reverse};
 pub use structure::{delete_selected, duplicate_selected, duplicate_selected_with_links, group_layers, set_visible_selected};
 pub use structure::{deletion_neighbours, merges_clipping_mask};
-use structure::{link_layers, lock_layers, merge_layers, rename_layer, reverse};
 
 // ---------- enabled predicates ----------
 
@@ -152,7 +152,7 @@ pub fn specs() -> Vec<CommandSpec> {
             can_link,
             link_layers
         ),
-        spec!("layer.mergeLayers", "Merge Layers", &["Layer"], Some("Cmd+E"), "{} (one layer selected: Merge Down)", has_layer, |s, _| merge_layers(s)),
+        spec!("layer.mergeLayers", "Merge Layers", &["Layer"], Some("Cmd+E"), "{} (one layer selected: Merge Down)", can_merge_layers, |s, _| merge_layers(s)),
         spec!(
             "layer.new.groupFromLayers",
             "Group from Layers…",
@@ -196,6 +196,9 @@ mod group_from_layers_clipping_tests;
 
 #[cfg(test)]
 mod merge_layers_history_match_tests;
+
+#[cfg(test)]
+mod merge_down_refusals_tests;
 
 #[cfg(test)]
 mod group_from_layers_one_layer_expanded_tests;
