@@ -690,6 +690,9 @@ pub fn export_data_sets_report_with(s: &Session, p: &Value, mut write: impl FnMu
     let prefix = format!("{format}: ");
     let mut report = DataSetsExportReport::default();
     for (n, (set, name)) in sets.iter().zip(&names).enumerate().skip(start) {
+        // NTMapp: replacement pictures are flattened and scaled into the copy, which doesn't show
+        // that a tile could not be read.
+        let reads = crate::artboard_cmds::ScratchGuard::new(&original)?;
         let mut doc = (*original).clone();
         match apply_to_doc(&mut doc, &vars, set) {
             Ok(()) => {}
@@ -712,6 +715,7 @@ pub fn export_data_sets_report_with(s: &Session, p: &Value, mut write: impl FnMu
             EngineError::Other(m) => EngineError::Other(format!("export `{}`: {}", set.name, m.strip_prefix(prefix.as_str()).unwrap_or(&m))),
             other => other,
         })?;
+        reads.check()?;
         write(name, &bytes)?;
         report.files.push(name.clone());
         report.warnings.extend(warnings.into_iter().map(|w| format!("{}: {w}", set.name)));

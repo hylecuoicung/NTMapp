@@ -700,7 +700,7 @@ pub fn render_video_with(
                 t.current = f;
             }
             sync(&mut doc);
-            let surf = crate::file_cmds::flattened(&doc, fmt);
+            let surf = crate::file_cmds::flattened_checked(&doc, fmt, "file.export.renderVideo")?;
             let mut px = vec![[0.0f32; 4]; w * h];
             surf.read_rgba_into(bounds, &mut px);
             gframes.push(gif_frame(px, w, delay)?);

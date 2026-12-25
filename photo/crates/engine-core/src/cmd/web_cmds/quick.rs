@@ -87,6 +87,9 @@ pub(super) fn quick_export(s: &mut Session, p: &Value) -> Result<Value> {
         crate::automate_cmds::fire_event(s, "export");
         return Ok(json!({"path": path, "format": fmt, "bytes": out.bytes.len(), "warnings": out.warnings}));
     }
+    // NTMapp: the other formats are written from a flattened copy, which doesn't show that a tile
+    // could not be read.
+    let reads = crate::artboard_cmds::ScratchGuard::new(&doc)?;
     let metadata = serde_json::to_value(prefs.metadata).ok().and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default();
     let mut o = serde_json::Map::new();
     o.insert(
@@ -128,6 +131,7 @@ pub(super) fn quick_export(s: &mut Session, p: &Value) -> Result<Value> {
             wdoc.metadata.xmp = web_xmp(&doc, st.metadata).map(std::sync::Arc::from);
             wdoc.metadata.exif = web_exif(&doc, st.metadata).map(|e| std::sync::Arc::new(e.to_vec()));
             let quality = if prefs.webp_lossless { None } else { Some((f64::from(prefs.webp_quality.clamp(1, 100)) - 1.0) * 12.0 / 99.0) };
+            reads.check()?;
             let warnings = crate::file_cmds::save_doc(&wdoc, &path, quality)?;
             crate::automate_cmds::fire_event(s, "export");
             return Ok(json!({"path": path, "format": fmt, "warnings": warnings}));
@@ -165,6 +169,7 @@ pub(super) fn quick_export(s: &mut Session, p: &Value) -> Result<Value> {
         false,
         WebOutput::QuickExport { linear_jpeg_input: encode_linear_rgb },
     )?;
+    reads.check()?;
     write_file(&path, &opt.bytes)?;
     crate::automate_cmds::fire_event(s, "export");
     Ok(json!({"path": path, "format": fmt, "bytes": opt.bytes.len(), "warnings": web_warnings(&st, exif, wdoc.resolution_dpi)}))

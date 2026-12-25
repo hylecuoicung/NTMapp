@@ -178,9 +178,35 @@ impl Tile {
     /// placeholder that is discarded (the transaction refuses to commit it); when even that can't
     /// be allocated, the placeholder is empty instead of aborting.
     pub fn bytes_mut(&mut self) -> TileBytesMut<'_> {
+        if !self.own_pixels() {
+            return TileBytesMut(None, scratch::try_take_exact(self.len(), 0u8).unwrap_or_default());
+        }
         let guard = self.cell.write();
         let placeholder = if guard.is_none() { scratch::try_take_exact(self.len(), 0u8).unwrap_or_default() } else { Vec::new() };
-        TileBytesMut(guard, placeholder)
+        TileBytesMut(Some(guard), placeholder)
+    }
+    // NTMapp: a write never goes into another tile's pixels.
+    /// Make this tile's pixels its own before they are written. Only a clone of an unreadable tile
+    /// shares them with the tile it was cloned from; when they read again by the time the clone is
+    /// written (memory or the disk is back), writing them in place would change the document and
+    /// its history behind the edit. `false` while they are still unreadable: nothing to copy.
+    fn own_pixels(&mut self) -> bool {
+        if Arc::strong_count(&self.cell) == 1 {
+            return true;
+        }
+        let guard = self.cell.read();
+        let Some(bytes) = guard.as_deref() else { return false };
+        let own = match scratch::try_take_exact(bytes.len(), 0u8) {
+            Some(mut data) => {
+                data.copy_from_slice(bytes);
+                spill::Cell::new(data)
+            }
+            // The clone misses this write, so it may never pass for a readable tile.
+            None => spill::Cell::unreadable(bytes.len(), "not enough memory to copy a tile; editing and saving are blocked"),
+        };
+        drop(guard);
+        self.cell = own;
+        true
     }
     /// `Err` while this tile's scratch copy is unreadable (its bytes read as a placeholder).
     /// Free when no tile in the process has failed.
@@ -333,19 +359,20 @@ impl Deref for TileBytes<'_> {
     }
 }
 
-/// Write guard over a tile's bytes; derefs to `[u8]`.
-pub struct TileBytesMut<'a>(RwLockWriteGuard<'a, Option<Vec<u8>>>, Vec<u8>);
+/// Write guard over a tile's bytes; derefs to `[u8]`. Without a guard, or with one over an
+/// unreadable tile, the bytes are a placeholder.
+pub struct TileBytesMut<'a>(Option<RwLockWriteGuard<'a, Option<Vec<u8>>>>, Vec<u8>);
 
 impl Deref for TileBytesMut<'_> {
     type Target = [u8];
     fn deref(&self) -> &[u8] {
-        self.0.as_deref().unwrap_or(&self.1)
+        self.0.as_ref().and_then(|guard| guard.as_deref()).unwrap_or(&self.1)
     }
 }
 
 impl DerefMut for TileBytesMut<'_> {
     fn deref_mut(&mut self) -> &mut [u8] {
-        self.0.as_deref_mut().unwrap_or(&mut self.1)
+        self.0.as_mut().and_then(|guard| guard.as_deref_mut()).unwrap_or(&mut self.1)
     }
 }
 
