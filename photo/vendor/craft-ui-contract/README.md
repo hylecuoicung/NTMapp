@@ -29,6 +29,8 @@ revisions of craft-libs.
 - `src/runtime/keys.rs`, `src/runtime/keys/input.rs`, `src/runtime/egui/input.rs` and
   `src/runtime/windows.rs`, from craft-libs #7767: Alt pressed during a drag no longer moves the
   keyboard to the menu bar.
+- `src/runtime/sampler.rs` and `src/runtime/frame.rs`, from craft-libs #9407: the first click into a
+  dialog that just opened over the canvas is no longer ignored.
 
 ## When the folder can go
 
