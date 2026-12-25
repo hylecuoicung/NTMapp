@@ -22,11 +22,11 @@ use serde_json::{Value, json};
 use craft_asr::transcribe::{self as asr, Options, SpeechError, Transcriber};
 use filmcraft_edit as edit;
 use filmcraft_edit::transcript::{self as tx, CaptionRules, SeqWord};
-use filmcraft_project::{CaptionFormat, CaptionTrack, ClipId, ItemId, ItemKind, Project, TrackId, Transcript};
+use filmcraft_project::{CaptionFormat, CaptionTrack, ClipId, ItemId, ItemKind, Project, Track, TrackId, Transcript};
 use filmcraft_time::{TICKS_PER_SECOND, Tick, TimeRange};
 
 use crate::commands::{CommandSpec, always, bad, bool_p, f64_p, has_seq, str_p, target_items_p, u64_p};
-use crate::{EngineError, Result, Session};
+use crate::{EngineError, Result, Session, sequence_tools};
 
 type Run = fn(&mut Session, &Value) -> Result<Value>;
 type Enabled = fn(&Session) -> std::result::Result<(), String>;
@@ -1438,13 +1438,49 @@ fn select(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(range_json(r))
 }
 
+/// NTMapp: a cut that closes up takes its time out of the unlocked tracks and leaves a locked one
+/// as it is. From the first cut (`from`) on, the dialogue on a locked track, or a clip there that is
+/// linked to one that moves, would no longer match the picture: that is refused, and says which
+/// track it is. For the other locked tracks with something from there on, a warning comes back.
+pub(crate) fn check_locked(s: &Session, words: &[SeqWord], from: Tick) -> Result<Vec<String>> {
+    let q = s.active_sequence().ok_or(EngineError::NoSequence)?;
+    let later = |t: &'_ Track| -> Vec<(ClipId, Option<u64>)> { t.items.iter().filter(|it| it.end() > from).map(|it| (it.id, it.link)).collect() };
+    let moving: HashSet<u64> = q.all_tracks().filter(|t| !t.locked).flat_map(later).filter_map(|(_, link)| link).collect();
+    let heard: HashSet<ClipId> = words.iter().map(|w| w.clip).collect();
+    let (mut torn, mut still) = (Vec::new(), Vec::new());
+    for t in q.all_tracks().filter(|t| t.locked) {
+        let clips = later(t);
+        if clips.iter().any(|(c, link)| heard.contains(c) || link.is_some_and(|l| moving.contains(&l))) {
+            torn.push(edit::track_label(q, t.id));
+        } else if !clips.is_empty() {
+            still.push(edit::track_label(q, t.id));
+        }
+    }
+    if !torn.is_empty() {
+        let (are, them) = if torn.len() == 1 { ("is", "it") } else { ("are", "them") };
+        return Err(EngineError::Other(format!(
+            "{} {are} locked: the other tracks would be cut and closed up without {them}, and picture and sound would no longer match. Unlock {them} first.",
+            torn.join(", ")
+        )));
+    }
+    let warning = |tracks: String| format!("locked tracks stay as they are: {tracks}. Check what is on them against the picture after the first cut.");
+    Ok(if still.is_empty() { Vec::new() } else { vec![warning(still.join(", "))] })
+}
+
 fn extract_or_lift(s: &mut Session, p: &Value, extract: bool) -> Result<Value> {
     let cmd = if extract { "transcript.extract" } else { "transcript.lift" };
     let r = range_p(s, p, cmd)?;
+    if extract {
+        check_locked(s, &sequence_words(s), r.start)?;
+    }
     let tg = s.targeting().targeted;
-    s.edit_sequence(if extract { "Extract Text" } else { "Lift Text" }, |q, ctx, _| {
+    s.edit_sequence(if extract { "Extract Text" } else { "Lift Text" }, |q, ctx, st| {
         if extract {
             edit::extract(q, &tg, r, ctx);
+            // NTMapp: as Sequence ▸ Extract does
+            if st.ripple_sequence_markers {
+                sequence_tools::ripple_markers(&mut q.markers, r.end(), -r.duration);
+            }
         } else {
             edit::lift(q, &tg, r, ctx);
         }
@@ -1498,13 +1534,23 @@ fn rename_speaker(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"renamed": n}))
 }
 
-fn remove_ranges(s: &mut Session, label: &str, ranges: Vec<TimeRange>) -> Result<Value> {
+fn remove_ranges(s: &mut Session, label: &str, words: &[SeqWord], ranges: Vec<TimeRange>) -> Result<Value> {
     let n = ranges.len();
-    if n == 0 {
-        return Ok(json!({"removed": 0, "ticks": 0}));
+    let merged = tx::merge_ranges(ranges);
+    let Some(first) = merged.first() else { return Ok(json!({"removed": 0, "ticks": 0})) };
+    let warnings = check_locked(s, words, first.start)?;
+    let total = s.edit_sequence(label, |q, ctx, _| {
+        let total = tx::ripple_delete_ranges(q, merged.clone(), ctx);
+        // NTMapp: many cuts in one go: a marker left at its old time marks nothing any more, so
+        // they follow without Ripple Sequence Markers too
+        sequence_tools::move_markers(&mut q.markers, |t| sequence_tools::after_removal(t, &merged));
+        Ok(total)
+    })?;
+    let mut done = json!({"removed": n, "ticks": total.0, "seconds": total.0 as f64 / TICKS_PER_SECOND as f64});
+    if !warnings.is_empty() {
+        done["warnings"] = json!(warnings);
     }
-    let total = s.edit_sequence(label, |q, ctx, _| Ok(tx::ripple_delete_ranges(q, ranges, ctx)))?;
-    Ok(json!({"removed": n, "ticks": total.0, "seconds": total.0 as f64 / TICKS_PER_SECOND as f64}))
+    Ok(done)
 }
 
 fn remove_pauses(s: &mut Session, p: &Value) -> Result<Value> {
@@ -1512,7 +1558,7 @@ fn remove_pauses(s: &mut Session, p: &Value) -> Result<Value> {
     let min = Tick::from_seconds_f64(f64_p(p, "minSeconds").unwrap_or(1.0));
     let keep = Tick::from_seconds_f64(f64_p(p, "keepSeconds").unwrap_or(0.15));
     let ranges = tx::find_pauses(&words, min, keep, s.sequence_rate());
-    remove_ranges(s, "Remove Pauses", ranges)
+    remove_ranges(s, "Remove Pauses", &words, ranges)
 }
 
 fn remove_fillers(s: &mut Session, p: &Value) -> Result<Value> {
@@ -1523,7 +1569,7 @@ fn remove_fillers(s: &mut Session, p: &Value) -> Result<Value> {
     };
     let hits = tx::find_fillers(&words, &fillers);
     let ranges = tx::filler_ranges(&words, &hits, s.sequence_rate());
-    remove_ranges(s, "Remove Filler Words", ranges)
+    remove_ranges(s, "Remove Filler Words", &words, ranges)
 }
 
 fn create_captions(s: &mut Session, p: &Value) -> Result<Value> {

@@ -76,6 +76,7 @@ impl FilmcraftApp {
         // not take the stacking back.
         self.dock_focus_pass = self.dock_focus.take();
         self.dock_raise_pass = self.dock_raise.take();
+        self.stand_viewers(&ctx);
         if self.ui.tts.pending.is_some() || self.ui.tts.download_job.is_some() {
             ctx.request_repaint_after(std::time::Duration::from_millis(100));
         }
