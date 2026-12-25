@@ -3,7 +3,8 @@ name: "Checks: every test of both apps"
 # Every test of both apps on Linux, spread over many machines, so a change can be checked before a
 # Windows test build or a release. It builds nothing for people and publishes nothing.
 # It starts by hand, or when a branch named check/<anything> is pushed. "editor" or "photo" in the
-# branch name leaves the other app out; "windows" in it adds the Windows machines.
+# branch name leaves the other app out; "windows" in it adds the Windows machines. "quiet" in it lets
+# the run end without a failure whatever its jobs find, so GitHub mails nobody: then read each job.
 on:
   push:
     branches: ['check/**']
@@ -61,3 +62,4 @@ jobs:
       app: ${{ matrix.app }}
       shards: ${{ matrix.shards }}
       windows: ${{ needs.plan.outputs.windows == 'true' }}
+      quiet: ${{ contains(github.ref_name, 'quiet') }}

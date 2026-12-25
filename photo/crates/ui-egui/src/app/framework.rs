@@ -919,7 +919,10 @@ impl SectionStore for PrefSections {
 pub(crate) fn close_path_frame(app: &mut PhotocraftApp, input: egui::RawInput) -> egui::FullOutput {
     let ctx = app.ctx().clone();
     install(&ctx, &UiFonts::new(&craft::ui::fonts::I18nScripts), None, None, None);
-    ctx.run_ui(input, |ui| embed::logic(ui.ctx(), || crate::discard_ui::close_decision(app)))
+    ctx.run_ui(input, |ui| {
+        embed::logic(ui.ctx(), || crate::discard_ui::close_decision(app));
+        crate::discard_ui::lapse_permission(app);
+    })
 }
 
 /// Builds a kittest harness over the app whose every pass runs the app's frame hooks (`raw_input_hook` before it,
