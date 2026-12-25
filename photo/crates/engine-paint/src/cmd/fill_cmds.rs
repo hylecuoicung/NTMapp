@@ -292,10 +292,7 @@ pub fn fill(s: &mut Session, p: &Value) -> Result<Value> {
                 s,
                 "Fill",
                 true,
-                move |ctx| {
-                    ctx.progress(0.0, "Fill");
-                    content_aware(&surf, &sel, doc_bounds, &options)
-                },
+                move |ctx| ctx.stage(0.0, 1.0, "Fill", |ctl| content_aware(&surf, &sel, doc_bounds, &options, ctl)),
                 move |s, source| {
                     if !area.is_empty() {
                         apply(s, id, &p, area, &source, &how)?;
