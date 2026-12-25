@@ -414,6 +414,8 @@ pub fn tool_keys(app: &mut PhotocraftApp, (apply, discard): (bool, bool)) {
     if discard {
         cancel(app);
     } else if apply {
+        // NTMapp: Enter can come before the frame has noticed that another document came up: the box applies in its own.
+        end_if_left(app);
         commit(app);
     }
 }

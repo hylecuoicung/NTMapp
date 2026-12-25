@@ -1192,6 +1192,58 @@ fn a_stereo_png_keeps_its_stereo_mark_on_save() {
     assert_eq!(photocraft_codecs::png_stereo(&plain.bytes), None);
 }
 
+/// NTMapp: red text saved as JPEG stays red to its edges above half quality, as Export As keeps it. Below, the colours
+/// are halved for a smaller file, unless the document was opened from a JPEG that had them in full.
+#[test]
+fn a_jpeg_keeps_full_colour_unless_its_quality_is_low() {
+    let mut doc =
+        photocraft_doc::Document::with_background("text", photocraft_geom::Size::new(16, 8), ColorMode::Rgb, SampleType::U8, photocraft_color::Color::WHITE);
+    for x in (0..16).step_by(2) {
+        doc.layers[0].surface_mut().unwrap().fill_rect(photocraft_geom::Rect::from_xywh(x, 0, 1, 8), &[1.0, 0.0, 0.0, 1.0]);
+    }
+    let save = |doc: &photocraft_doc::Document, quality: u8| {
+        let mut opts = ExportOptions::default();
+        apply_file_encoding(doc, &mut opts.encode);
+        opts.encode.jpeg_quality = quality;
+        export(doc, "jpg", &opts).unwrap().bytes
+    };
+    let full = |bytes: &[u8]| file_encoding(bytes).jpeg_full_chroma.unwrap();
+    for (quality, expected) in [(100, true), (51, true), (50, false), (1, false)] {
+        let saved = save(&doc, quality);
+        assert_eq!(full(&saved), expected, "quality {quality}");
+        let opened = import("a.jpg", &saved).unwrap().document;
+        assert_eq!((full(&save(&opened, 10)), full(&save(&opened, 90))), (expected, true), "opened at {quality} and saved again");
+    }
+
+    let saved = photocraft_codecs::decode(&save(&doc, 100)).unwrap();
+    let off = saved.data().as_chunks::<3>().0.iter().enumerate().map(|(i, &[r, g, b])| {
+        let paper = if i % 2 == 0 { 0 } else { 255 };
+        r.abs_diff(255).max(g.abs_diff(paper)).max(b.abs_diff(paper))
+    });
+    assert!(off.max().unwrap() <= 8, "the stripes keep their colours");
+}
+
+/// NTMapp: only 4:2:0 and coarser sampling is worse than full colour; anything finer would lose detail as 4:2:0.
+#[test]
+fn an_opened_jpegs_sampling_is_read_from_its_frame() {
+    use photocraft_codecs::{ChannelLayout, EncodeOptions, Format, Image, SampleType as CS};
+    let encoded = |layout: ChannelLayout| {
+        let img = Image::from_raw(16, 16, layout, CS::U8, vec![90; 256 * layout.channels()]).unwrap();
+        photocraft_codecs::encode(&img, Format::Jpeg, &EncodeOptions { jpeg_chroma_subsampling: true, ..Default::default() }).unwrap()
+    };
+    let mut file = encoded(ChannelLayout::Rgb);
+    let first = file.windows(2).position(|w| w == [0xFF, 0xC0]).unwrap() + 11;
+    assert_eq!(file[first], 0x22, "written as 4:2:0");
+    for (factors, full) in [(0x22, false), (0x42, false), (0x21, true), (0x12, true), (0x41, true), (0x11, true)] {
+        file[first] = factors;
+        assert_eq!(file_encoding(&file).jpeg_full_chroma, Some(full), "{factors:#x}");
+    }
+    assert_eq!(file_encoding(&encoded(ChannelLayout::Gray)).jpeg_full_chroma, None);
+    for end in 0..file.len() {
+        file_encoding(&file[..end]);
+    }
+}
+
 /// #8563: a DDS export writes the document's alpha channel as the texture's alpha, as a 32-bit
 /// Targa does: exactly in an uncompressed texture, to 4 bits in BC2, interpolated in BC3, and on
 /// or off in BC1. With several alpha channels none is written, with a warning.

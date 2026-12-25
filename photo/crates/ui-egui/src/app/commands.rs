@@ -608,8 +608,8 @@ fn without_wrapper(before: &str) -> &str {
     before.strip_suffix("` is not available right now: ").and_then(|head| head.rfind("command `")).and_then(|at| before.get(..at)).unwrap_or(before)
 }
 
-/// The engine refusal in `error` that the status bar shows in the interface language: Brightness/
-/// Contrast's hidden and empty layer alerts (#14359), Global Light's Background-only reason (#14681), a
+/// The engine refusal in `error` that the status bar shows in the interface language: an edit of a hidden layer
+/// (NTMapp), Brightness/Contrast's hidden and empty layer alerts (#14359), Global Light's Background-only reason (#14681), a
 /// filter greyed on a locked layer, Content-Aware Fill's output into a locked layer (#20560), an edit
 /// refused by a locked group around the layer (#20890), Convert to Smart Object refused while a smart object's contents are
 /// open for editing,
@@ -623,9 +623,11 @@ pub(crate) fn translated_refusal(error: &str) -> Option<String> {
     use photocraft_engine::adjust_cmds::{BRIGHTNESS_CONTRAST_EMPTY, BRIGHTNESS_CONTRAST_UNAVAILABLE};
     use photocraft_engine::commands::GROUP_LOCKED;
     use photocraft_engine::edit_menu_cmds::{CAF_LOCKED_GROUP, CAF_LOCKED_OUTPUT};
+    use photocraft_engine::hidden_target::HIDDEN;
     use photocraft_engine::layer_menu_cmds::GLOBAL_LIGHT_BACKGROUND_ONLY;
     use photocraft_engine::smart_cmds::SMART_CONTENTS_OPEN;
     [
+        HIDDEN,
         BRIGHTNESS_CONTRAST_UNAVAILABLE,
         BRIGHTNESS_CONTRAST_EMPTY,
         GLOBAL_LIGHT_BACKGROUND_ONLY,

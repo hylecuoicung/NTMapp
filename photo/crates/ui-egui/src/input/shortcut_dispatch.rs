@@ -650,14 +650,20 @@ pub fn disabled_reason(app: &PhotocraftApp, id: &str) -> String {
     {
         return reason;
     }
-    photocraft_engine::commands::find(id).and_then(|_| app.session.disabled_reason_with(id, &app.with_mask_target(id, serde_json::Value::Null))).unwrap_or_else(
-        || match id {
+    // NTMapp: first for a filter: a shown type layer would not grey it but ask to be rasterized (`rasterize_prompt`).
+    let hidden = crate::enable_rules::hidden_layer(app, id, &serde_json::Value::Null);
+    if let Some(why) = hidden.filter(|_| id.starts_with("filter.")) {
+        return why.into();
+    }
+    photocraft_engine::commands::find(id)
+        .and_then(|_| app.session.disabled_reason_with(id, &app.with_mask_target(id, serde_json::Value::Null)))
+        .or_else(|| hidden.map(str::to_owned))
+        .unwrap_or_else(|| match id {
             _ if locked_filter(app, id) => LAYER_LOCKED.into(),
             "tools.decreaseBrushHardness" | "tools.increaseBrushHardness" => "the current tool has no brush tip".into(),
             _ if app.session.active().is_none() => "no document open".into(),
             _ => "not available in the current state".into(),
-        },
-    )
+        })
 }
 
 /// The reason a filter greyed on a locked layer gives; the status bar shows it translated
