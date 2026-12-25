@@ -95,8 +95,9 @@ struct Download {
 }
 
 /// `ui.set {updater}`: puts the updater in a status without the network, or `null` to clear it.
-/// `{status: checking|upToDate|failed|rateLimited|installing|ready|managed|updated|installFailed, detail?}`
-/// shows that status in the check result dialog; `{available: {version, tag?, name?, url?}}`
+/// `{status: checking|upToDate|failed|rateLimited|installing|ready|managed|updated, detail?}`
+/// shows that status in the check result dialog; `{status: installFailed|saveFirst|closing, detail?}` shows
+/// the window of Download and Install that tells it; `{available: {version, tag?, name?, url?}}`
 /// offers a release, which opens the startup prompt.
 ///
 /// The request is checked here and applied by the returned step, so a `ui.set` that another key refuses changes nothing.
@@ -107,6 +108,10 @@ pub(crate) fn check_status(v: &Value) -> Result<crate::control_holds::Apply, Str
             return Ok(Box::new(|app: &mut crate::FilmcraftApp| {
                 app.updates_rt.status_override = None;
                 app.updates_rt.manual_window_open = false;
+                // a download under way goes on
+                if !matches!(app.updates_rt.install, Some(Install::Downloading(_))) {
+                    app.updates_rt.install = None;
+                }
             }));
         }
         let text = |value: &Value, key: &str| value.get(key).and_then(Value::as_str).map(str::to_string);
@@ -122,7 +127,18 @@ pub(crate) fn check_status(v: &Value) -> Result<crate::control_holds::Apply, Str
             return Ok(Box::new(move |app: &mut crate::FilmcraftApp| app.updates_rt.updater.offer(release)));
         }
         let detail = text(v, "detail").unwrap_or_default();
-        let status = match text(v, "status").ok_or("`updater` needs `status` or `available`")?.as_str() {
+        let status = text(v, "status").ok_or("`updater` needs `status` or `available`")?;
+        // NTMapp: this app tells these three in a window of its own
+        let window = match status.as_str() {
+            "installFailed" => Some(Install::Failed { reason: detail.clone(), fallback: format!("https://github.com/{}/releases", ntm_brand::REPO) }),
+            "saveFirst" => Some(Install::SaveFirst),
+            "closing" => Some(Install::Closing),
+            _ => None,
+        };
+        if window.is_some() {
+            return Ok(Box::new(move |app: &mut crate::FilmcraftApp| app.updates_rt.install = window));
+        }
+        let status = match status.as_str() {
             "checking" => Status::Checking,
             "upToDate" => Status::UpToDate,
             "failed" => Status::Failed(detail),
@@ -131,7 +147,6 @@ pub(crate) fn check_status(v: &Value) -> Result<crate::control_holds::Apply, Str
             "ready" => Status::Ready,
             "managed" => Status::Managed,
             "updated" => Status::Updated(detail),
-            "installFailed" => Status::InstallFailed(detail),
             other => return Err(format!("unknown updater status `{other}`")),
         };
         Ok(Box::new(move |app: &mut crate::FilmcraftApp| app.updates_rt.status_override = Some(status)))
