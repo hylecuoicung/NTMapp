@@ -335,7 +335,7 @@ fn spool_job(spooler: Option<&Spooler>, job: &PrintJob, lp: &craft_print::Job) -
                 _ => Some(lp.clone()),
             };
             return match (route, spooler) {
-                (Some(lp), _) => with_spooler(|| craft_print::submit(&job.pdf, &lp)).map(|m| (m, name.to_string())).map_err(other),
+                (Some(lp), _) => with_spooler(|| submit_pdf(job, &lp)).map(|m| (m, name.to_string())).map_err(other),
                 // CUPS lists no printer. IPP would ask the same CUPS, or (it ignores client.conf)
                 // another server whose printer the user never chose, so only the portal is left.
                 (None, Some(sp)) => app(sp),
@@ -350,6 +350,48 @@ fn spool_job(spooler: Option<&Spooler>, job: &PrintJob, lp: &craft_print::Job) -
             None => Err(other(why)),
         },
         Err(SpoolError::Failed(why)) => Err(other(why)),
+    }
+}
+
+/// Hands the page to `craft-print`. The job names its paper by size, and a driver can have several
+/// of one size, a borderless A4 next to the plain one: when the settings chosen in Properties are
+/// on a form of the driver's own that is the page's size, the job names that form.
+// NTMapp: with the settings chosen in Properties (`with_chosen_settings`).
+fn submit_pdf(job: &PrintJob, lp: &craft_print::Job) -> std::result::Result<String, craft_print::Error> {
+    // Listing a driver's papers can take long, so only settings on such a form ask for them.
+    let form = lp.driver_settings.as_ref().filter(|s| on_own_form(s.dev_mode())).and_then(|settings| {
+        let papers = craft_print::windows_paper_choices(settings.printer());
+        let form = craft_print::windows_form_for_settings(settings, &papers)?;
+        // craft-print takes a form that is off the page's size by a quarter of a millimetre at most.
+        let near = |a: f64, b: f64| (a - b).abs() <= 0.7;
+        let (short, long) = (job.paper.0.min(job.paper.1), job.paper.0.max(job.paper.1));
+        let fits = |p: &craft_print::PrinterPaper| near(p.width.min(p.height), short) && near(p.width.max(p.height), long);
+        papers.iter().any(|c| c.form.as_ref() == Some(form) && fits(&c.paper)).then(|| form.clone())
+    });
+    settings_or_without(lp, |lp| {
+        let cancel = craft_print::Cancel::new();
+        // The form is the settings' own: without them the paper goes by its size.
+        let sent = match form.as_ref().filter(|_| lp.driver_settings.is_some()) {
+            Some(form) => craft_print::submit_to_windows_form_cancellable(&job.pdf, lp, form, &mut |_, _| {}, &cancel),
+            None => craft_print::submit_cancellable(&job.pdf, lp, &mut |_, _| {}, &cancel),
+        };
+        // Only a job of which nothing has reached the spooler can still be cancelled.
+        sent.map_err(|e| (e, cancel.cancel()))
+    })
+}
+
+/// Sends `lp` with `send`, whose error says whether nothing had reached the spooler. When that is so
+/// and the job carried settings chosen in Properties, it goes once more without them, and the message
+/// says so: a driver can refuse settings for a page, or replace part of them, every time they are chosen.
+fn settings_or_without(
+    lp: &craft_print::Job,
+    send: impl Fn(&craft_print::Job) -> std::result::Result<String, (craft_print::Error, bool)>,
+) -> std::result::Result<String, craft_print::Error> {
+    match send(lp) {
+        Err((_, true)) if lp.driver_settings.is_some() => send(&craft_print::Job { driver_settings: None, ..lp.clone() })
+            .map(|m| format!("{m}, without the settings chosen in Properties…: the printer's driver could not use them for this page"))
+            .map_err(|(e, _)| e),
+        sent => sent.map_err(|(e, _)| e),
     }
 }
 
@@ -1208,7 +1250,7 @@ fn driver_printable(p: &Value) -> Option<Value> {
     let printer = printer_name(p).ok()?;
     let (pw, ph) = paper(p, "file.print").ok()?;
     // The page `print_windows` prints on, turned as it turns it for the layout's orientation.
-    let (_, pg) = settings_for_layout(&printer, printer_settings(p).ok()?, (pw, ph)).ok()?;
+    let (_, pg) = settings_for_layout(&printer, windows_settings(&printer, p).ok()?, (pw, ph)).ok()?;
     // Only for the paper the driver prints on: a print laid out on a paper it does not take keeps
     // the fixed margin (and `print_windows` refuses it), as before.
     if !same_sheet(pg.paper, (pw, ph)) {
@@ -1270,8 +1312,8 @@ fn render_and_spool(doc: &Document, p: &Value, cmd: &str, spooler: Option<&Spool
     // Sending follows the shared command contract; fuzz tests explicitly request dryRun.
     // The worker returns its result before repeat settings and hooks are applied once.
     let handling = p.get("colorHandling").and_then(Value::as_str).unwrap_or("printerManages");
-    let native = native_route(p, spooler);
-    if native && native_rgb_compatible(&page, handling) {
+    let duplex = duplex(p, cmd)?;
+    if native_route(p, spooler) && native_rgb_compatible(&page, handling) {
         require_printing_enabled()?;
         let printed = print_windows(&page, p, &doc.name, copies)?;
         return Ok(json!({
@@ -1279,21 +1321,11 @@ fn render_and_spool(doc: &Document, p: &Value, cmd: &str, spooler: Option<&Spool
             "copies": copies, "command": Value::Null, "sent": true, "spooler": printed, "color": color,
         }));
     }
-    if native && printer_settings(p)?.is_some() {
-        return Err(other("the selected color profile or page text requires PDF printing. Save as PDF, or clear Print Settings to use PDF printing."));
-    }
     let pdf = print_pdf(&page);
     let pdf_len = pdf.len();
-    let duplex = match p.get("duplex").and_then(Value::as_str) {
-        None => None,
-        Some("off") => Some(craft_print::Duplex::Off),
-        Some("longEdge") => Some(craft_print::Duplex::LongEdge),
-        Some("shortEdge") => Some(craft_print::Duplex::ShortEdge),
-        Some(v) => return Err(bad(cmd, format!("duplex is off, longEdge or shortEdge, not {v}"))),
-    };
-    let job = craft_print::Job {
+    let mut job = craft_print::Job {
         duplex,
-        grayscale: p.get("grayscale").and_then(Value::as_bool).unwrap_or(false),
+        grayscale: grayscale(p),
         printer: p.get("printer").and_then(Value::as_str).filter(|v| !v.is_empty()).map(str::to_string),
         copies,
         title: doc.name.clone(),
@@ -1302,6 +1334,10 @@ fn render_and_spool(doc: &Document, p: &Value, cmd: &str, spooler: Option<&Spool
         scaling: craft_print::Scaling::Exact,
         ..Default::default()
     };
+    let server = p.get("printServer").and_then(Value::as_str).filter(|v| !v.is_empty()).map(str::to_string);
+    if send {
+        job = with_chosen_settings(job, p, !dry && server.is_none())?;
+    }
     let command = if send { json!(craft_print::command_preview(&job).map_err(other)?) } else { Value::Null };
     let pdf_path = match output {
         Some(path) => {
@@ -1319,7 +1355,7 @@ fn render_and_spool(doc: &Document, p: &Value, cmd: &str, spooler: Option<&Spool
             printer: job.printer.clone(),
             copies,
             title: doc.name.clone(),
-            server: p.get("printServer").and_then(Value::as_str).filter(|v| !v.is_empty()).map(str::to_string),
+            server,
             paper: (pw, ph),
             landscape: p.get("orientation").and_then(Value::as_str) == Some("landscape"),
             pdf,
@@ -1477,6 +1513,53 @@ fn printer_settings(p: &Value) -> Result<Option<craft_print::rgb::DevMode>> {
     }
 }
 
+/// A PDF job with the driver settings chosen in the printer's Properties, which `craft-print` merges
+/// with the job's own choices. It takes only settings named for the printer that prints, so without
+/// one in the job its default printer, which Properties opened on, is named when the job goes to this
+/// computer's spooler (`spool`).
+// NTMapp: upstream refuses to print a picture with an embedded profile, or page text, once settings are chosen.
+fn with_chosen_settings(mut job: craft_print::Job, p: &Value, spool: bool) -> Result<craft_print::Job> {
+    let Some(settings) = printer_settings(p)? else { return Ok(job) };
+    if job.printer.is_none() && spool && cfg!(windows) {
+        job.printer = Some(printer_name(p)?);
+    }
+    job.driver_settings = job.printer.clone().map(|printer| craft_print::DriverSettings::new(printer, settings));
+    Ok(job)
+}
+
+/// The `grayscale` parameter.
+fn grayscale(p: &Value) -> bool {
+    p.get("grayscale").and_then(Value::as_bool).unwrap_or(false)
+}
+
+/// The `duplex` parameter; `None` leaves the sides to the printer's settings.
+fn duplex(p: &Value, cmd: &str) -> Result<Option<craft_print::Duplex>> {
+    Ok(match p.get("duplex").and_then(Value::as_str) {
+        None => None,
+        Some("off") => Some(craft_print::Duplex::Off),
+        Some("longEdge") => Some(craft_print::Duplex::LongEdge),
+        Some("shortEdge") => Some(craft_print::Duplex::ShortEdge),
+        Some(v) => return Err(bad(cmd, format!("duplex is off, longEdge or shortEdge, not {v}"))),
+    })
+}
+
+/// The driver settings of a direct print, before its paper: those chosen in Properties, or else the
+/// printer's own, with the Grayscale and Two-sided chosen in Print. `None` is the printer's own as
+/// they are.
+// NTMapp: upstream drops Grayscale and Two-sided on this route.
+fn windows_settings(printer: &str, p: &Value) -> Result<Option<craft_print::rgb::DevMode>> {
+    let chosen = printer_settings(p)?;
+    let (gray, sides) = (grayscale(p), duplex(p, "file.print")?);
+    if !gray && sides.is_none() {
+        return Ok(chosen);
+    }
+    let settings = match chosen {
+        Some(settings) => settings,
+        None => with_spooler(|| craft_print::rgb::default_settings(printer)).map_err(other)?,
+    };
+    settings_with_choices(&settings, gray, sides).map(Some)
+}
+
 /// `dmFields` and `dmOrientation` in DEVMODEW (wingdi.h: after the 32-wchar device name and four
 /// header words), and the `dmFields` bit that says `dmOrientation` is set.
 const DM_FIELDS_AT: usize = 72;
@@ -1498,6 +1581,37 @@ pub fn turned_settings(settings: &craft_print::rgb::DevMode, landscape: bool) ->
     b.get_mut(DM_FIELDS_AT..DM_FIELDS_AT + 4).ok_or_else(short)?.copy_from_slice(&fields.to_le_bytes());
     let orientation = if landscape { DMORIENT_LANDSCAPE } else { DMORIENT_PORTRAIT };
     b.get_mut(DM_ORIENTATION_AT..DM_ORIENTATION_AT + 2).ok_or_else(short)?.copy_from_slice(&orientation.to_le_bytes());
+    craft_print::rgb::DevMode::from_bytes(b).map_err(other)
+}
+
+/// `dmColor` and `dmDuplex` in DEVMODEW, and their `dmFields` bits.
+const DM_COLOR_AT: usize = 92;
+const DM_DUPLEX_AT: usize = 94;
+const DM_COLOR: u32 = 0x800;
+const DM_DUPLEX: u32 = 0x1000;
+/// `DMCOLOR_MONOCHROME`.
+const DMCOLOR_MONOCHROME: i16 = 1;
+
+/// Driver settings that print gray when `gray` is on and on the `sides` given, each flagged in
+/// `dmFields`. What is left open keeps the settings' own choice, and every other byte is kept.
+fn settings_with_choices(settings: &craft_print::rgb::DevMode, gray: bool, sides: Option<craft_print::Duplex>) -> Result<craft_print::rgb::DevMode> {
+    let mut b = settings.as_bytes().to_vec();
+    let short = || other("printer settings are too short to hold a colour and two-sided choice");
+    let fields: [u8; 4] = b.get(DM_FIELDS_AT..DM_FIELDS_AT + 4).and_then(|s| s.try_into().ok()).ok_or_else(short)?;
+    let mut fields = u32::from_le_bytes(fields);
+    // `DMDUP_SIMPLEX`, `DMDUP_VERTICAL` and `DMDUP_HORIZONTAL`.
+    let sides = sides.map(|sides| match sides {
+        craft_print::Duplex::Off => 1,
+        craft_print::Duplex::LongEdge => 2,
+        craft_print::Duplex::ShortEdge => 3,
+    });
+    for (value, at, flag) in [(gray.then_some(DMCOLOR_MONOCHROME), DM_COLOR_AT, DM_COLOR), (sides, DM_DUPLEX_AT, DM_DUPLEX)] {
+        if let Some(value) = value {
+            b.get_mut(at..at + 2).ok_or_else(short)?.copy_from_slice(&value.to_le_bytes());
+            fields |= flag;
+        }
+    }
+    b.get_mut(DM_FIELDS_AT..DM_FIELDS_AT + 4).ok_or_else(short)?.copy_from_slice(&fields.to_le_bytes());
     craft_print::rgb::DevMode::from_bytes(b).map_err(other)
 }
 
@@ -1564,6 +1678,15 @@ pub fn settings_paper(settings: &craft_print::rgb::DevMode) -> Option<(f64, f64)
     }
     let code = word(DM_PAPER_SIZE_AT)?;
     DMPAPER_SIZES_MM.iter().find(|p| p.0 == code).map(|p| (pt(p.1), pt(p.2)))
+}
+
+/// Whether the settings are on a form of the driver's own, by its code: `DMPAPER_LAST` (118) ends
+/// Windows' own.
+fn on_own_form(settings: &craft_print::rgb::DevMode) -> bool {
+    let b = settings.as_bytes();
+    let fields = b.get(DM_FIELDS_AT..DM_FIELDS_AT + 4).and_then(|s| <[u8; 4]>::try_from(s).ok()).map_or(0, u32::from_le_bytes);
+    let code = b.get(DM_PAPER_SIZE_AT..DM_PAPER_SIZE_AT + 2).map_or(0, |w| i16::from_le_bytes([w[0], w[1]]));
+    fields & DM_PAPERSIZE != 0 && code > 118
 }
 
 /// Whether the settings turn the page landscape (`dmOrientation` set to `DMORIENT_LANDSCAPE`).
@@ -1697,6 +1820,20 @@ pub fn page_rgb(page: &PrintPage) -> Result<Vec<u8>> {
     Ok(rgb)
 }
 
+/// The page's image as a direct print sends it: [`page_rgb`], in gray tones with Grayscale on, so
+/// a driver that has no use for the setting prints gray too.
+fn windows_rgb(page: &PrintPage, gray: bool) -> Result<Vec<u8>> {
+    let mut rgb = page_rgb(page)?;
+    if gray {
+        for px in rgb.as_chunks_mut::<3>().0 {
+            // The tones `craft-print` gives a PDF job's picture.
+            let tone = (299 * u32::from(px[0]) + 587 * u32::from(px[1]) + 114 * u32::from(px[2])) / 1000;
+            *px = [tone as u8; 3];
+        }
+    }
+    Ok(rgb)
+}
+
 /// The image box with its origin at the sheet's top-left (GDI's), mirrored for Emulsion Down.
 pub fn page_rect_top_left(page: &PrintPage) -> (f64, f64, f64, f64) {
     let (pw, ph) = page.paper;
@@ -1710,13 +1847,13 @@ pub fn page_rect_top_left(page: &PrintPage) -> (f64, f64, f64, f64) {
 /// PDF-only (no font/text layout in the GDI path yet).
 fn print_windows(page: &PrintPage, p: &Value, title: &str, copies: u32) -> Result<Value> {
     let printer = printer_name(p)?;
-    let (settings, device_page) = settings_for_layout(&printer, printer_settings(p)?, page.paper)?;
+    let (settings, device_page) = settings_for_layout(&printer, windows_settings(&printer, p)?, page.paper)?;
     if !same_sheet(device_page.paper, page.paper) {
         let mm = |(w, h): (f64, f64)| format!("{:.0} × {:.0} mm", w * 25.4 / 72.0, h * 25.4 / 72.0);
         let (driver, layout) = (mm(device_page.paper), mm(page.paper));
         return Err(other(format!("the printer gives a page of {driver} instead of the print layout's {layout}; choose a paper the printer has")));
     }
-    let rgb = page_rgb(page)?;
+    let rgb = windows_rgb(page, grayscale(p))?;
     let image = craft_print::rgb::RgbImage { width: page.image.width, height: page.image.height, data: &rgb };
     let (x, y, w, h) = page_rect_top_left(page);
     let (dx, dy) = paper_on_page(device_page.paper, page.paper);

@@ -88,6 +88,26 @@ with a `note` when no server answers. `"printServer"` on `file.print` sends one 
 server; `"dryRun": true` renders the page and reports the equivalent `lp` command without
 spooling.
 
+## Settings chosen in Properties… (Windows, NTMapp)
+
+A page of only RGB or gray pixels and crop marks is drawn on the printer directly. A picture with an
+embedded colour profile the printer is to manage, a CMYK page, a label or a description goes to the
+printer as a PDF. Both use what was chosen in the driver's own window (Properties…: tray, paper type,
+quality and the rest), with the dialog's Grayscale and Two-sided:
+
+- The PDF's job carries the settings (`craft_print::Job::driver_settings`) and `craft-print` merges them:
+  the job decides the copies, the paper, its orientation, and Grayscale and Two-sided when they are
+  chosen in Print; the driver keeps the rest. Settings on a form of the driver's own that is the page's
+  size, such as a borderless A4 it lists next to the plain one, print on that form. When the driver
+  can't read the settings, or replaces the paper type, resolution or quality in them for this page, the
+  page prints without them and the status line says so. Upstream refuses every such page once settings
+  are chosen.
+- A direct print writes Grayscale and Two-sided into the driver's settings (`dmColor`, `dmDuplex`), and
+  with Grayscale its pixels are gray already, for a driver that has no use for the setting. Left open in
+  Print, what was chosen in Properties… stays. Upstream drops both choices.
+- The copies of a direct print are pages of one document, so with Two-sided the second copy is on the
+  back of the first. As a PDF every copy starts a sheet of its own.
+
 ## Orientation (Windows)
 
 On Windows the paper and its orientation are chosen in the Print dialog, and the printer's driver is

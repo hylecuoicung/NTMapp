@@ -332,6 +332,98 @@ fn native_rgb_route_preserves_pdf_only_color_and_page_content() {
     assert!(native_rgb_compatible(&page_of(1, vec![0; 2], false), "noColorManagement"));
 }
 
+/// NTMapp: Grayscale and Two-sided go into the driver's settings of a direct print. What the job leaves open stays as
+/// it was chosen in Properties, and so does every other byte.
+#[test]
+fn grayscale_and_two_sided_go_to_the_driver_of_a_direct_print() {
+    use craft_print::{DriverChoices, DriverSettings, Duplex, rgb::DevMode};
+    let before = devmode(220, 48);
+    let chosen = DevMode::from_bytes(before.clone()).unwrap();
+    let settings = |from: &DevMode, mut p: Value| {
+        p["printerSettings"] = json!(from.to_hex());
+        windows_settings("Office", &p).unwrap().unwrap()
+    };
+    let choices = |dm: &DevMode| DriverSettings::new("Office", dm.clone()).choices();
+    assert_eq!(settings(&chosen, json!({"grayscale": false})), chosen, "nothing chosen in Print");
+    assert_eq!(choices(&settings(&chosen, json!({"grayscale": true}))), DriverChoices { grayscale: Some(true), duplex: None });
+    for (name, sides) in [("off", Duplex::Off), ("longEdge", Duplex::LongEdge), ("shortEdge", Duplex::ShortEdge)] {
+        let both = settings(&chosen, json!({"grayscale": true, "duplex": name}));
+        assert_eq!(choices(&both), DriverChoices { grayscale: Some(true), duplex: Some(sides) }, "{name}");
+        for (i, (a, b)) in both.as_bytes().iter().zip(&before).enumerate() {
+            // dmFields, dmColor and dmDuplex.
+            assert!((72..76).contains(&i) || (92..96).contains(&i) || a == b, "{name}: byte {i} changed");
+        }
+        assert_eq!(settings(&both, json!({})), both, "{name}: chosen in Properties, open in Print");
+    }
+    // Without a choice the printer's own settings do, and the printer isn't asked for them.
+    assert_eq!(windows_settings("Office", &json!({})).unwrap(), None);
+    assert!(windows_settings("Office", &json!({"duplex": "both"})).is_err());
+}
+
+/// NTMapp: with Grayscale on, a direct print has no colour left in its picture, whatever its driver makes of the
+/// setting: a brighter colour is a brighter gray, and white and black stay.
+#[test]
+fn a_direct_print_in_grayscale_has_a_gray_picture() {
+    let gray = |rgb: Vec<u8>, mirrored: bool| windows_rgb(&page_of(3, rgb, mirrored), true).unwrap();
+    let (red_green, mirrored) = (gray(vec![200, 30, 30, 30, 200, 30], false), gray(vec![200, 30, 30, 30, 200, 30], true));
+    assert!(red_green.chunks(3).all(|p| p[0] == p[1] && p[1] == p[2]), "{red_green:?}");
+    assert!(red_green[0] < red_green[3] && mirrored[0] > mirrored[3], "{red_green:?} {mirrored:?}");
+    assert_eq!(gray(vec![255, 255, 255, 0, 0, 0], false), [255, 255, 255, 0, 0, 0]);
+    let colour = page_of(3, vec![200, 30, 30, 30, 200, 30], true);
+    assert_eq!(windows_rgb(&colour, false).unwrap(), page_rgb(&colour).unwrap());
+}
+
+/// NTMapp: the settings chosen in the printer's Properties go with the PDF of a page the direct route can't print (a
+/// picture with an embedded profile, page text), named for the printer they are for: craft-print merges only those.
+#[test]
+fn chosen_printer_settings_go_with_the_pdf_job() {
+    let chosen = craft_print::rgb::DevMode::from_bytes(devmode(220, 48)).unwrap();
+    let job = |p: Value| {
+        let job = craft_print::Job { printer: Some("Office".into()), copies: 2, ..Default::default() };
+        with_chosen_settings(job, &p, true)
+    };
+    let with = job(json!({"printerSettings": chosen.to_hex()})).unwrap();
+    assert_eq!((with.printer.as_deref(), with.copies), (Some("Office"), 2));
+    let settings = with.driver_settings.expect("the settings go with the job");
+    assert_eq!((settings.printer(), settings.dev_mode()), ("Office", &chosen));
+    assert!(job(json!({})).unwrap().driver_settings.is_none());
+    assert!(job(json!({"printerSettings": "0102"})).is_err());
+    // The command's report names them where the backend takes them (CUPS has no such settings).
+    let r = session("rgb", 8).execute("file.print", json!({"printer": "Office", "printerSettings": chosen.to_hex(), "dryRun": true})).unwrap();
+    assert_eq!(r["command"].to_string().contains("driver-settings=Office"), cfg!(windows), "{r}");
+}
+
+/// NTMapp: a driver that can't use the chosen settings for a page doesn't stop it: the page goes once more without them,
+/// and the message says so. A job that may have reached the spooler is never sent twice.
+#[test]
+fn a_page_the_driver_refuses_the_settings_for_prints_without_them() {
+    let chosen = craft_print::rgb::DevMode::from_bytes(devmode(220, 48)).unwrap();
+    let with = craft_print::Job {
+        printer: Some("Office".into()),
+        copies: 2,
+        grayscale: true,
+        driver_settings: Some(craft_print::DriverSettings::new("Office", chosen)),
+        ..Default::default()
+    };
+    let without = craft_print::Job { driver_settings: None, ..with.clone() };
+    // What happens to `job` when the driver answers `answer(has settings)`: the result, and whether each attempt had them.
+    let send = |job: &craft_print::Job, answer: fn(bool) -> std::result::Result<String, (craft_print::Error, bool)>| {
+        let tries = std::cell::RefCell::new(Vec::new());
+        let result = settings_or_without(job, |lp| {
+            assert_eq!((lp.printer.as_deref(), lp.copies, lp.grayscale), (Some("Office"), 2, true));
+            tries.borrow_mut().push(lp.driver_settings.is_some());
+            answer(lp.driver_settings.is_some())
+        });
+        (result.map_err(|e| e.to_string()), tries.into_inner())
+    };
+    assert_eq!(send(&with, |_| Ok("spooled".into())), (Ok("spooled".into()), vec![true]));
+    let (result, tries) = send(&with, |settings| if settings { Err((craft_print::Error::Spool("refused".into()), true)) } else { Ok("spooled".into()) });
+    assert_eq!(tries, [true, false]);
+    assert!(result.as_ref().is_ok_and(|m| m.starts_with("spooled") && m.contains("without the settings")), "{result:?}");
+    assert_eq!(send(&with, |_| Err((craft_print::Error::Spool("may be sent".into()), false))), (Err("may be sent".into()), vec![true]));
+    assert_eq!(send(&without, |_| Err((craft_print::Error::Spool("refused".into()), true))), (Err("refused".into()), vec![false]));
+}
+
 /// Two printers, the second the default, in place of the system spooler's.
 fn test_printers() -> PrinterSource {
     std::sync::Arc::new(|| {
