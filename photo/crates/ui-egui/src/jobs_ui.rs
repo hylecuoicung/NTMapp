@@ -93,6 +93,11 @@ pub(crate) struct PendingOpen {
     pub(crate) order: Option<OpenOrder>,
 }
 
+/// How many files open at a time; more wait in [`JobsUi::pending_opens`].
+// NTMapp: below the engine's limit of 16 jobs, so that a save, a filter or a high-memory file the user approves still
+// starts while a large set opens.
+pub(crate) const OPENS_AT_ONCE: usize = 12;
+
 /// The engine's refusal when every background job slot is taken (`engine-core` jobs): the marker
 /// a queued batch open waits on instead of failing (#23908).
 const TOO_MANY_JOBS: &str = "too many background jobs";
