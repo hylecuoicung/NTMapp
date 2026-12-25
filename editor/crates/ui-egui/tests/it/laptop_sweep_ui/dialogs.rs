@@ -1,12 +1,19 @@
 //! Every dialog at every laptop size: it lies in the window, its answers can be clicked, and the rest of it shows or comes
-//! into view with the wheel. So do the lists of its drop-down fields.
+//! into view with the wheel. So do the lists of its drop-down fields, and what its boxes, choices and tabs bring.
 
+use std::collections::HashSet;
+
+use craft::ui::runtime::egui::access::NodeKey;
+use egui::accesskit::Role as Kind;
 use egui::{Pos2, Rect, Vec2, pos2};
 
 use super::cases::{Case, default_button, way_out};
-use super::look::{Scope, crossed_texts, is_control, is_row, is_text, look_through, place, written};
+use super::look::{Look, Scope, crossed_texts, is_control, is_row, is_text, look_through, place, roll_to, written};
 use super::pictures::{self, folder, note};
 use super::{EXTREME, Laptop, SIZES, Size, guarded, menus};
+
+/// The most boxes, choices and tabs of one dialog that are clicked.
+const CHOICES: usize = 16;
 
 /// The faults of all `cases`. What only shows at the extreme size goes to a note beside the pictures.
 pub fn sweep(cases: &[Case]) -> Vec<String> {
@@ -43,22 +50,77 @@ fn at(d: &mut Laptop, case: &Case, size: Size, looked_at: &mut Option<Vec2>) -> 
     let own = case.find(&look).map(|dialog| look.full(dialog).size());
     let same = own.zip(*looked_at).is_some_and(|(own, before)| (own - before).length() < 1.5);
     if !same || !faults.is_empty() {
-        let scope = Scope {
-            root: &|look| case.find(look),
-            wanted: &|look, node| look.kind(node).is_some_and(|kind| is_control(kind) || is_row(kind) || is_text(kind)),
-        };
-        faults.extend(look_through(d, &scope).map_or_else(|why| vec![why], |reach| reach.faults));
+        faults.extend(out_of_reach(d, case));
         *looked_at = own.filter(|_| faults.is_empty());
     }
-    // the lists have the least room at this size
+    // the lists and what a choice brings have the least room at this size
     if size == SIZES[1] {
         faults.extend(menus::of_the_fields(d, &|look| case.find(look)));
+        if faults.is_empty() {
+            faults.extend(after_choices(d, case));
+        }
     }
     if !case.leave(d) {
         faults.push("a click on its Cancel or Close leaves it open".to_owned());
         *d = case.launch(size, false);
     }
     faults
+}
+
+/// What the wheel does not bring into view.
+fn out_of_reach(d: &mut Laptop, case: &Case) -> Vec<String> {
+    let scope =
+        Scope { root: &|look| case.find(look), wanted: &|look, node| look.kind(node).is_some_and(|kind| is_control(kind) || is_row(kind) || is_text(kind)) };
+    look_through(d, &scope).map_or_else(|why| vec![why], |reach| reach.faults)
+}
+
+/// The faults that come with a click on a box, a choice or a tab of the dialog, each clicked in turn and left as it is then:
+/// the rows it adds may push the answers out of the window. The first click with a fault ends it.
+fn after_choices(d: &mut Laptop, case: &Case) -> Vec<String> {
+    let parts = |look: &Look| case.find(look).map_or(0, |dialog| look.under(dialog).len());
+    let at_first = parts(&d.look());
+    let mut clicked = HashSet::new();
+    for _ in 0..CHOICES {
+        let look = d.look();
+        let Some(dialog) = case.find(&look) else { return Vec::new() };
+        let choices: Vec<NodeKey> = look.under(dialog).into_iter().filter(|node| is_choice(&look, *node) && !clicked.contains(&node.raw())).collect();
+        // the tabs come last: another page takes the boxes of this one away
+        let is_tab = |node: &NodeKey| look.kind(*node) == Some(Kind::Tab);
+        let Some(choice) = choices.iter().copied().find(|node| !is_tab(node)).or_else(|| choices.first().copied()) else { break };
+        clicked.insert(choice.raw());
+        if !roll_to(d, &Scope { root: &|look| case.find(look), wanted: &|_, _| true }, choice.raw()) {
+            continue;
+        }
+        let now = d.look();
+        let Some(at) = now.find(choice.raw()).map(|node| now.part(node, now.window).center()) else { continue };
+        d.click_at(at);
+        d.rest_pointer();
+        if case.find(&d.look()).is_none() {
+            return Vec::new();
+        }
+        let mut faults = answers(d, case);
+        if is_tab(&choice) {
+            faults.extend(out_of_reach(d, case));
+        }
+        if !faults.is_empty() {
+            return faults.into_iter().map(|fault| format!("after a click on {}: {fault}", look.describe(choice))).collect();
+        }
+    }
+    if parts(&d.look()) <= at_first {
+        return Vec::new();
+    }
+    out_of_reach(d, case).into_iter().map(|fault| format!("with its boxes and choices clicked: {fault}")).collect()
+}
+
+/// Whether a click on `node` may change what its dialog shows: a box, or a choice or tab that is not the chosen one.
+fn is_choice(look: &Look, node: NodeKey) -> bool {
+    let chosen = look.tree.selected_of(node) == Some(true) || look.tree.toggled_of(node).and_then(|on| on.same().copied()) == Some(true);
+    let changes = match look.kind(node) {
+        Some(Kind::CheckBox | Kind::Switch) => true,
+        Some(Kind::RadioButton | Kind::Tab) => !chosen,
+        _ => false,
+    };
+    changes && !look.tree.is_disabled_key(node)
 }
 
 /// Whether the dialog and its answers lie in the window with nothing over them, no text over another and no value cut,

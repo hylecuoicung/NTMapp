@@ -16,6 +16,7 @@ mod floated;
 mod keys;
 mod look;
 mod menus;
+mod names;
 mod pictures;
 mod workspaces;
 
@@ -26,6 +27,8 @@ use std::sync::mpsc::channel;
 
 use craft::behavior::dock::{Layout, Node};
 use craft::host::ScriptedFiles;
+use craft::ui::runtime::egui::access::NodeKey;
+use egui::accesskit::{Action, ActionRequest, NodeId, TreeId};
 use egui::{Pos2, Vec2, vec2};
 use egui_kittest::HarnessBuilder;
 use filmcraft_engine::Session;
@@ -73,6 +76,7 @@ driver! {
 impl Laptop {
     /// The app on the session `session` makes in a folder of its own.
     fn on(session: fn(&Path) -> Session, b: HarnessBuilder<FilmcraftApp>, size: Size) -> Self {
+        names::show();
         let dir = tempfile::tempdir().unwrap();
         let mut session = session(dir.path());
         // the folders the app would look for in the user's own ones
@@ -110,7 +114,9 @@ impl Laptop {
     }
 
     fn look(&self) -> Look {
-        Look::at(&self.harness)
+        let look = Look::at(&self.harness);
+        names::read(&look, &self.harness, &self.files);
+        look
     }
 
     /// Gives the window another size and scale, as moving it to another laptop's screen would.
@@ -153,6 +159,13 @@ impl Laptop {
         self.frames(3);
     }
 
+    /// Asks `node` for `action`, as a screen reader does.
+    fn ask(&mut self, node: NodeKey, action: Action) {
+        let request = ActionRequest { action, target_tree: TreeId::ROOT, target_node: NodeId(node.raw()), data: None };
+        self.harness.input_mut().events.push(egui::Event::AccessKitActionRequest(request));
+        self.frames(3);
+    }
+
     /// Stops the work a pressed button started, so it does not run on after its test.
     fn stop_jobs(&mut self) {
         for job in &self.app().session.jobs {
@@ -175,8 +188,9 @@ fn guarded(what: &str, run: impl FnOnce() -> Vec<String>) -> Vec<String> {
     })
 }
 
-/// Fails once with everything the sweep found.
+/// Fails once with everything the sweep found, the texts that name another app at the end.
 fn report(faults: &[String]) {
+    let faults = [faults.to_vec(), names::found()].concat();
     assert!(faults.is_empty(), "{} faults:\n{}", faults.len(), faults.join("\n"));
 }
 
@@ -267,53 +281,79 @@ fn laptop_space_plays_after_every_dialog() {
 }
 
 #[test]
+fn laptop_tab_reaches_every_control_of_the_dialogs_of_clips_and_the_project() {
+    report(&keys::tab_rounds(&[cases::clips(), cases::project()].concat()));
+}
+
+#[test]
+fn laptop_tab_reaches_every_control_of_the_dialogs_of_media_sequences_and_texts() {
+    report(&keys::tab_rounds(&[cases::media(), cases::sequences(), cases::text()].concat()));
+}
+
+#[test]
+fn laptop_tab_reaches_every_control_of_the_other_dialogs() {
+    report(&keys::tab_rounds(&[cases::effects(), cases::settings(), cases::exports(), cases::prompts()].concat()));
+}
+
+#[test]
+fn laptop_tab_reaches_every_control_of_the_pages() {
+    report(&keys::tab_rounds_of_pages());
+}
+
+#[test]
 fn laptop_keys_on_other_pages_leave_the_timeline_alone() {
     report(&keys::on_other_pages());
 }
 
 #[test]
 fn laptop_panels_of_the_editing_workspace() {
-    report(&workspaces::sweep("Editing"));
+    report(&workspaces::sweep("Editing", &SIZES));
 }
 
 #[test]
 fn laptop_panels_of_the_assembly_workspace() {
-    report(&workspaces::sweep("Assembly"));
+    report(&workspaces::sweep("Assembly", &SIZES));
 }
 
 #[test]
 fn laptop_panels_of_the_vertical_workspace() {
-    report(&workspaces::sweep("Vertical"));
+    report(&workspaces::sweep("Vertical", &SIZES));
 }
 
 #[test]
 fn laptop_panels_of_the_color_workspace() {
-    report(&workspaces::sweep("Color"));
+    report(&workspaces::sweep("Color", &SIZES));
 }
 
 #[test]
 fn laptop_panels_of_the_effects_workspace() {
-    report(&workspaces::sweep("Effects"));
+    report(&workspaces::sweep("Effects", &SIZES));
 }
 
 #[test]
 fn laptop_panels_of_the_audio_workspace() {
-    report(&workspaces::sweep("Audio"));
+    report(&workspaces::sweep("Audio", &SIZES));
+}
+
+/// In two halves, as a title has the most settings of all.
+#[test]
+fn laptop_panels_of_the_captions_and_graphics_workspace() {
+    report(&workspaces::sweep("Captions and Graphics", &SIZES[..2]));
 }
 
 #[test]
-fn laptop_panels_of_the_captions_and_graphics_workspace() {
-    report(&workspaces::sweep("Captions and Graphics"));
+fn laptop_panels_of_the_captions_and_graphics_workspace_on_a_full_hd_screen() {
+    report(&workspaces::sweep("Captions and Graphics", &SIZES[2..]));
 }
 
 #[test]
 fn laptop_panels_of_the_lined_script_workspace() {
-    report(&workspaces::sweep("Lined Script"));
+    report(&workspaces::sweep("Lined Script", &SIZES));
 }
 
 #[test]
 fn laptop_panels_of_the_workspace_with_all_panels() {
-    report(&workspaces::sweep("All Panels"));
+    report(&workspaces::sweep("All Panels", &SIZES));
 }
 
 /// A second line of them takes a third of the picture's height in the workspace the app starts with.
@@ -338,6 +378,16 @@ fn laptop_workspaces_are_all_in_the_sweep() {
 #[test]
 fn laptop_panels_behind_tabs() {
     report(&[workspaces::behind_tabs(SIZES[0]), workspaces::behind_tabs(SIZES[1])].concat());
+}
+
+#[test]
+fn laptop_sections_of_the_panels() {
+    report(&workspaces::opened(SIZES[0]));
+}
+
+#[test]
+fn laptop_sections_of_the_panels_at_125_percent() {
+    report(&workspaces::opened(SIZES[1]));
 }
 
 #[test]
@@ -368,6 +418,11 @@ fn laptop_lists_of_the_panels() {
 #[test]
 fn laptop_lists_of_the_pages() {
     report(&workspaces::lists_of_pages());
+}
+
+#[test]
+fn laptop_names_in_file_windows() {
+    report(&names::in_file_windows());
 }
 
 #[test]
@@ -409,4 +464,10 @@ fn laptop_pictures_of_workspaces() {
 #[ignore = "draws pictures into $NTM_PICTURES for a person to look at"]
 fn laptop_pictures_of_panels() {
     pictures::panels();
+}
+
+#[test]
+#[ignore = "draws pictures into $NTM_PICTURES for a person to look at"]
+fn laptop_pictures_of_opened_sections() {
+    pictures::opened();
 }

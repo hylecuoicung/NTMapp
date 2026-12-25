@@ -28,6 +28,10 @@ const ROW_WIDE: f32 = 40.0;
 const LEAST_ROWS: usize = 3;
 /// The least width of the words in a field that has no room for all of them: about seven letters.
 const LEAST_WORDS: f32 = 44.0;
+/// The buttons that may show only the start of their name. A caption on the Timeline is as wide as its time is long, and
+/// the keys of the drawn keyboard are as narrow as the dialog leaves them; a bar shortens its buttons before it goes on
+/// in a second row (craft-ui's rule), which the script's toolbar does in the narrowest panel.
+const SHORTENED: [&str; 3] = ["timeline.caption.", "shortcuts.key.", "script.import"];
 /// The most wheel turns spent on one control, and on one dialog or panel.
 const TURNS_EACH: usize = 30;
 const TURNS_ALL: usize = 220;
@@ -79,7 +83,7 @@ fn is_line(kind: Kind) -> bool {
 }
 
 /// What holds the rows of a list.
-fn is_list(kind: Kind) -> bool {
+pub fn is_list(kind: Kind) -> bool {
     matches!(kind, Kind::List | Kind::ListBox | Kind::Tree | Kind::TreeGrid | Kind::Table | Kind::Grid | Kind::ListGrid)
 }
 
@@ -284,7 +288,7 @@ impl Look {
     }
 
     /// The fields under `root` that cut what they show, by the texts `written` in the window: a number, or words down to a
-    /// few letters.
+    /// few letters. And the buttons that shorten their words.
     pub fn cut_values(&self, root: NodeKey, frame: Rect, written: &[Written]) -> Vec<String> {
         let least = |field: NodeKey| match self.kind(field)? {
             Kind::SpinButton => Some(f32::INFINITY),
@@ -292,13 +296,29 @@ impl Look {
             _ => None,
         };
         let fields = self.under(root).into_iter().filter(|node| self.whole(*node, frame)).filter_map(|field| Some((field, least(field)?)));
-        fields
-            .flat_map(|(field, least)| {
-                let place = self.full(field);
-                let cut = written.iter().filter(move |text| place.contains(text.shown.center()) && text.is_cut() && text.shown.width() < least);
-                cut.map(move |text| format!("{} cuts its text “{}”", self.describe(field), brief(&text.text)))
-            })
-            .collect()
+        let values = fields.flat_map(|(field, least)| {
+            let place = self.full(field);
+            let cut = written.iter().filter(move |text| place.contains(text.shown.center()) && text.is_cut() && text.shown.width() < least);
+            cut.map(move |text| format!("{} cuts its text “{}”", self.describe(field), brief(&text.text)))
+        });
+        values.chain(self.short_buttons(root, frame, written)).collect()
+    }
+
+    /// The buttons under `root` with an ellipsis for the rest of their name, which craft-ui draws for want of room. The name
+    /// of a file in one may be longer than any button.
+    fn short_buttons(&self, root: NodeKey, frame: Rect, written: &[Written]) -> Vec<String> {
+        let own = |node: &NodeKey| {
+            matches!(self.kind(*node), Some(Kind::Button | Kind::DefaultButton))
+                && !self.name(*node).contains('.')
+                && !SHORTENED.iter().any(|key| self.key(*node).starts_with(key))
+        };
+        let short = |button: NodeKey| {
+            let (place, name) = (self.full(button), self.name(button));
+            let mut texts = written.iter().filter(|text| place.contains(text.shown.center())).map(|text| text.text.as_str());
+            let text = texts.find(|text| *text != name && text.strip_suffix('…').is_some_and(|start| name.starts_with(start)))?;
+            Some(format!("{} says only “{text}”", self.describe(button)))
+        };
+        self.under(root).into_iter().filter(|node| own(node) && self.whole(*node, frame)).filter_map(short).collect()
     }
 
     /// The fields, boxes and drop-down lists that show under `root` with no word of their name written in `frame`.
@@ -540,6 +560,11 @@ pub struct Written {
 }
 
 impl Written {
+    /// The middle of the part that shows.
+    pub fn at(&self) -> Pos2 {
+        self.shown.center()
+    }
+
     /// Whether its view cuts it at a side, or it ends in an ellipsis for want of room.
     fn is_cut(&self) -> bool {
         self.shortened || self.shown.width() < self.letters.width() - ROUNDING
@@ -590,7 +615,8 @@ pub fn crossed_texts(texts: &[Written]) -> Vec<String> {
     crossed
 }
 
-fn brief(text: &str) -> String {
+/// The first words of `text`, for a line in a list of faults.
+pub fn brief(text: &str) -> String {
     let line = text.replace('\n', " ");
     if line.chars().count() > 60 { line.chars().take(59).chain(['…']).collect() } else { line }
 }

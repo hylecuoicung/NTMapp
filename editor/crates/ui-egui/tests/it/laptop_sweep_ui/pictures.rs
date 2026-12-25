@@ -11,12 +11,13 @@ use serde_json::json;
 
 use super::cases::{self, Case};
 use super::look::{crossed_texts, cut_texts, turn_page, written};
-use super::workspaces::fill_panels;
+use super::workspaces::{PAGES, fill_panels, open_all};
 use super::{Laptop, SIZES, Size, guarded};
 use crate::support::{Drive, builder, save_render};
 
 const DRAWN: [Size; 2] = [SIZES[0], SIZES[1]];
-const PAGES: [&str; 3] = ["home", "import", "export"];
+/// The most pictures of one panel with its sections open.
+const OPENED_PAGES: usize = 5;
 
 /// The folder the pictures and notes go to.
 pub fn folder() -> Option<PathBuf> {
@@ -85,15 +86,14 @@ fn dialog(d: &mut Laptop, case: &Case, size: Size, dir: &Path) -> Result<(), Str
     if case.leave(d) { Ok(()) } else { Err(format!("it stays open at {size}")) }
 }
 
-/// Draws each built-in workspace with a clip selected, then the pages.
+/// Draws each built-in workspace with a clip selected, then the pages, then a sequence whose takes an AI app has trimmed.
 pub fn workspaces() {
     let Some(dir) = folder() else { return };
     for size in DRAWN {
         let mut d = Laptop::on(cases::demo, builder().wgpu(), size);
-        let clip = d.video(0);
         for name in dock::WORKSPACES {
             d.workspace(name);
-            d.select(&clip);
+            fill_panels(&mut d, name);
             draw(&mut d, &dir, size, &format!("workspace {name}"));
             let window = d.look().window;
             texts(&d, size, name, window);
@@ -104,6 +104,10 @@ pub fn workspaces() {
             let window = d.look().window;
             texts(&d, size, page, window);
         }
+        let mut d = Laptop::on(cases::demo, builder().wgpu(), size);
+        d.workspace("Captions and Graphics");
+        cases::trim_takes(&mut d);
+        draw(&mut d, &dir, size, "takes trimmed");
     }
 }
 
@@ -124,6 +128,31 @@ pub fn panels() {
                 texts(&d, size, name, frame);
             }
         }
+    }
+}
+
+/// Draws what stands behind the tabs and in the closed sections of the panels and pages, one picture after the other down.
+pub fn opened() {
+    let Some(dir) = folder() else { return };
+    for size in DRAWN {
+        let missing = guarded("the opened sections", || {
+            open_all(size, || builder().wgpu(), &mut |d, part, name, _| {
+                for page in 1..=OPENED_PAGES {
+                    let file = draw(d, &dir, size, &format!("opened {name} {page}"));
+                    let look = d.look();
+                    let Some(root) = part.root(&look) else { break };
+                    let full = look.full(root);
+                    let frame = if full.is_positive() { full } else { look.window };
+                    note_place(&file, frame, size);
+                    texts(d, size, name, frame);
+                    if !turn_page(d, root, frame, -1.0) {
+                        break;
+                    }
+                }
+            });
+            Vec::new()
+        });
+        note("not-drawn.txt", &missing);
     }
 }
 

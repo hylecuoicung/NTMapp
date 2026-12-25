@@ -117,14 +117,19 @@ const CONTEXT: [(&str, fn(&mut Laptop) -> Pos2); 9] = [
 /// The tools that hide others under them: a click picks the tool, and the menu of the others takes a long press.
 const TOOL: &str = "tools.";
 
+/// Whether a click on `node` opens a list or menu. Fields for text and numbers and a bar of tabs have a menu too, under the
+/// right mouse button.
+pub fn opens(look: &Look, node: NodeKey) -> bool {
+    let popup = matches!(look.tree.has_popup_of(node), Some(PopupKind::Menu | PopupKind::Listbox));
+    let clicked = matches!(look.kind(node), Some(Kind::Button | Kind::DefaultButton | Kind::ComboBox));
+    popup && clicked && !look.tree.is_disabled_key(node) && !look.key(node).starts_with(TOOL)
+}
+
 /// The faults of the lists and menus that the drop-down fields and buttons under `root` open with a click.
 pub fn of_the_fields(d: &mut Laptop, root: &dyn Fn(&Look) -> Option<NodeKey>) -> Vec<String> {
     let look = d.look();
-    let opens = |node: &NodeKey| {
-        let popup = matches!(look.tree.has_popup_of(*node), Some(PopupKind::Menu | PopupKind::Listbox));
-        popup && !look.tree.is_disabled_key(*node) && !look.kind(*node).is_some_and(is_menu_item) && !look.key(*node).starts_with(TOOL)
-    };
-    let fields: Vec<u64> = root(&look).map(|root| look.under(root)).unwrap_or_default().iter().filter(|node| opens(node)).map(|node| node.raw()).collect();
+    let fields: Vec<u64> =
+        root(&look).map(|root| look.under(root)).unwrap_or_default().into_iter().filter(|node| opens(&look, *node)).map(NodeKey::raw).collect();
     fields.into_iter().filter_map(|field| of_a_field(d, root, field)).flatten().collect()
 }
 
@@ -190,6 +195,9 @@ fn with_submenus(d: &mut Laptop, click: Click, path: &mut Vec<String>, depth: us
     let mut faults = Vec::new();
     if !look.window.expand(1.0).contains_rect(look.full(node)) {
         faults.push(format!("{at}it lies outside the window, at {}", place(look.full(node))));
+    }
+    if !look.under(node).into_iter().any(|row| is_row_of(&look, menu, row)) {
+        faults.push(format!("{at}it is empty"));
     }
     let deeper = |row: &NodeKey| is_row_of(&look, menu, *row) && look.tree.has_popup_of(*row) == Some(PopupKind::Menu) && !look.tree.is_disabled_key(*row);
     let submenus: Vec<String> = look.under(node).into_iter().filter(deeper).map(|row| look.name(row).to_owned()).collect();

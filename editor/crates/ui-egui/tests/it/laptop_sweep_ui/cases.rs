@@ -7,8 +7,9 @@ use std::time::Duration;
 
 use craft::ui::runtime::egui::access::NodeKey;
 use egui::accesskit::Role as Kind;
-use filmcraft_engine::project::{ItemKind, Label, MediaRef, TrackItem};
+use filmcraft_engine::project::{ItemId, ItemKind, Label, MediaRef, TrackItem};
 use filmcraft_engine::{Job, JobKind, Session};
+use filmcraft_ui_egui::ai_connect::{self, AiApp};
 use filmcraft_ui_egui::dock::PanelKind;
 use filmcraft_ui_egui::state::MonitorChoice;
 use serde_json::{Value, json};
@@ -60,11 +61,27 @@ pub struct Case {
     pub no_enter: Option<&'static str>,
     /// Why Escape does not close it.
     pub no_escape: Option<&'static str>,
+    /// Why Tab does not go round its controls.
+    pub no_tab: Option<&'static str>,
 }
 
 fn case(name: &'static str, mark: &'static str, open: Open) -> Case {
     let panels = matches!(open, Open::By(_));
-    Case { name, mark, open, session: demo, ready: |_| {}, panels, roomy: false, slow: false, live: false, end: |_| {}, no_enter: None, no_escape: None }
+    Case {
+        name,
+        mark,
+        open,
+        session: demo,
+        ready: |_| {},
+        panels,
+        roomy: false,
+        slow: false,
+        live: false,
+        end: |_| {},
+        no_enter: None,
+        no_escape: None,
+        no_tab: None,
+    }
 }
 
 fn menu(name: &'static str, mark: &'static str, command: &'static str) -> Case {
@@ -122,6 +139,11 @@ impl Case {
 
     fn no_escape(mut self, why: &'static str) -> Self {
         self.no_escape = Some(why);
+        self
+    }
+
+    fn no_tab(mut self, why: &'static str) -> Self {
+        self.no_tab = Some(why);
         self
     }
 
@@ -193,6 +215,11 @@ impl Case {
             return dialogs.pop();
         }
         dialogs.into_iter().rfind(|dialog| look.key(*dialog) == self.mark || look.name(*dialog) == self.mark)
+    }
+
+    /// Whether it holds the window until it is answered, as a popover does not.
+    pub fn is_modal(&self, look: &Look) -> bool {
+        self.find(look).is_some_and(|dialog| look.tree.is_modal(dialog))
     }
 
     /// Clicks its way out, or presses Escape in one without; whether it closed.
@@ -318,6 +345,21 @@ fn pick_two(d: &mut Laptop) {
     d.pick(&["Ocean_Sunset.mp4", "Misty_Forest.mp4"]);
 }
 
+/// Gives the first sound clip the words `said`, each with the tenths of the clip where it starts and ends: a sequence has
+/// the words that its clips play.
+fn say(d: &mut Laptop, said: &[(&str, i64, i64)]) {
+    let clip = d.audio(0);
+    let at = |tenths: i64| clip.source_in.0 + clip.duration.0 / 10 * tenths;
+    let words: Vec<Value> = said.iter().map(|(text, from, to)| json!({"text": text, "start": at(*from), "end": at(*to), "speaker": 0})).collect();
+    d.exec("transcript.set", json!({"item": clip.item.0, "transcript": {"language": "en", "words": words}}));
+}
+
+/// Cuts the director's calls out of a take, as an AI app does it: the command has no window of its own, and marks its cuts.
+pub fn trim_takes(d: &mut Laptop) {
+    say(d, &[("Action", 1, 2), ("Ocean", 3, 4), ("waves", 5, 6), ("Cut", 8, 9)]);
+    d.exec("transcript.trimTakes", json!({"marker": "Check the cut"}));
+}
+
 /// The dialogs that change or name clips.
 pub fn clips() -> Vec<Case> {
     vec![
@@ -431,6 +473,16 @@ pub fn media() -> Vec<Case> {
         menu("Make Offline", "makeOffline", "media.makeOffline").on(with_movie).ready(|d| d.pick(&["movie.mov"])),
         menu("Create Proxies", "proxies", "media.createProxies").on(with_movie).ready(|d| d.pick(&["movie.mov"])),
         menu("Link Media", "linkMedia", "media.linkMedia").on(with_missing_media),
+        by("Link Media After a Search", "linkMedia", |d| {
+            d.ok("ui.menu.invoke", json!({"id": "media.linkMedia"}));
+            d.frames(3);
+            let dialog = d.ok("ui.inspect", json!({}))["dialogs"][0]["id"].clone();
+            let folder = d.dir.path().join(CARDS).to_string_lossy().into_owned();
+            d.ok("ui.dialog.set", json!({"dialog": dialog, "field": "folder", "value": folder}));
+            d.click("linkMedia.search");
+        })
+        .on(with_found_media)
+        .panels(false),
         menu("Project Manager", "pm", "file.projectManager"),
         menu("Interpret Footage", "colorDialog", "clip.interpretFootage").ready(pick_footage),
         menu("Source Settings", "sourceSettings", "clip.sourceSettings").on(with_movie).ready(|d| d.pick(&["movie.mov"])),
@@ -472,6 +524,19 @@ fn with_missing_media(dir: &Path) -> Session {
     }
     session.project = Arc::new(project);
     session
+}
+
+/// The folder of the found files, in that of the case.
+const CARDS: &str = "Cards";
+
+/// The same project, with files of the first clip's name on eight cards.
+fn with_found_media(dir: &Path) -> Session {
+    for n in 1..=8 {
+        let card = dir.join(CARDS).join(format!("Card {n}, Wedding in the Old Town, Second Camera"));
+        std::fs::create_dir_all(&card).unwrap();
+        std::fs::write(card.join("A001_C001_1224AB.mov"), "not a movie").unwrap();
+    }
+    with_missing_media(dir)
 }
 
 /// The dialogs of sequences, tracks and several cameras.
@@ -527,14 +592,7 @@ pub fn text() -> Vec<Case> {
             d.frames(3);
         })
         .panels(false),
-        menu("Transcript Export", "transcriptExport", "transcript.export").ready(|d| {
-            // a sequence has the words that its clips play
-            let clip = d.audio(0);
-            let at = |tenths: i64| clip.source_in.0 + filmcraft_time::TICKS_PER_SECOND / 10 * tenths;
-            let word = |text: &str, from, to| json!({"text": text, "start": at(from), "end": at(to), "speaker": 0});
-            let words = [word("Ocean", 1, 4), word("waves", 5, 9)];
-            d.exec("transcript.set", json!({"item": clip.item.0, "transcript": {"language": "en", "words": words}}));
-        }),
+        menu("Transcript Export", "transcriptExport", "transcript.export").ready(|d| say(d, &[("Ocean", 1, 4), ("waves", 5, 9)])),
         by("Text Properties", "graphics.textProperties", |d| d.click("graphics.textProperties"))
             .ready(|d| {
                 d.workspace("Captions and Graphics");
@@ -543,11 +601,13 @@ pub fn text() -> Vec<Case> {
             })
             .roomy(),
         // it hangs from its well, and goes when that is out of view: so not in a window that gets small after it is open
-        by("Fill Color of a Title", "", |d| click_in(d, PanelKind::EssentialGraphics, "graphics.prop.fill_color")).ready(|d| {
-            d.workspace("Captions and Graphics");
-            select_title(d);
-            d.frames(4);
-        }),
+        by("Fill Color of a Title", "", |d| click_in(d, PanelKind::EssentialGraphics, "graphics.prop.fill_color"))
+            .ready(|d| {
+                d.workspace("Captions and Graphics");
+                select_title(d);
+                d.frames(4);
+            })
+            .live(),
         menu("Export as Graphics Template", "exportTemplate", "file.exportGraphicsTemplate").ready(select_title),
         menu("Replace Fonts", "replaceFonts", "file.replaceFonts").ready(select_title),
         menu("Add Flash Cue Marker", "flashCue", "markers.addFlashCue"),
@@ -761,10 +821,21 @@ pub fn exports() -> Vec<Case> {
             let folder = d.path("blocker");
             ready_to_export(d, &folder);
         }),
+        by("Export With Offline Media", "export.offline", |d| d.click("export.button")).ready(lost_sounds),
+        by("Exported With Offline Media", "export.notes", |d| {
+            d.click("export.button");
+            d.press("Enter");
+        })
+        .ready(|d| {
+            lost_sounds(d);
+            // written by the case before: it would ask about that first
+            let _ = std::fs::remove_file(d.path("cut.wav"));
+        }),
         by("Export in Progress", "Exporting", start_export)
             .end(end_exports)
             .no_enter("its one button stops the export, which takes a click (job_dialog_ui.rs)")
-            .no_escape("Escape does not stop an export (job_dialog_ui.rs)"),
+            .no_escape("Escape does not stop an export (job_dialog_ui.rs)")
+            .no_tab("the keys are held back while a file is written (job_dialog_ui.rs)"),
         by("Quit While Exporting", "Quit while exporting?", |d| {
             start_export(d);
             close_window(d);
@@ -795,6 +866,30 @@ fn end_exports(d: &mut Laptop) {
 fn close_window(d: &mut Laptop) {
     d.harness.input_mut().viewports.entry(egui::ViewportId::ROOT).or_default().events.push(egui::ViewportEvent::Close);
     d.frames(4);
+}
+
+/// The Export page set to the start of the sequence, where twelve sounds have lost their files.
+fn lost_sounds(d: &mut Laptop) {
+    const SOUNDS: usize = 12;
+    if !d.app().session.project.items.values().any(|item| item.name.starts_with("Speech")) {
+        let folder = d.dir.path().join("Wedding of Linh and Minh, second recorder");
+        std::fs::create_dir_all(&folder).unwrap();
+        let files: Vec<_> = (1..=SOUNDS).map(|n| folder.join(format!("Speech {n:02}.wav"))).collect();
+        d.exec("file.exportMedia", json!({"path": files[0], "format": "wav", "range": "custom", "startSeconds": 0, "endSeconds": 0.4, "wait": true}));
+        for file in &files[1..] {
+            std::fs::copy(&files[0], file).unwrap();
+        }
+        let items = d.exec("file.import", json!({"paths": files}))["items"].as_array().unwrap().clone();
+        for (at, item) in items.iter().map(|item| item.as_u64().unwrap()).enumerate() {
+            d.exec("timeline.place", json!({"item": item, "time": i64::try_from(at).unwrap() * filmcraft_time::TICKS_PER_SECOND / 5}));
+            d.app().session.media.remove(ItemId(item));
+        }
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+    let folder = d.dir.path().to_string_lossy().into_owned();
+    ready_to_export(d, &folder);
+    d.ok("ui.set", json!({"export": {"customEnd": 0.2 * SOUNDS as f64}}));
+    d.frames(3);
 }
 
 /// The Export page set to write a short sound file `cut.wav` into `folder`.
@@ -834,12 +929,16 @@ pub fn prompts() -> Vec<Case> {
             d.app().ui.failed_link = Some(filmcraft_ui_egui::links::FailedLink { url, error: "no program is set to open web pages".into() });
             d.frames(3);
         }),
+        // all that it may have to say: one app is connected, the settings of the next are damaged, those of the last are held
         told("AI Apps Connected", "aiConnect", |d| {
-            let broken = vec![("C:\\Users\\Linh\\AppData\\Roaming\\Example\\config.json".into(), "line 4 is not valid JSON".into())];
-            let report = filmcraft_ui_egui::ai_connect::Report {
+            let home = "C:\\Users\\Linh\\AppData\\Roaming";
+            let report = ai_connect::Report {
                 server: "pixel-digital-editor".into(),
-                cli: "C:\\Program Files\\Pixel Digital Editor\\filmcraft-cli.exe".into(),
-                broken,
+                cli: "C:\\Program Files\\Pixel Digital Editor\\pixeldigital-editor-cli.exe".into(),
+                connected: vec![ai_connect::Connected { app: AiApp::Claude, path: format!("{home}\\Claude\\claude_desktop_config.json") }],
+                removed: vec!["pixel-digital-editor-2".into()],
+                broken: vec![(format!("{home}\\Codex\\config.toml"), "line 4 is not valid TOML".into())],
+                failed: vec![ai_connect::Failed { app: AiApp::Cursor, path: format!("{home}\\Cursor\\mcp.json"), why: "it is open in another program".into() }],
                 ..Default::default()
             };
             d.app().ui.ai_connect = Some(report);
@@ -849,7 +948,13 @@ pub fn prompts() -> Vec<Case> {
         told("Up to Date", "", |d| update(d, &json!({"status": "upToDate"}))),
         told("Update Check Failed", "", |d| update(d, &json!({"status": "failed", "detail": "the server did not answer within 30 seconds"}))),
         told("Update Installed", "", |d| update(d, &json!({"status": "updated", "detail": "99.0.0"}))),
-        told("Update Not Installed", "", |d| update(d, &json!({"status": "installFailed", "detail": "the installer stopped with code 1603."}))),
+        told("Update Not Installed", "updateInstall", |d| {
+            let why =
+                "The installer finished, but this copy is still 0.21.10, not 99.0.0. The log is at C:\\Users\\Linh\\AppData\\Local\\Temp\\update\\log.txt";
+            update(d, &json!({"status": "installFailed", "detail": why}));
+        }),
+        told("Update Waits for a Save", "updateInstall", |d| update(d, &json!({"status": "saveFirst"}))),
+        told("Update Installs After the Exit", "updateInstall", |d| update(d, &json!({"status": "closing"}))),
         told("Update Offered", "", |d| update(d, &json!({"available": {"version": "99.0.0"}}))).no_enter("its default downloads and installs"),
     ]
 }
@@ -860,9 +965,8 @@ fn update(d: &mut Laptop, updater: &Value) {
     d.frames(3);
 }
 
-/// Menu commands that have a `…` and no dialog of the app's own to check.
-const ELSEWHERE: [&str; 34] = [
-    // the system's own file windows
+/// Menu commands with a `…` that open one of the system's own file windows; [`super::names`] reads what is written there.
+pub const FILE_WINDOWS: [&str; 18] = [
     "file.open",
     "file.saveAs",
     "file.saveCopy",
@@ -881,6 +985,10 @@ const ELSEWHERE: [&str; 34] = [
     "graphics.template.install",
     "media.attachProxies",
     "media.reconnectFullRes",
+];
+
+/// Menu commands that have a `…` and no dialog of the app's own to check.
+const ELSEWHERE: [&str; 16] = [
     // the Export page, which `workspaces::pages` looks at
     "file.exportMedia",
     // the same dialog as `file.exportGraphicsTemplate`
@@ -912,6 +1020,7 @@ pub fn missing() -> Vec<String> {
         .concat()
         .iter()
         .filter_map(Case::command)
+        .chain(FILE_WINDOWS)
         .chain(ELSEWHERE)
         .chain(filmcraft_ui_egui::links::commands().iter().map(|link| link.id))
         .collect();
