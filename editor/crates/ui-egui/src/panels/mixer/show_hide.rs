@@ -57,7 +57,9 @@ pub(crate) fn popover(app: &mut FilmcraftApp, ui: &mut egui::Ui, opener: &egui::
             if Button::new(tl!("Show All")).automation_key("mixer.showHide.all").show(ui).clicked() {
                 ui_state.mixer_hidden.clear();
             }
-            done = Button::new(tl!("OK")).automation_key("mixer.showHide.ok").default_stop().show(ui).clicked();
+            let ok = Button::new(tl!("OK")).automation_key("mixer.showHide.ok").default_stop().show(ui);
+            crate::app::dialog_keys::popover_ok(&ok);
+            done = ok.clicked();
         });
     });
     if done {

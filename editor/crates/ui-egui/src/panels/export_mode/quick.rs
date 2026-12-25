@@ -184,14 +184,15 @@ pub fn quick_export(app: &mut FilmcraftApp, ui: &mut egui::Ui, opener: &egui::Re
         Text::new(tlf!("Estimated file size: {size}", size = est.as_deref().unwrap_or("–"))).shade(Shade::Muted).show(ui);
         Row::new().fill_width().align(RowAlign::End).show(ui, |ui, _| {
             // Production's Export was a round-ended accent pill, 88 points across.
-            go |= Button::new(tl!("Export"))
+            let export = Button::new(tl!("Export"))
                 .enabled(!busy)
                 .variant(craft::ui::buttons::PILL_ACCEPT)
                 .least_width(craft::ui::contract::LeastWidth::Points(88))
                 .automation_key("quickExport.go")
                 .default_stop()
-                .show(ui)
-                .clicked();
+                .show(ui);
+            crate::app::dialog_keys::popover_ok(&export);
+            go |= export.clicked();
         });
     });
     go |= shown.output.closed == Some(CloseReason::Enter);

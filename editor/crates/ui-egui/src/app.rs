@@ -6,7 +6,7 @@ use super::*;
 
 pub(crate) mod clicked_keys;
 pub(crate) mod control;
-mod dialog_keys;
+pub(crate) mod dialog_keys;
 mod files;
 mod frame;
 mod gpu;

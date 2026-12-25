@@ -138,6 +138,7 @@ fn enter_is_ok_in_show_or_hide_tracks() {
         d.tap(Key::Enter);
         assert!(!d.has("mixer.showHide.ok"), "one Enter is OK after a click on {clicked:?}");
         assert_eq!(d.app().ui.mixer_hidden, hidden);
+        assert!(d.app().session.jobs.is_empty(), "and only that: it renders no preview");
     }
 }
 
