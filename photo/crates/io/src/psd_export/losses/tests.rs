@@ -175,6 +175,39 @@ fn type_in_a_shape_stays_type_and_is_no_loss() {
     assert!(lost(&doc).is_empty(), "{:?}", lost(&doc));
 }
 
+/// NTMapp: a `.pcraft` a smart object embeds is written by the same writer, so what it leaves out there is lost too.
+#[test]
+fn a_stack_mode_inside_a_smart_object_is_lost() {
+    let blur = || filtered(filter("filter.blur.gaussianBlur", json!({"radius": 2.0}), BlendMode::Normal));
+    let inside = |layer: Layer, name: &str| {
+        let mut contents = document();
+        contents.layers.push(Layer::group("Group", vec![layer]));
+        let bytes = photocraft_format::save_to_bytes(&contents, &Default::default()).unwrap();
+        let source = SmartSource::Embedded { file_name: format!("{name}.pcraft"), bytes: Arc::new(bytes) };
+        Layer::new(name, LayerContent::Smart(SmartObject::new(source, Affine::IDENTITY, Some(photocraft_doc::Surface::new(contents.pixel_format())))))
+    };
+    let of = |layer: Layer| {
+        let mut doc = document();
+        doc.layers.push(layer);
+        lost(&doc)
+    };
+    assert!(of(inside(inside(blur(), "Middle"), "Outer")).is_empty(), "an ordinary one keeps everything");
+    let mut stacked = blur();
+    let LayerContent::Smart(sm) = &mut stacked.content else { panic!("made as a smart object") };
+    sm.stack_mode = Some(photocraft_doc::StackMode::Median);
+    assert_eq!(of(inside(stacked.clone(), "Outer")), [r#"smart object "Outer": layer "Art": its Stack Mode"#]);
+    assert_eq!(of(inside(inside(stacked, "Middle"), "Outer")), [r#"smart object "Outer": smart object "Middle": layer "Art": its Stack Mode"#]);
+
+    let mut contents = document();
+    let name = Layer::raster("Name", contents.pixel_format());
+    contents.variables.defs.push(photocraft_doc::VariableDef { name: "shown".into(), layer: name.id, kind: photocraft_doc::VarKind::Visibility });
+    contents.layers.push(name);
+    let bytes = photocraft_format::save_to_bytes(&contents, &Default::default()).unwrap();
+    let source = SmartSource::Embedded { file_name: "Card.pcraft".into(), bytes: Arc::new(bytes) };
+    let card = Layer::new("Card", LayerContent::Smart(SmartObject::new(source, Affine::IDENTITY, None)));
+    assert_eq!(of(card), [r#"smart object "Card": the variables and data sets"#]);
+}
+
 /// NTMapp: a save that becomes the document's own file fails when a linked file is gone, also one inside another smart
 /// object; a copy writes the layer's pixels and says so.
 #[test]

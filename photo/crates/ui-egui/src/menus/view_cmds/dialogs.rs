@@ -1832,7 +1832,10 @@ pub(crate) fn write_copy(app: &mut PhotocraftApp, doc: &photocraft_doc::Document
     let settings = choices.apply(app.save_settings());
     crate::app::ensure_memory_to_save(doc, path)?;
     let export = app.services.export.as_ref().ok_or("no exporter configured")?;
-    let (bytes, warnings) = export(doc, path, &settings)?;
+    let (bytes, mut warnings) = export(doc, path, &settings)?;
+    // NTMapp: what the copy lacks without the writer saying so.
+    warnings
+        .extend(crate::app::unsaid_losses(doc, path, &settings).into_iter().map(|lost| crate::i18n::fmt(tl!("not in the file: {lost}"), &[("lost", &lost)])));
     let write = app.services.write.as_mut().ok_or("no writer configured")?;
     write(path, &bytes)?;
     app.detach_others_from_file(path, doc.id);

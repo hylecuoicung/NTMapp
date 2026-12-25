@@ -428,7 +428,11 @@ fn invoke_file_commands(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, 
                             crate::disk_change_prompt::intercept(app, doc, &path, false, crate::FormatChoices::default())
                                 .unwrap_or_else(|| app.save_in_place(path, crate::FormatChoices::default()))
                         }
-                        Some((false, path, d)) if photocraft_engine::file_cmds::saves_in_place(&path) => {
+                        // NTMapp: also a TIFF with layers, the only other format with losses.
+                        Some((false, path, d))
+                            if photocraft_engine::file_cmds::saves_in_place(&path)
+                                || (crate::services::plain_raster(&d.doc).is_none() && !photocraft_engine::file_cmds::losses_at(&d.doc, &path).is_empty()) =>
+                        {
                             // Its own file is layered but can't hold what the document has now.
                             let losses = photocraft_engine::file_cmds::losses_at(&d.doc, &path);
                             let name = crate::file_open::display_name(&path);

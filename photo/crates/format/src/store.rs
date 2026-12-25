@@ -417,6 +417,11 @@ impl Fetch for LoadFetch<'_> {
     }
 }
 
+/// The blob `hash` of `src`, within the default load limits.
+pub(crate) fn read_blob(src: &dyn ByteSource, hash: &str) -> Result<Arc<Vec<u8>>> {
+    LoadFetch { src, opts: LoadOptions::default(), total: 0, blobs: HashMap::new() }.blob(hash)
+}
+
 /// Refuses a declared canvas outside `opts`' budget before anything is decoded for it (#2935).
 fn admit_canvas(size: photocraft_geom::Size, opts: &LoadOptions) -> Result<()> {
     let (w, h) = (size.width, size.height);
