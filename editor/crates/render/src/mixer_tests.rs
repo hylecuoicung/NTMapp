@@ -972,6 +972,28 @@ fn stretched_clip(id: u64, speed: f64, reverse: bool) -> filmcraft_project::Trac
     item
 }
 
+/// NTMapp: DeNoise works from the head of a clip on (upstream issue #6673), and a voice that starts
+/// there stays as loud.
+#[test]
+fn denoise_reduces_the_noise_right_after_a_cut() {
+    const SR: i64 = 48_000;
+    let mut item = stretched_clip(0x6673_0001, 1.0, false);
+    let mut denoise = filmcraft_project::find_effect("denoise").unwrap().instance();
+    denoise.params.insert("amount".into(), filmcraft_project::Param::new(filmcraft_project::ParamValue::Float(50.0)));
+    item.effects.push(denoise);
+    // timeline samples: the clip plays from 1 s to 3 s, and its voice from 1.5 s on
+    let sound = |x: i64| match x {
+        _ if !(SR..3 * SR).contains(&x) => 0.0,
+        _ => noise_at(0, x) * 0.02 + if x >= SR * 3 / 2 { 0.3 * (x as f32 * 0.131).sin() } else { 0.0 },
+    };
+    let read = |x0: i64, len: usize| vec![(x0..x0 + len as i64).map(sound).collect::<Vec<f32>>(); 2];
+    let level = |x: &[f32]| (x.iter().map(|v| v * v).sum::<f32>() / x.len() as f32).sqrt();
+    let (out, raw) = (crate::audio_fx::process(&item, SR, 48_000, 48_000, &read), read(SR, 48_000));
+    let change = |span: std::ops::Range<usize>| 20.0 * (level(&out[0][span.clone()]) / level(&raw[0][span])).log10();
+    assert!(change(2_400..19_200) < -10.0, "the noise changed by {} dB only", change(2_400..19_200));
+    assert!(change(28_800..48_000).abs() < 1.0, "the voice changed by {} dB", change(28_800..48_000));
+}
+
 /// Timeline samples `[a0, a0 + total)` of `item` read with `stretch::read` in blocks of `block`.
 fn stretched(item: &filmcraft_project::TrackItem, src: &dyn Fn(i64, usize) -> Option<AudioBuffer>, a0: i64, total: usize, block: usize) -> Vec<Vec<f32>> {
     let mut out = vec![Vec::new(), Vec::new()];
