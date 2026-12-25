@@ -427,6 +427,9 @@ pub struct FilmcraftApp {
     pub(crate) program_shown: Option<FrameKey>,
     /// A panic in the UI pass, shown in an error window until dismissed.
     pub ui_error: Option<String>,
+    /// NTMapp: Continue was pressed and no pass has worked since: a panel that fails on every pass doesn't ask on every
+    /// pass, so the rest of the window stays usable.
+    error_answered: bool,
     /// The window runs in a fallback graphics mode (set by the desktop host): a notice with a
     /// button back to the default mode (see [`graphics_notice`]).
     pub graphics_notice: Option<graphics_notice::GraphicsNotice>,

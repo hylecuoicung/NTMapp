@@ -65,3 +65,15 @@ fn the_error_prompt_keys_its_answers() {
     Drive::click(&mut d, "error.dismiss");
     assert!(d.app().ui_error.is_none(), "Continue clears the error");
 }
+
+/// NTMapp: Continue answers one error; the next one is shown again.
+#[test]
+fn an_error_after_continue_is_shown_too() {
+    let mut d = Driver::demo();
+    for error in ["a panel failed", "another panel failed"] {
+        d.app().ui_error = Some(error.into());
+        d.frames(3);
+        assert!(d.has("error.save"), "{error}: the prompt shows: {:?}", d.ids("error"));
+        Drive::click(&mut d, "error.dismiss");
+    }
+}

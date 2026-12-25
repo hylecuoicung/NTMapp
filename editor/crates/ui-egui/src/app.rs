@@ -140,6 +140,7 @@ impl FilmcraftApp {
             monitor_asked: HashMap::new(),
             program_shown: None,
             ui_error: None,
+            error_answered: false,
             graphics_notice: None,
             notice: None,
             shortcuts_notice: None,
@@ -500,6 +501,9 @@ impl FilmcraftApp {
             let raised = payload.downcast_ref::<String>().cloned();
             self.ui_error = Some(craft::platform::logs::crash::take_last().or(raised).unwrap_or_else(|| "unknown error".into()));
             self.playback.playing = false;
+        } else {
+            // NTMapp: the window works again, so the next error asks
+            self.error_answered = false;
         }
         // Leaving Lined Script leaves Help's practice; its session goes once no example shows in Source either.
         if !ctx.will_discard() {
