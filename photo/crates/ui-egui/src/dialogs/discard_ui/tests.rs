@@ -756,6 +756,14 @@ mod dds_tests;
 #[path = "tests/jpeg_tests.rs"]
 mod jpeg_tests;
 
+// NTMapp: from upstream #29044.
+#[path = "tests/contents_tests.rs"]
+mod contents_tests;
+
+// NTMapp:
+#[path = "tests/disk_change_tests.rs"]
+mod disk_change_tests;
+
 /// One frame with the window's close button pressed; the commands the close path sent.
 fn window_close_commands(app: &mut PhotocraftApp) -> Vec<egui::ViewportCommand> {
     let mut info = egui::ViewportInfo::default();

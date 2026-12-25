@@ -949,7 +949,20 @@ fn layer_via(s: &mut Session, cut: bool) -> Result<Value> {
 
 fn merge_visible(s: &mut Session) -> Result<Value> {
     s.edit("Merge Visible", |doc, active| {
-        let visible: Vec<usize> = doc.layers.iter().enumerate().filter(|(_, l)| l.visible).map(|(i, _)| i).collect();
+        // NTMapp: a clipped layer shows only while the base it clips to does. With that eye off it stays in the stack
+        // with its base: merged without it, a photo clipped to a hidden frame covered the whole picture.
+        let mut base_shown = true;
+        let shown: Vec<bool> = doc
+            .layers
+            .iter()
+            .map(|l| {
+                if !l.clipped {
+                    base_shown = l.visible;
+                }
+                l.visible && base_shown
+            })
+            .collect();
+        let visible: Vec<usize> = shown.iter().enumerate().filter(|(_, on)| **on).map(|(i, _)| i).collect();
         if visible.len() < 2 && !visible.iter().any(|i| doc.layers[*i].is_group()) {
             return Err(EngineError::Other("there are not enough visible layers to merge".into()));
         }
@@ -958,7 +971,8 @@ fn merge_visible(s: &mut Session) -> Result<Value> {
         let is_background = lowest == 0 && doc.is_background(base.id);
         // Composite of visible layers only (hidden ones stay where they are).
         let mut solo = doc.clone();
-        solo.layers.retain(|l| l.visible);
+        let mut on = shown.iter();
+        solo.layers.retain(|_| on.next().is_some_and(|on| *on));
         let fmt = doc.pixel_format();
         let fmt = if is_background { fmt } else { PixelFormat::new(fmt.mode, fmt.sample, true) };
         let mut merged = Layer::raster(base.name.clone(), fmt);
@@ -970,10 +984,10 @@ fn merge_visible(s: &mut Session) -> Result<Value> {
         *crate::pixels_mut(&mut merged)? = crate::pixels::composite_layers(&solo, fmt, is_background.then_some([1.0, 1.0, 1.0]));
         let mid = merged.id;
         let mut out = Vec::with_capacity(doc.layers.len());
-        for (i, l) in doc.layers.drain(..).enumerate() {
+        for (i, (l, on)) in doc.layers.drain(..).zip(&shown).enumerate() {
             if i == lowest {
                 out.push(merged.clone());
-            } else if !l.visible {
+            } else if !on {
                 out.push(l);
             }
         }

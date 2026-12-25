@@ -44,9 +44,10 @@ Imported filters keep their original descriptor in `params.__cameraRawPsd`. Unch
 including the exact stored exposure double, are preserved; editing patches only changed mapped
 fields. The template survives `.pcraft`, undo and reopening the Camera Raw dialog. Descriptors
 with unrecognized processing fields remain `psd.unsupportedFilter`: their data survives a PSD
-save, but their settings cannot be edited or re-rendered by PhotoCraft. Non-default PhotoCraft
-settings without a verified PSD mapping cause the existing export warning and omission of that
-filter; they are never silently written as default Camera Raw settings.
+save, but their settings cannot be edited or re-rendered by PhotoCraft. A filter with non-default
+PhotoCraft settings without a verified PSD mapping is left out of Photoshop's list and kept in our
+own layer block, as [masks](camera-raw-masks.md#psd) are; such settings are never silently written
+as default Camera Raw settings.
 
 Active manual lens distortion/vignetting, luminance-noise contrast, color-noise smoothness,
 post-crop vignette style (`PCVS`, still unverified) and highlights, RAW Kelvin white balance,
