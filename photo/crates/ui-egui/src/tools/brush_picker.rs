@@ -17,6 +17,7 @@ use craft::ui::choice::Checkbox;
 use craft::ui::contract::{Bind, MemoProps, MemoView, Outbox, Props as _, SaveKey, Show as _, TooltipSpec, Tracked, bind_tracked, tooltip};
 use craft::ui::patterns::presets::PresetSource;
 use craft::ui::runtime::env::Env;
+use craft::ui::runtime::{keys, overlay};
 use craft::ui::text::RangeAlert;
 use photocraft_engine::BrushSettings;
 use photocraft_engine::paint::{BrushPreset, MAX_BRUSH_SIZE, TipShape};
@@ -81,7 +82,6 @@ impl<'a> PickerInput<'a> {
             .max_diameter(f64::from(MAX_BRUSH_SIZE))
             .import()
             .gear_rows(gear_rows)
-            .resizable(SaveKey::new("photocraft.brush_picker"))
             .tip(tip_paint(self.tip, (self.face.hardness, self.face.angle, self.face.roundness)))
             .recent_source(&self.recent)
     }
@@ -290,13 +290,32 @@ fn canvas_view(props: &mut CanvasProps<'_>, ui: &mut egui::Ui) {
     let mut open = true;
     let mut compact = props.compact.map(|(tool, brush, tolerance)| CompactRows::new(tool, brush, tolerance));
     let mut input = PickerInput::new(props.presets, props.tip, props.face, props.current.clone(), props.state.parts);
-    let picker = input.picker(bind_tracked!(props.state)).open_at(egui::pos2(props.at[0], props.at[1]), Bind::bound(&mut open));
+    // NTMapp: only this form has a grip. The field's popover hangs from the options bar, whose endless width the library
+    // measured a resized picker in: a drag of its grip, or just opening it at a saved size, closed the program (upstream
+    // #26320, whose fix is in the library).
+    let picker = input.picker(bind_tracked!(props.state)).resizable(SaveKey::new("photocraft.brush_picker"));
+    let picker = picker.open_at(egui::pos2(props.at[0], props.at[1]), Bind::bound(&mut open));
     let out = with_rows(picker, compact.as_mut()).show(ui);
+    close_on_enter(ui, &out, compact.as_ref());
     let keys = if out.picks.is_empty() { Vec::new() } else { input.keys(ui) };
     // The popover writes its binding when it closes. Its output reports it closed in a run that shows no layer (the
     // view's measuring run) too, so that is no close.
     let closed = !open;
     props.out.send(CanvasEvent { out, keys, compact, closed });
+}
+
+/// NTMapp: Enter that entered a value of the open picker closes it, as upstream #22949 does through a library option our
+/// revision lacks. Not under a range alert, whose value is still to be corrected, and not while the gear menu is open.
+fn close_on_enter(ui: &egui::Ui, out: &BrushPresetPickerOutput<BrushKey>, rows: Option<&CompactRows>) {
+    let ctx = ui.ctx();
+    if out.open
+        && out.out_of_range.is_none()
+        && rows.is_none_or(|rows| rows.out_of_range.is_none())
+        && let [(picker, ..)] = overlay::open_popups(ctx).as_slice()
+        && keys::take_submit(ctx)
+    {
+        overlay::request_close(ctx, *picker, overlay::CloseReason::Enter);
+    }
 }
 
 /// `picker` in its compact form with `rows` under the head, or as it is without them.
@@ -367,6 +386,7 @@ fn field_view(props: &mut FieldProps<'_>, ui: &mut egui::Ui) {
     let picker = input.picker(bind_tracked!(props.state)).enabled(props.enabled);
     let picker = if props.size_and_hardness { picker.compact(true) } else { picker };
     let out = with_rows(picker, compact.as_mut()).show(ui);
+    close_on_enter(ui, &out, compact.as_ref());
     if props.clone_stamp && !out.open {
         let face = &out.response;
         let at = face.hover_pos().or_else(|| face.has_focus().then(|| face.rect.center()));
