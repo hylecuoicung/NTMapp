@@ -770,6 +770,15 @@ impl Surface {
         self.tiles.values().try_for_each(|t| t.scratch_health())
     }
 
+    // NTMapp: see `Document::reread_unreadable`.
+    /// [`Surface::scratch_health`] after another try to read the tiles that could not be read.
+    pub fn reread_unreadable(&self) -> Result<(), String> {
+        if !spill::any_failed() {
+            return Ok(());
+        }
+        self.tiles.values().filter(|t| t.scratch_health().is_err()).try_for_each(|t| t.try_bytes().map(drop))
+    }
+
     /// [`Surface::scratch_health`] for the tiles overlapping `r` only.
     pub fn region_health(&self, r: Rect) -> Result<(), String> {
         if !spill::any_failed() {

@@ -85,12 +85,17 @@ impl Spilled {
         self.damaged = Some((file, good));
     }
 
-    /// The scratch file reads again, and so does every tile of the document.
-    fn mend(&mut self) {
+    /// The scratch file reads again; nothing has read a tile yet.
+    fn repair(&mut self) {
         let (mut file, good) = self.damaged.take().expect("damaged");
         file.seek(SeekFrom::Start(0)).unwrap();
         file.write_all(&good).unwrap();
         file.sync_all().unwrap();
+    }
+
+    /// The scratch file reads again, and so does every tile of the document.
+    fn mend(&mut self) {
+        self.repair();
         let doc = &self.session.active().unwrap().doc;
         for surface in doc.layers.iter().filter_map(Layer::surface).chain(&doc.selection) {
             for (_, tile) in surface.tiles() {
@@ -170,7 +175,55 @@ fn exports_from_a_flattened_copy_refuse_unreadable_pixels() {
         let path = t.out(&file);
         results.push(t.refuses("file.export.saveForWebLegacy", &json!({"path": path, "format": format}), &file));
     }
+    // A page that is printed, here to a PDF.
+    let path = t.out("page.pdf");
+    results.push(t.refuses("file.print", &json!({"output": path, "send": false}), "page.pdf"));
     all_refused(results);
+}
+
+/// Pictures and snapshots made from a flattened copy inside the app.
+#[test]
+fn merged_copies_refuse_unreadable_pixels() {
+    let mut t = Spilled::new("merged", ColorMode::Rgb);
+    let snapshots = t.session.active().unwrap().snapshots().len();
+    t.damage();
+    let merged = t.session.execute("history.newSnapshot", json!({"from": "mergedLayers"}));
+    assert_eq!((merged.is_err(), t.session.active().unwrap().snapshots().len()), (true, snapshots));
+    t.mend();
+    t.damage();
+    let error = t.session.execute("file.automate.cropAndStraightenPhotos", json!({})).unwrap_err().to_string();
+    assert!(error.contains("scratch read failed"), "{error}");
+    t.mend();
+    t.session.execute("history.newSnapshot", json!({"from": "mergedLayers"})).unwrap();
+}
+
+/// A failure that has passed (memory was short, the disk was busy) no longer blocks the document,
+/// also when nothing has drawn the tiles since: the next save writes the file, the next edit is made.
+#[test]
+fn a_document_that_reads_again_is_saved_and_edited_again() {
+    let mut t = Spilled::new("passed", ColorMode::Rgb);
+    let doc = t.session.active().unwrap().doc.clone();
+    for ext in ["psd", "pcraft", "png"] {
+        let path = t.out(&format!("copy.{ext}"));
+        t.damage();
+        assert!(t.session.execute("file.saveACopy", json!({"path": path})).is_err(), "{ext}");
+        assert!(doc.scratch_health().is_err(), "{ext}");
+        t.repair();
+        t.session.execute("file.saveACopy", json!({"path": path})).unwrap_or_else(|e| panic!("{ext} once the disk reads again: {e}"));
+        assert!(std::fs::metadata(&path).unwrap().len() > 0);
+    }
+    let stroke = json!({"points": [[300, 60, 1], [345, 120, 1]], "size": 24, "color": "#ff0000", "seed": 5});
+    t.session.execute("paint.stroke", stroke.clone()).unwrap();
+    let want = t.pixels();
+    assert!(t.session.undo());
+    t.damage();
+    assert!(t.session.execute("paint.stroke", stroke.clone()).is_err());
+    // This one is begun while the tiles still count as unreadable.
+    let live = LiveStroke::begin(&t.session, &stroke).unwrap();
+    t.repair();
+    t.session.offer_live_stroke(live).unwrap();
+    t.session.execute("paint.stroke", stroke).unwrap();
+    assert!(t.pixels() == want, "the stroke is drawn on the picture's own pixels");
 }
 
 #[test]
