@@ -393,6 +393,8 @@ impl SourceProvider for Noting<'_> {
     fn source(&self, item: ItemId) -> Option<SharedSource> {
         self.most.fetch_max(rayon::current_num_threads(), Ordering::SeqCst);
         self.threads.lock().unwrap().insert(std::thread::current().id());
+        // NTMapp: long enough for the other threads to wake up and ask too, which takes a while on Windows
+        std::thread::sleep(std::time::Duration::from_millis(2));
         self.inner.source(item)
     }
 }

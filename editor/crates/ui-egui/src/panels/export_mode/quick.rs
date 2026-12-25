@@ -199,8 +199,9 @@ pub fn quick_export(app: &mut FilmcraftApp, ui: &mut egui::Ui, opener: &egui::Re
         app.pick_ui(request, |app, picked| {
             if let Some(path) = picked.first_path() {
                 app.ui.export.quick_path = path.to_string_lossy().to_string();
-                // NTMapp: the dialog asked before it gave the name of a file that is there
-                app.ui.export.started.asked = Some(app.ui.export.quick_path.clone());
+                // NTMapp: the dialog asked before it gave the name of a file that is there, spelled as the
+                // export will spell it
+                app.ui.export.started.asked = path.exists().then(|| filmcraft_engine::export_tools::expand_home(&app.ui.export.quick_path));
             }
         });
     }
