@@ -20,7 +20,8 @@ excluded from the workspace.
 
 ## Patches
 
-None yet: the fix follows in its own commit.
+- `src/ui/panel/menu.rs`, from craft-libs #7808: a right-click in Layers no longer opens the menu of
+  another row.
 
 ## When the folder can go
 
