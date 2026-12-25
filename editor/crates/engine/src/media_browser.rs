@@ -794,10 +794,13 @@ pub fn item_for_path(s: &Session, path: &str) -> Option<ItemId> {
 
 fn open_in_source(s: &mut Session, p: &Value) -> Result<Value> {
     let path = paths_p(s, p).into_iter().next().ok_or_else(|| bad("mediaBrowser.openInSource", "select a file in the Media Browser"))?;
+    // NTMapp: what the import has to say (the file is incomplete) goes on in the result
+    let mut errors = Value::Null;
     let item = match item_for_path(s, &path) {
         Some(i) => i,
         None => {
-            let r = import(s, &json!({"paths": [path], "imageSequence": false}))?;
+            let mut r = import(s, &json!({"paths": [path], "imageSequence": false}))?;
+            errors = r["errors"].take();
             r["items"]
                 .as_array()
                 .and_then(|a| a.first())
@@ -807,7 +810,11 @@ fn open_in_source(s: &mut Session, p: &Value) -> Result<Value> {
         }
     };
     s.execute("source.open", json!({"item": item.0}))?;
-    Ok(json!({"item": item.0}))
+    let mut out = json!({"item": item.0});
+    if errors.as_array().is_some_and(|e| !e.is_empty()) {
+        out["errors"] = errors;
+    }
+    Ok(out)
 }
 
 /// Media properties of a file (cached per path, except a probe the host deferred). Only the

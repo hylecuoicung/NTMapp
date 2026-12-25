@@ -309,7 +309,20 @@ pub fn invoke_with_paste(
     params: Value,
     pasted: Option<craft::ui::runtime::commands::ClipContent>,
 ) -> Result<Value, String> {
-    route(app, ctx, id, params, pasted)
+    let result = route(app, ctx, id, params, pasted);
+    // NTMapp: a file that did not import, or is incomplete, is only named in the result of an import that worked
+    if matches!(id, "file.import" | "file.importFromMediaBrowser" | "mediaBrowser.import" | "mediaBrowser.openInSource")
+        && let Some(errors) = result.as_ref().ok().and_then(|value| messages(value, "errors"))
+    {
+        app.status(errors);
+    }
+    result
+}
+
+/// NTMapp: the messages a command's result lists under `key`, as one line; None when there are none.
+pub(crate) fn messages(result: &Value, key: &str) -> Option<String> {
+    let list: Vec<&str> = result.get(key)?.as_array()?.iter().filter_map(Value::as_str).collect();
+    (!list.is_empty()).then(|| list.join("; "))
 }
 
 /// The key a focused text field takes for the Edit command `id`, which [`route`] hands it: Undo, Redo, Cut and
