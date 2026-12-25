@@ -36,6 +36,13 @@ pub(crate) fn steps(app: &PhotocraftApp) -> Option<(bool, bool)> {
     pins.or_else(|| app.distort.perspective.as_ref().map(|p| (p.warp.can_undo(), p.warp.can_redo())))
 }
 
+/// The document whose open warp moved something: what closing it would lose.
+pub(crate) fn unsaved(app: &PhotocraftApp) -> Option<DocId> {
+    let warp = &app.distort;
+    let moved = warp.puppet.as_ref().is_some_and(|p| p.warp.result().is_some()) || warp.perspective.as_ref().is_some_and(|p| p.warp.result().is_some());
+    super::active_doc(app).filter(|id| moved && on(app, *id))
+}
+
 /// Whether command `id` runs while a warp is open: Undo and Redo do, on the warp's steps.
 fn available(id: &str) -> bool {
     crate::crop_ui::available_while_pending(id) && !matches!(id, "image.crop" | "edit.toggleLastState") && !crate::transform_tool::saves_document(id)
@@ -46,9 +53,20 @@ pub(crate) fn blocks(app: &PhotocraftApp, id: &str) -> bool {
     !available(id) && open(app)
 }
 
-/// Whether the menus' gate lets command `id` through while a warp is open.
+/// Whether the menus' gate lets command `id` through while a warp is open. A save goes on to the refusal that says why
+/// ([`disabled_reason`]): one that does nothing without a word looks like a saved file.
 pub(crate) fn passes(id: &str) -> bool {
-    available(id) || OPENERS.contains(&id)
+    available(id) || OPENERS.contains(&id) || crate::transform_tool::saves_document(id)
+}
+
+/// Whether the open warp drops command `id` of a key without a word.
+pub(crate) fn holds_key(app: &PhotocraftApp, id: &str) -> bool {
+    blocks(app, id) && !crate::transform_tool::saves_document(id)
+}
+
+/// Why command `id` is greyed while a warp is open, in English.
+pub(crate) fn disabled_reason(app: &PhotocraftApp, id: &str) -> Option<String> {
+    blocks(app, id).then(|| WAIT.into())
 }
 
 /// The menu state of command `id` while a warp is open; `None` where the command's own rules decide.
@@ -85,8 +103,16 @@ pub(crate) fn intercept_menu(app: &mut PhotocraftApp, id: &str, params: &Value) 
     intercept(app, id)
 }
 
+/// What a save answers that does not come from a menu or a key, as the one of the unsaved-changes prompt: it would write
+/// the document without the warp, and the prompt then closes it.
+pub(crate) fn before_save(app: &PhotocraftApp, id: &str) -> Option<Result<Value, String>> {
+    (crate::transform_tool::saves_document(id) && open(app)).then(|| Err(wait()))
+}
+
+const WAIT: &str = "Commit or cancel the warp first";
+
 fn wait() -> String {
-    tl!("Commit or cancel the warp first").into()
+    tl!(WAIT).into()
 }
 
 /// Takes one step of the open warp back or forward; nothing during a drag or with no step to take.

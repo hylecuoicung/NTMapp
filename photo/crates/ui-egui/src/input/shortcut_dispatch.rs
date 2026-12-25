@@ -650,6 +650,10 @@ pub fn disabled_reason(app: &PhotocraftApp, id: &str) -> String {
     {
         return reason;
     }
+    // NTMapp: an open Puppet or Perspective Warp greys it.
+    if let Some(reason) = crate::distort_ui::open_warp::disabled_reason(app, id) {
+        return reason;
+    }
     // NTMapp: first for a filter: a shown type layer would not grey it but ask to be rasterized (`rasterize_prompt`).
     let hidden = crate::enable_rules::hidden_layer(app, id, &serde_json::Value::Null);
     if let Some(why) = hidden.filter(|_| id.starts_with("filter.")) {
@@ -917,7 +921,7 @@ fn held_by_perspective_crop(app: &PhotocraftApp, f: &Fired) -> bool {
 /// press began.
 fn held_by_warp(app: &PhotocraftApp, f: &Fired) -> bool {
     let id = bridge_of(&f.command).map_or(f.command.id.as_str(), |(id, _)| id);
-    f.source == FireSource::Key && f.phase != FirePhase::Release && id != EditCommands::Delete.id() && crate::distort_ui::open_warp::blocks(app, id)
+    f.source == FireSource::Key && f.phase != FirePhase::Release && id != EditCommands::Delete.id() && crate::distort_ui::open_warp::holds_key(app, id)
 }
 
 /// Selects the tool the key `letter` picks. The group is the tools of that letter the user has not remapped, in the

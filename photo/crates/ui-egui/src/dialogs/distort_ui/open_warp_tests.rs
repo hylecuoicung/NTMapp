@@ -250,6 +250,9 @@ fn the_documents_keys_and_commands_wait_for_the_warp() {
             assert_eq!(h.state().ui.tool, Tool::Move, "{after} changed the tool");
             assert!(warping(&h) && h.state().ui.transform.is_none() && !h.state().dialog_open(), "{after} opened something over the warp");
         }
+        tap(&mut h, Key::S, command);
+        assert_untouched(&h, &before, &format!("{id}: Save"));
+        assert!(h.state().ui.status.contains("Commit or cancel the warp first"), "{id}: Save by key says why: {:?}", h.state().ui.status);
         let ctx = h.ctx.clone();
         for item in ["layer.delete", "image.adjustments.invert", "edit.freeTransform", "image.imageSize", "file.save"] {
             assert!(!crate::menus::is_enabled(h.state(), item), "{id}: {item} is greyed");

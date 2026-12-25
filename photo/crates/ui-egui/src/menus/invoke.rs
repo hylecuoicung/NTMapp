@@ -509,6 +509,10 @@ pub(crate) fn invoke_unguarded(app: &mut PhotocraftApp, ctx: &egui::Context, id:
     if let Some(result) = crate::transform_tool::before_save(app, id, &params) {
         return result;
     }
+    // NTMapp: a save never leaves out an open Puppet or Perspective Warp.
+    if let Some(result) = crate::distort_ui::open_warp::before_save(app, id) {
+        return result;
+    }
     if let Some(result) = crate::smart_svg_ui::intercept(app, id, &params) {
         return result;
     }
