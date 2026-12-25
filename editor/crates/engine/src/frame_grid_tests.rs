@@ -203,8 +203,8 @@ fn commands_given_seconds_cut_on_frames() {
     assert_eq!(frames(&s)[0], [(0.0, 87.0), (87.0, 250.0)]);
     s.execute("sequence.addEditAllTracks", json!({"seconds": 5.01})).unwrap();
     assert_eq!(frames(&s)[0].last(), Some(&(125.0, 250.0)));
-    s.execute("sequence.markIn", json!({"seconds": 1.01})).unwrap();
-    s.execute("sequence.markOut", json!({"seconds": 1.99})).unwrap();
+    s.execute("markers.markIn", json!({"seconds": 1.01})).unwrap();
+    s.execute("markers.markOut", json!({"seconds": 1.99})).unwrap();
     s.execute("sequence.extract", json!({})).unwrap();
     assert_eq!(faults(&s), Vec::<String>::new(), "extract");
     let (last, track) = (picture(&s, 0), s.active_sequence().unwrap().video_tracks[0].id);
@@ -306,8 +306,8 @@ fn random_edits_keep_every_picture_on_frames() {
                 let end = s.active_sequence().unwrap().duration();
                 s.execute("playhead.set", json!({"time": dice.between(0, end.0.max(1))})).unwrap();
                 let (a, b) = (dice.between(0, end.0.max(1)), dice.between(0, end.0.max(1)));
-                s.execute("sequence.markIn", json!({"time": a.min(b)})).unwrap();
-                s.execute("sequence.markOut", json!({"time": a.max(b)})).unwrap();
+                s.execute("markers.markIn", json!({"time": a.min(b)})).unwrap();
+                s.execute("markers.markOut", json!({"time": a.max(b)})).unwrap();
                 let (command, p) = random_edit(&s, &mut dice, item);
                 let before = s.project.clone();
                 // an edit may have nothing to do there and say so
