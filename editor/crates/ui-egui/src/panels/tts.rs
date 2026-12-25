@@ -33,6 +33,9 @@ use serde_json::json;
 
 use crate::FilmcraftApp;
 
+/// The least width that holds Preview and Add to timeline side by side, both as wide as the longer one.
+const BOTH_BUTTONS: f32 = 248.0;
+
 /// What the panel is writing (UI state, serde so agents can read it).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -264,7 +267,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     Panel::new(tl!("Text to Speech"))
         .footer_edge(FooterEdge::Spaced)
         .footer(|ui, _| {
-            Row::new().fill_width().show(ui, |ui, _| {
+            let buttons = |ui: &mut egui::Ui| {
                 // While a narration is synthesized the button says so, its glyph kept and dimmed, as production's.
                 if Button::new(if busy { tl!("Synthesizing…") } else { tl!("Preview") }).icon(IconId::new("play_filled"))
                     .enabled(can_say).sizing(Sizing::FillWidth).automation_key("tts.preview").show(ui).clicked() {
@@ -275,7 +278,14 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
                     .sizing(Sizing::FillWidth).automation_key("tts.save").show(ui).clicked() {
                     footer_action.set(Some(true));
                 }
-            });
+            };
+            // NTMapp: a panel as narrow as on a laptop's screen has them one above the other, as side by side the second
+            // read "Add to ti…"
+            if ui.available_width() < BOTH_BUTTONS {
+                Stack::new().show(ui, |ui, _| buttons(ui));
+            } else {
+                Row::new().fill_width().show(ui, |ui, _| buttons(ui));
+            }
         })
         .show(ui, |ui, _| {
             // The label groups stand a section apart, as production's form spaced them.

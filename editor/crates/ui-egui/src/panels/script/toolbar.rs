@@ -265,19 +265,22 @@ fn settings(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
             {
                 let stored = if left { state.text_inset } else { state.text_column_width };
                 let mut value = stored.map(f64::from);
-                let out = NumberField::new(label, Bind::bound(&mut value))
-                    .range(range)
-                    .unit_kind(UnitKind::Pixels)
-                    .automation_key(format!("script.settings.{key}"))
-                    .show(ui);
-                if out.edit.value().is_some() {
-                    let value = value.map(|value| value as f32);
-                    if left {
-                        state.text_inset = value;
-                    } else {
-                        state.text_column_width = value;
+                // NTMapp: with their names beside them, as the sliders have; they were two empty fields
+                Field::new(label).show(ui, |ui, _| {
+                    let out = NumberField::new(label, Bind::bound(&mut value))
+                        .range(range.clone())
+                        .unit_kind(UnitKind::Pixels)
+                        .automation_key(format!("script.settings.{key}"))
+                        .show(ui);
+                    if out.edit.value().is_some() {
+                        let value = value.map(|value| value as f32);
+                        if left {
+                            state.text_inset = value;
+                        } else {
+                            state.text_column_width = value;
+                        }
                     }
-                }
+                });
             }
             let _ = Checkbox::new(Bind::bound(&mut state.keep_thumbnails_visible))
                 .label(tl!("Keep setup thumbnails visible while scrolling"))

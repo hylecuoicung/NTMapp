@@ -48,6 +48,49 @@ pub(crate) struct PendingDialog {
     handles: Option<HandlesContinuation>,
 }
 
+/// NTMapp: the keys of the main window that are down, and what let them go while a file dialog was open. The runtime drops
+/// the window's input then, the releases with it, and counted the Enter or Ctrl+I that opened the dialog as held from then
+/// on: the next Enter was a repeat, which answers no dialog, and Ctrl stayed on until it was pressed again.
+#[derive(Default)]
+pub(crate) struct HeldKeys {
+    /// Each with its place on the keyboard, by which the runtime knows it.
+    down: Vec<(egui::Key, Option<egui::Key>)>,
+    late: Vec<egui::Event>,
+}
+
+impl HeldKeys {
+    /// Reads the `events` of a pass; one that reads them (not `dropped`) gets the late ones first.
+    fn read(&mut self, events: &mut Vec<egui::Event>, dropped: bool) {
+        let mut late = Vec::new();
+        for event in events.iter() {
+            match event {
+                egui::Event::Key { key, physical_key, pressed, .. } => {
+                    self.down.retain(|(down, _)| down != key);
+                    if *pressed {
+                        self.down.push((*key, *physical_key));
+                    } else {
+                        late.push(event.clone());
+                    }
+                }
+                egui::Event::ModifiersChanged(_) => late.push(event.clone()),
+                // the dialog's own window has the focus now, and gets their releases
+                egui::Event::WindowFocused(false) => {
+                    let modifiers = egui::Modifiers::NONE;
+                    let up = |(key, physical_key)| egui::Event::Key { key, physical_key, pressed: false, repeat: false, modifiers };
+                    late.extend(self.down.drain(..).map(up));
+                    late.push(egui::Event::ModifiersChanged(modifiers));
+                }
+                _ => {}
+            }
+        }
+        if dropped {
+            self.late.append(&mut late);
+        } else {
+            events.splice(0..0, self.late.drain(..));
+        }
+    }
+}
+
 impl FilmcraftApp {
     /// Asks for `request` and calls `then` with the answer on a later frame. Answers
     /// `{"dialog": "open"}` while the pick is pending; a second pick is refused.
@@ -110,6 +153,13 @@ impl FilmcraftApp {
     /// cancel, and a page whose input waits for that answer could not be used again.
     pub(crate) fn dialog_holds_input(&self) -> bool {
         cfg!(not(target_arch = "wasm32")) && self.native_dialog_open() && self.save_prompt.is_none()
+    }
+
+    /// NTMapp: gives the next pass that reads the window's input the keys let go of while a file dialog held it
+    /// ([`HeldKeys`]). Called before each pass with its `events`.
+    pub(crate) fn let_go_of_keys(&mut self, events: &mut Vec<egui::Event>) {
+        let dropped = self.dialog_holds_input();
+        self.held_keys.read(events, dropped);
     }
 
     /// Shows the native panels the host's `Files` was asked for and settles their answers, once per pass after the UI

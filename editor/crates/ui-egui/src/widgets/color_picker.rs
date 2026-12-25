@@ -6,8 +6,9 @@ use std::{cell::RefCell, rc::Rc};
 
 use craft::color_ui::ui::{ColorPicker, ColorPickerLayout, ColorPickerOutput, PanelSession, PickedColor, SystemPanel};
 use craft::theme::{Rgba, Srgba};
-use craft::ui::contract::Bind;
+use craft::ui::contract::{Bind, drafts_parse};
 use craft::ui::runtime::windows::WindowHost;
+use craft::ui::runtime::{focus, keys};
 use filmcraft_project::HexColor;
 
 use crate::FilmcraftApp;
@@ -97,6 +98,24 @@ pub fn show(ui: &mut egui::Ui, prefix: &str, value: &mut PickedColor, panel: Opt
         Some(panel) => picker.system_panel(panel).show(ui),
         None => picker.hosted_panel(layout == ColorPickerLayout::SystemPanel).show(ui),
     }
+}
+
+/// [`show`] in a dialog that holds the app's panel, and whether Enter in the hex field asks for the dialog's default button
+/// in this pass.
+///
+/// NTMapp: the field keeps Enter for its digits, as in a window that stays open. In a dialog Enter after a typed colour is
+/// OK, as in the fields of every other dialog; digits that are no colour yet hold it back.
+pub(crate) fn show_in_dialog(ui: &mut egui::Ui, prefix: &str, value: &mut PickedColor, layout: ColorPickerLayout) -> (ColorPickerOutput, bool) {
+    let in_hex = focus::focused_rec(ui.ctx()).is_some_and(|rec| rec.stop.text && rec.stop.keys.submits);
+    let output = show(ui, prefix, value, None, layout);
+    let enter = |event: &egui::Event| match event {
+        egui::Event::Key { key: egui::Key::Enter, pressed: true, repeat: false, modifiers, .. } => modifiers.is_none(),
+        _ => false,
+    };
+    let entered = in_hex
+        && keys::pass_events(ui.ctx()).iter().any(|(_, event)| enter(event))
+        && focus::open_scope(ui.ctx()).is_none_or(|scope| drafts_parse(ui.ctx(), scope));
+    (output, entered)
 }
 
 /// What a hosted colour editor reports to [`poll_hosted`] in one pass.

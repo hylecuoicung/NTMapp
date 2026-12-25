@@ -96,11 +96,10 @@ pub(crate) fn open_audio_gain(app: &mut FilmcraftApp, ctx: &egui::Context) -> Re
             ("normalizeMax", tl!("Normalize Max Peak to:")),
             ("normalizeAll", tl!("Normalize All Peaks to:")),
         ];
-        let mut rows = vec![
-            Param::new("mode", "", ParamKind::radio(options.iter().map(|(id, label)| ((*id).into(), (*label).into())).collect(), Some("adjust".into())))
-                .stacked_options()
-                .options_keyed_by_dialog(),
-        ];
+        let mode = Param::new("mode", "", ParamKind::radio(options.iter().map(|(id, label)| ((*id).into(), (*label).into())).collect(), Some("adjust".into())))
+            .stacked_options()
+            .options_keyed_by_dialog();
+        let mut rows = vec![command_forms::beside_fields(mode, &options.map(|(id, _)| id))];
         for (id, _) in options {
             rows.push(
                 Param::number(format!("{id}.value"), "", 0.0, 0.1, 1)

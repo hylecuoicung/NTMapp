@@ -553,7 +553,8 @@ pub fn properties(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
                     crate::panels::graphics_templates::responsive_position(app, ui, clip, &it, l);
                     // ---- align and transform
                     show_section(ui, app, "Align and Transform", |ui| {
-                        Row::new().show(ui, |ui, _| {
+                        // NTMapp: this row and the ones below go on in a second line where a laptop's panel is too narrow
+                        Row::new().wrap(true).show(ui, |ui, _| {
                             for (how, glyph, tip) in [
                                 ("left", "align_edge_left", tl!("Align Left")),
                                 ("hcenter", "align_edge_hcenter", tl!("Align Center Horizontally")),
@@ -719,7 +720,7 @@ pub fn properties(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
                                     );
                                     let caps = cx.caps();
                                     Field::new(tl!("Style")).show(ui, |ui, _| {
-                                        Row::new().show(ui, |ui, _| {
+                                        Row::new().wrap(true).show(ui, |ui, _| {
                                             for (id, node, glyph, label, on, cap) in [
                                                 ("faux_bold", "faux_bold", "text_bold", tl!("Faux Bold"), cx.flag("faux_bold"), 0),
                                                 ("faux_italic", "faux_italic", "text_italic", tl!("Faux Italic"), cx.flag("faux_italic"), 0),
@@ -745,7 +746,7 @@ pub fn properties(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
                                         });
                                     });
                                     Field::new(tl!("OpenType")).show(ui, |ui, _| {
-                                        Row::new().show(ui, |ui, _| {
+                                        Row::new().wrap(true).show(ui, |ui, _| {
                                             cx.check(ui, "kerning", tl!("Kerning"));
                                             cx.check(ui, "ligatures", tl!("Ligatures"));
                                         });
@@ -775,7 +776,7 @@ pub fn properties(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
                     show_section(ui, app, "Appearance", |ui| {
                         let mut fill_on = cx.value("fill").as_bool().unwrap_or(false);
                         Field::new(tl!("Fill")).show(ui, |ui, _| {
-                            Row::new().show(ui, |ui, _| {
+                            Row::new().wrap(true).show(ui, |ui, _| {
                                 fill_on = cx.check(ui, "fill", "");
                                 cx.color(ui, "fill_color");
                                 if fill_on {
@@ -813,7 +814,7 @@ pub fn properties(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
                             ("stroke2", "stroke2_color", "stroke2_width", "stroke2_type", tl!("Stroke 2"), tl!("Stroke 2 Width"), tl!("Stroke 2 Type")),
                         ] {
                             Field::new(label.to_owned()).show(ui, |ui, _| {
-                                Row::new().show(ui, |ui, _| {
+                                Row::new().wrap(true).show(ui, |ui, _| {
                                     cx.check(ui, on, "");
                                     cx.color(ui, col);
                                     cx.number_in(ui, width_label, NumericSpec { id: w, speed: 0.2, range: (0.0, 1000.0), decimals: 1, unit: "" });

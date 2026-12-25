@@ -366,7 +366,9 @@ pub(super) fn paint(app: &FilmcraftApp, cx: &ContentPainterCx<'_>, face: &ClipFa
             let tone = fx_badge_ink(tokens, it.has_standard_effects(), fill.into(), sx.contrast());
             let room = Rect::from_min_max(face.name_band.min, pos2(face.name_band.max.x - tokens.space.pad.control, face.name_band.max.y));
             cx.with_draw(|draw| {
-                let _ = draw.text(room, &TextRun::new("fx").role(TypeRole::Caption).color(sx.color(tone)).align(HAlign::End));
+                let badge = draw.text(room, &TextRun::new("fx").role(TypeRole::Caption).color(sx.color(tone)).align(HAlign::End));
+                // NTMapp: a long name ends before the badge; it ran on over it.
+                face.name_end.set(room.max.x - badge.size().x);
             });
         }
         // corner triangles where the clip reaches the media's first/last frame (no handles)

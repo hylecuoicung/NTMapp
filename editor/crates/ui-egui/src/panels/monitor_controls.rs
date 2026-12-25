@@ -5,7 +5,7 @@ use craft::theme::TypeRole;
 use craft::timeline::ui::TimecodeField;
 use craft::ui::bars::{Bar, BarGroup, BarKind};
 use craft::ui::buttons::IconButton;
-use craft::ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _, Trigger};
+use craft::ui::contract::{Bind, Entry, Gap, Props as _, Show as _, ShowContainer as _, Trigger};
 use craft::ui::display::{Divider, Shade, Text};
 use craft::ui::menu::{Menu, MenuItem};
 use craft::ui::pickers::Select;
@@ -14,6 +14,7 @@ use filmcraft_project::marked_end;
 use serde_json::json;
 
 use crate::FilmcraftApp;
+use crate::dock::PanelKind;
 use crate::panels::monitor::Which;
 use crate::panels::monitor_time::StripCtx;
 use crate::panels::monitor_view::{self, ZOOMS};
@@ -162,7 +163,7 @@ fn settings(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which) {
         Divider::horizontal().show(ui);
         if which == Which::Program {
             // production's row only set a flag; here it opens and closes the Video Scopes panel
-            let scopes = crate::dock::PanelKind::LumetriScopes;
+            let scopes = PanelKind::LumetriScopes;
             let open = app.ui.dock.contains(&scopes);
             let (command, params) =
                 if open { ("window.closePanel".to_string(), json!({"panel": scopes.id()})) } else { (crate::menus::panel_command_id(scopes), json!({})) };
@@ -249,7 +250,8 @@ fn timecode(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which, strip: &Str
         .large()
         .automation_key(format!("{prefix}.timecode"))
         .show(ui);
-    super::time_display::menu(app, ui, &field.response, &format!("{prefix}.timecode"));
+    let panel = if which == Which::Source { PanelKind::Source } else { PanelKind::Program };
+    super::time_display::menu(app, ui, &field.response, &format!("{prefix}.timecode"), panel);
     if let Some(time) = field.edit.events.landed() {
         // Source's clock keeps its own anchor and would put the old time back: it stops first, as Source's other
         // seeks do
@@ -274,11 +276,17 @@ fn duration(ui: &mut egui::Ui, strip: &StripCtx) {
     Text::new(craft::timeline::format_time(end - start, &strip.format)).role(TypeRole::BodyLarge).shade(Shade::Muted).show(ui);
 }
 
+/// NTMapp: a monitor narrower than this has its controls closer together. So they keep to one line in the Editing workspace
+/// of a laptop's screen at 125 %, where a second one takes a third of the picture's height.
+const CLOSE_TOGETHER: f32 = 400.0;
+
 /// The controls `Bar` of `which` over the time strip `strip`: the current time at the start, the duration at the end
 /// and the view choices between them, on a centred line of their own when the three do not fit one line. It stands
 /// close under the picture and over the strip, as production's controls row did, so the picture keeps its height.
 pub(crate) fn controls(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which, strip: &StripCtx) {
-    Bar::new(tl!("Monitor controls"), BarKind::Options).under_picture().show_middle_drops(ui, |ui, group| match group {
+    let bar = Bar::new(tl!("Monitor controls"), BarKind::Options).under_picture();
+    let bar = if ui.available_width() < CLOSE_TOGETHER { bar.gap(Gap::Tight) } else { bar };
+    bar.show_middle_drops(ui, |ui, group| match group {
         BarGroup::Start => timecode(app, ui, which, strip),
         BarGroup::Middle => choices(app, ui, which, which == Which::Source),
         _ => duration(ui, strip),

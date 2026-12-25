@@ -251,9 +251,10 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
                 super::empty_state(tl!("Open a sequence to export")).show(ui);
             }
         });
-        Panel::new(tl!("Preview")).show(ui, |ui, _| {
+        // NTMapp: no scrolling panel, as its Send to Queue and Export went out of a laptop's window with what is over them
+        Stack::new().label(tl!("Preview")).surface(SurfaceKind::Panel).pad(Pad::Regular).fill().show(ui, |ui, _| {
             if let Some(seq_id) = sequence {
-                Stack::new().pad(Pad::Control).fill().show(ui, |ui, _| preview_column(app, ui, seq_id));
+                preview_column(app, ui, seq_id);
             }
         });
     });

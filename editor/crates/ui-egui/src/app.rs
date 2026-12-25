@@ -6,6 +6,7 @@ use super::*;
 
 pub(crate) mod clicked_keys;
 pub(crate) mod control;
+pub(crate) mod dialog_keys;
 mod files;
 mod frame;
 mod gpu;
@@ -107,6 +108,7 @@ impl FilmcraftApp {
             system_info: None,
             updates_rt: Default::default(),
             native_dialog: None,
+            held_keys: Default::default(),
             textures: HashMap::new(),
             thumb_used: HashMap::new(),
             #[cfg(not(target_arch = "wasm32"))]
@@ -144,6 +146,7 @@ impl FilmcraftApp {
             monitor_asked: HashMap::new(),
             program_shown: None,
             ui_error: None,
+            error_answered: false,
             graphics_notice: None,
             notice: None,
             shortcuts_notice: None,
@@ -505,6 +508,9 @@ impl FilmcraftApp {
             let raised = payload.downcast_ref::<String>().cloned();
             self.ui_error = Some(craft::platform::logs::crash::take_last().or(raised).unwrap_or_else(|| "unknown error".into()));
             self.playback.playing = false;
+        } else {
+            // NTMapp: the window works again, so the next error asks
+            self.error_answered = false;
         }
         // Leaving Lined Script leaves Help's practice; its session goes once no example shows in Source either.
         if !ctx.will_discard() {
@@ -550,6 +556,9 @@ impl eframe::App for FilmcraftApp {
         crate::framework::restore_dropped_paste_press(ctx, raw_input);
         // NTMapp: before anything reads the events, so nothing sees the keys a render or export holds back
         crate::job_dialog::hold_keyboard(self, ctx, raw_input);
+        self.let_go_of_keys(&mut raw_input.events);
+        // NTMapp: and before the pass gives them to a control
+        dialog_keys::release_clicked(ctx, &raw_input.events, self.ui.mixer_show_hide_open || self.ui.export.quick_open);
         crate::framework::note_press_suffix(ctx, &raw_input.events);
         crate::framework::note_escape(ctx, &raw_input.events);
     }

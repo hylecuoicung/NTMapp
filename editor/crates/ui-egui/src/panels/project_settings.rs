@@ -166,6 +166,8 @@ pub(crate) fn open(app: &mut FilmcraftApp, ctx: &egui::Context, menu_id: &str) -
                 ParamTab::new(tl!("Scratch Disks"), scratch_rows).key("scratchDisks"),
                 ParamTab::new(tl!("Ingest Settings"), ingest_rows).key("ingest"),
             ])
+            // NTMapp: a page taller than the window scrolls above Cancel and OK
+            .collection_body(false)
             .ok_label(ok.into())
             .values(Bind::bound(fields))
             .shaped(command_forms::width(command_forms::MENU_DIALOG))

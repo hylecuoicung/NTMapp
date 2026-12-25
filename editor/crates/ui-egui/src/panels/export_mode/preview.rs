@@ -105,7 +105,7 @@ const SQUARE: f32 = 0.0;
 
 pub(super) fn preview_column(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq_id: filmcraft_engine::project::ItemId) {
     use craft::ui::buttons::Button;
-    use craft::ui::contract::{LeastWidth, Props as _, RowAlign, Show as _, ShowContainer as _, clicked};
+    use craft::ui::contract::{LeastWidth, Pad, Props as _, RowAlign, Scroll, Show as _, ShowContainer as _, clicked};
     use craft::ui::layout_components::{Row, Stack};
     use craft::ui::style::Variant;
 
@@ -162,8 +162,11 @@ pub(super) fn preview_column(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq_id: 
     let go = std::cell::Cell::new(false);
     let app = std::cell::RefCell::new(app);
     // Send to Queue and Export stay at the column's foot, under whatever the details take, as production's.
+    // NTMapp: only the details scroll, where a small window has no room for all of them
     Stack::new()
+        .pad(Pad::Control)
         .fill()
+        .scroll(Scroll::vertical())
         .footer(|ui, _| {
             // Production's page buttons: 30 px round-ended, Send to Queue outlined and Export the solid accent, 122 and 104
             // px wide.

@@ -106,7 +106,7 @@ pub(crate) fn open_source_settings(app: &mut FilmcraftApp, ctx: &egui::Context) 
             ctx,
             "clip.sourceSettings",
             vec![Param::content_line("codec", tlf!("Codec: {codec}", codec = string(&info["codec"]))).full_width(), {
-                let message = string(&info["message"]);
+                let message = crate::i18n::named(&string(&info["message"])).into_owned();
                 Param::custom("message", "", move |ui, _, _| Text::new(message.clone()).shade(Shade::Muted).show(ui)).full_width()
             }],
         ),
@@ -118,7 +118,7 @@ pub(crate) fn open_source_settings(app: &mut FilmcraftApp, ctx: &egui::Context) 
 /// written out as one wrapped line, closed by its one Close button.
 pub(crate) fn open_report(app: &mut FilmcraftApp, ctx: &egui::Context) {
     let report = super::menu_commands::system_report(app);
-    let name = string(&report["app"]);
+    let name = crate::i18n::named(&string(&report["app"])).into_owned();
     // The app's name is the report's first plain line, in the body weight as the lines under it (production's).
     let mut rows = vec![Param::content_line("app", name).full_width()];
     for (index, check) in report["checks"].as_array().into_iter().flatten().enumerate() {

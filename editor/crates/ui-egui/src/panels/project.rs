@@ -554,8 +554,13 @@ pub(crate) fn panel_rows(app: &FilmcraftApp, panel: Panel) -> Vec<PanelRow> {
         .enumerate()
         .filter(|(_, p)| p.is_some())
         .map(|(i, _)| with(&format!("restoreViewPreset.{}", i + 1), "project.viewPreset.restore", json!({"slot": i + 1})))
-        .collect();
-    rows.push(PanelRow::keyed("restoreViewPreset", PanelRow::Submenu(I18N.t(lang(), "Restore View Preset").to_string().into(), presets)));
+        .collect::<Vec<_>>();
+    // NTMapp: greyed out until there is a preset to restore; it opened as an empty menu
+    rows.push(if presets.is_empty() {
+        command("restoreViewPreset", "project.viewPreset.restore")
+    } else {
+        PanelRow::keyed("restoreViewPreset", PanelRow::Submenu(I18N.t(lang(), "Restore View Preset").to_string().into(), presets))
+    });
     rows.push(command("manageViewPresets", "projectPanel.manageViewPresets"));
     rows.push(PanelRow::Separator);
     rows.push(command("freeformOptions", "projectPanel.freeformOptions"));

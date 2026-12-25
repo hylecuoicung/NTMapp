@@ -342,6 +342,8 @@ pub struct FilmcraftApp {
     pub(crate) updates_rt: updates_ui::Runtime,
     /// The native file dialog the host is showing ([`Self::pick`]).
     native_dialog: Option<native_dialogs::PendingDialog>,
+    /// NTMapp: the keys that are down, for when a file dialog closes.
+    held_keys: native_dialogs::HeldKeys,
     /// Named textures (monitors, thumbnails) with the key they show.
     textures: HashMap<String, (FrameKey, TextureHandle)>,
     /// The UI pass each thumbnail texture was last used in: thumbnails beyond
@@ -440,6 +442,9 @@ pub struct FilmcraftApp {
     pub(crate) program_shown: Option<FrameKey>,
     /// A panic in the UI pass, shown in an error window until dismissed.
     pub ui_error: Option<String>,
+    /// NTMapp: Continue was pressed and no pass has worked since: a panel that fails on every pass doesn't ask on every
+    /// pass, so the rest of the window stays usable.
+    error_answered: bool,
     /// The window runs in a fallback graphics mode (set by the desktop host): a notice with a
     /// button back to the default mode (see [`graphics_notice`]).
     pub graphics_notice: Option<graphics_notice::GraphicsNotice>,

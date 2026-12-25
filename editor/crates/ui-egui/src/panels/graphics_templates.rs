@@ -24,7 +24,7 @@ use craft::behavior::{DisplayOrder, ItemSource, Selection, SelectionChange};
 use craft::color_ui::ui::{ColorPopover, PickedColor};
 use craft::ui::buttons::{Button, ToggleButton};
 use craft::ui::choice::Checkbox;
-use craft::ui::contract::{Bind, CollectionEvent, Entry, FieldLayout, Props as _, Show as _, ShowCollection as _, ShowContainer as _};
+use craft::ui::contract::{Bind, CollectionEvent, Entry, FieldLayout, Props as _, Show as _, ShowCollection as _, ShowContainer as _, Sizing};
 use craft::ui::display::{Shade, Text};
 use craft::ui::form::Field;
 use craft::ui::layout_components::Row;
@@ -175,6 +175,9 @@ pub fn essential_graphics(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect)
     });
 }
 
+/// The least width the search field shares with the category filter and Install.
+const SEARCH_AND_TOOLS: f32 = 330.0;
+
 fn browse(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     let (revision, library) = graphic_templates::shared_library(&mut app.session);
     let mut categories: Vec<String> = library.iter().map(|entry| entry.template.category.clone()).collect();
@@ -190,8 +193,23 @@ fn browse(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     let mut install = false;
     let state = &mut app.ui.gfx_templates;
     let category = &mut state.category;
+    // NTMapp: a panel as narrow as on a laptop's screen gives them a row of their own, as they left the field no room to
+    // type in; there the filter takes what Install… leaves.
+    let narrow = ui.available_width() < SEARCH_AND_TOOLS;
     // The category filter and Install share the search's row, after the search field.
-    let out = PresetBrowser::new(tl!("Templates").to_string(), Bind::bound(&mut state.browser), &source)
+    let mut tools = |ui: &mut egui::Ui| {
+        let filter = Select::new(tl!("Category").to_string(), Bind::bound(&mut *category), &choices).automation_key("gfxTemplates.category");
+        if narrow { filter.sizing(Sizing::FillWidth) } else { filter }.show(ui);
+        install = Button::new(tl!("Install…").to_string())
+            .tooltip(tl!("Install Motion Graphics Template (.fcgt)").to_string())
+            .automation_key("gfxTemplates.install")
+            .show(ui)
+            .clicked();
+    };
+    if narrow {
+        Row::new().fill_width().show(ui, |ui, _| tools(ui));
+    }
+    let browser = PresetBrowser::new(tl!("Templates").to_string(), Bind::bound(&mut state.browser), &source)
         .selection(Bind::given(selection))
         .search_hint(tl!("Search templates").to_string())
         .no_match(tl!("No templates match.").to_string())
@@ -202,16 +220,8 @@ fn browse(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
         .cell_shape(CellShape::ratio(16, 9))
         .toolbar(true)
         .search_key("gfxTemplates.search")
-        .tools(|ui| {
-            Select::new(tl!("Category").to_string(), Bind::bound(&mut *category), &choices).automation_key("gfxTemplates.category").show(ui);
-            install = Button::new(tl!("Install…").to_string())
-                .tooltip(tl!("Install Motion Graphics Template (.fcgt)").to_string())
-                .automation_key("gfxTemplates.install")
-                .show(ui)
-                .clicked();
-        })
-        .drag_payload(|drag| Some(crate::drag::DragPayload::Template(drag.grabbed.clone())))
-        .show(ui);
+        .drag_payload(|drag| Some(crate::drag::DragPayload::Template(drag.grabbed.clone())));
+    let out = if narrow { browser } else { browser.tools(&mut tools) }.show(ui);
     let mut apply = None;
     for event in out.events {
         match event {

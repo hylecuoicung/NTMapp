@@ -300,13 +300,16 @@ impl FilmcraftApp {
         let mut layout = self.ui.dock.clone();
         let mut relocating = false;
         let mut closed_floating = self.ui.closed_floating.clone();
+        let mut closed_windows = self.ui.closed_windows.clone();
         for action in &actions {
             relocating |= matches!(action, Action::Move { .. } | Action::Float { .. } | Action::MoveGroup { .. } | Action::MoveWindow { .. });
             // a panel closed while floating remembers where; closed while docked, it forgets (#1985)
             for panel in layout.closed_by(action).map_err(|error| error.to_string())? {
                 closed_floating.retain(|(p, _)| *p != panel);
+                closed_windows.retain(|(p, _)| *p != panel);
                 if let Some(window) = layout.floating.iter().find(|window| window.contains(&panel)) {
                     closed_floating.push((panel, dock::array_of(window.rect)));
+                    closed_windows.extend(window.native.clone().map(|place| (panel, place)));
                 }
             }
             let before = layout.clone();
@@ -315,6 +318,7 @@ impl FilmcraftApp {
         }
         self.ui.dock = layout;
         self.ui.closed_floating = closed_floating;
+        self.ui.closed_windows = closed_windows;
         // As in production, an applied Activate brings its panel forward: for a panel in a
         // floating window the next dock pass raises that window once. A docked panel's tab is
         // already in front. Either way key focus stays where it was: production's raised window

@@ -281,20 +281,24 @@ fn footer(app: &mut FilmcraftApp, ui: &mut egui::Ui, ctx: &egui::Context, entrie
     });
 }
 
+/// NTMapp: the least width of the panel for the path beside the file types and the view.
+const PATH_ROOM: f32 = 450.0;
+
 /// The two toolbar rows: navigation, the path, the file types and the view; Ingest and Import as Image Sequence.
 fn toolbar(app: &mut FilmcraftApp, ui: &mut egui::Ui, ctx: &egui::Context, dir: &str, prefs: &mb::MediaBrowserPrefs) {
     use craft::behavior::{EditPolicy, IconId};
     use craft::theme::ControlSize;
-    use craft::ui::buttons::{Button, IconButton};
-    use craft::ui::choice::{Checkbox, Segmented};
-    use craft::ui::contract::{Bind, Entry as MenuEntry, PopupKind, Props as _, Show as _, ShowContainer as _, Sizing, Trigger};
-    use craft::ui::controls::disclosure::DisclosureGlyph;
+    use craft::ui::buttons::IconButton;
+    use craft::ui::choice::Checkbox;
+    use craft::ui::contract::{Bind, Props as _, Show as _, ShowContainer as _, Sizing};
     use craft::ui::layout_components::Row;
-    use craft::ui::menu::{Menu, MenuRow, menu_rows};
     use craft::ui::text::TextField;
 
     let dir = dir.to_owned();
     // The first row never wraps: the path field gives way to the controls after it.
+    // NTMapp: in a panel as narrow as on a laptop's screen those have a row of their own, as they left three letters of the
+    // path.
+    let roomy = ui.available_width() >= PATH_ROOM;
     Row::new().fill_width().show(ui, |ui, _| {
         for (icon, id, tip, enabled) in [
             ("chevron_left", "back", tl!("Go Back"), !app.session.browser.back.is_empty()),
@@ -315,39 +319,13 @@ fn toolbar(app: &mut FilmcraftApp, ui: &mut egui::Ui, ctx: &egui::Context, dir: 
             exec(app, ctx, "mediaBrowser.navigate", json!({"path": path}));
             refresh(ctx);
         }
-        let label =
-            mb::FILE_TYPES.iter().find(|f| f.0 == prefs.file_types).map(|f| crate::i18n::t(f.1).to_owned()).unwrap_or_else(|| format!(".{}", prefs.file_types));
-        let opener = Button::new(label).trailing_icon(DisclosureGlyph::menu_button()).popup(PopupKind::Menu).automation_key("mediaBrowser.fileTypes").show(ui);
-        let mut rows: Vec<_> = mb::FILE_TYPES
-            .iter()
-            .map(|(key, label)| {
-                MenuRow::Entry(
-                    MenuEntry::new((*key).to_owned(), crate::i18n::t(label).to_owned())
-                        .checked(prefs.file_types == *key)
-                        .full_key(format!("mediaBrowser.fileTypes.{key}")),
-                )
-            })
-            .collect();
-        let extensions = mb::extensions()
-            .into_iter()
-            .map(|ext| MenuRow::Entry(MenuEntry::new(ext.to_owned(), format!(".{ext}")).checked(prefs.file_types == ext)))
-            .collect();
-        // Production ruled the file kinds off from the File Extension submenu.
-        rows.push(MenuRow::Entry(MenuEntry::separator()));
-        rows.push(MenuRow::Submenu(tl!("File Extension").into(), extensions));
-        let picked = Menu::new(tl!("File Types Displayed")).opened_by(&opener.response, Trigger::Click).show(ui, |ui, _| menu_rows(ui, &rows));
-        if let Some(kind) = picked.inner.flatten() {
-            exec(app, ctx, "mediaBrowser.settings", json!({"fileTypes": kind}));
-        }
-        let views = [
-            MenuEntry::new("list".to_owned(), tl!("List View")).icon(IconId::new("list")).full_key("mediaBrowser.view.list"),
-            MenuEntry::new("thumbnails".to_owned(), tl!("Thumbnail View")).icon(IconId::new("grid")).full_key("mediaBrowser.view.thumbnails"),
-        ];
-        let view = Segmented::new(tl!("View"), Bind::given(prefs.view.clone()), &views).show(ui);
-        if let Some(view) = view.value() {
-            exec(app, ctx, "mediaBrowser.settings", json!({"view": view}));
+        if roomy {
+            filters(app, ui, ctx, prefs);
         }
     });
+    if !roomy {
+        Row::new().fill_width().show(ui, |ui, _| filters(app, ui, ctx, prefs));
+    }
     Row::new().fill_width().wrap(true).show(ui, |ui, _| {
         let mut ingest = app.session.project.settings.ingest.enabled;
         let edit = Checkbox::new(Bind::bound(&mut ingest)).label(tl!("Ingest")).automation_key("mediaBrowser.ingest").show(ui);
@@ -369,4 +347,45 @@ fn toolbar(app: &mut FilmcraftApp, ui: &mut egui::Ui, ctx: &egui::Context, dir: 
             exec(app, ctx, "mediaBrowser.settings", json!({"importAsImageSequence": sequence}));
         }
     });
+}
+
+/// The file types shown and the view of the entries.
+fn filters(app: &mut FilmcraftApp, ui: &mut egui::Ui, ctx: &egui::Context, prefs: &mb::MediaBrowserPrefs) {
+    use craft::behavior::IconId;
+    use craft::ui::buttons::Button;
+    use craft::ui::choice::Segmented;
+    use craft::ui::contract::{Bind, Entry as MenuEntry, PopupKind, Props as _, Show as _, ShowContainer as _, Trigger};
+    use craft::ui::controls::disclosure::DisclosureGlyph;
+    use craft::ui::menu::{Menu, MenuRow, menu_rows};
+
+    let label =
+        mb::FILE_TYPES.iter().find(|f| f.0 == prefs.file_types).map(|f| crate::i18n::t(f.1).to_owned()).unwrap_or_else(|| format!(".{}", prefs.file_types));
+    let opener = Button::new(label).trailing_icon(DisclosureGlyph::menu_button()).popup(PopupKind::Menu).automation_key("mediaBrowser.fileTypes").show(ui);
+    let mut rows: Vec<_> = mb::FILE_TYPES
+        .iter()
+        .map(|(key, label)| {
+            MenuRow::Entry(
+                MenuEntry::new((*key).to_owned(), crate::i18n::t(label).to_owned())
+                    .checked(prefs.file_types == *key)
+                    .full_key(format!("mediaBrowser.fileTypes.{key}")),
+            )
+        })
+        .collect();
+    let extensions =
+        mb::extensions().into_iter().map(|ext| MenuRow::Entry(MenuEntry::new(ext.to_owned(), format!(".{ext}")).checked(prefs.file_types == ext))).collect();
+    // Production ruled the file kinds off from the File Extension submenu.
+    rows.push(MenuRow::Entry(MenuEntry::separator()));
+    rows.push(MenuRow::Submenu(tl!("File Extension").into(), extensions));
+    let picked = Menu::new(tl!("File Types Displayed")).opened_by(&opener.response, Trigger::Click).show(ui, |ui, _| menu_rows(ui, &rows));
+    if let Some(kind) = picked.inner.flatten() {
+        exec(app, ctx, "mediaBrowser.settings", json!({"fileTypes": kind}));
+    }
+    let views = [
+        MenuEntry::new("list".to_owned(), tl!("List View")).icon(IconId::new("list")).full_key("mediaBrowser.view.list"),
+        MenuEntry::new("thumbnails".to_owned(), tl!("Thumbnail View")).icon(IconId::new("grid")).full_key("mediaBrowser.view.thumbnails"),
+    ];
+    let view = Segmented::new(tl!("View"), Bind::given(prefs.view.clone()), &views).show(ui);
+    if let Some(view) = view.value() {
+        exec(app, ctx, "mediaBrowser.settings", json!({"view": view}));
+    }
 }

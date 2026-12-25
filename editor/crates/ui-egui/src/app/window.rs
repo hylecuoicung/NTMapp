@@ -124,6 +124,11 @@ impl FilmcraftApp {
             Some(i) if !open => Some(self.ui.closed_floating.remove(i).1),
             _ => None,
         };
+        // NTMapp: and its window goes back to its place on the desktop, on a screen that is there
+        let place = match self.ui.closed_windows.iter().position(|(k, _)| *k == p) {
+            Some(i) if refloat.is_some() => Some(self.ui.closed_windows.remove(i).1),
+            _ => None,
+        };
         // a bin panel opens as a window of its own
         let refloat = refloat.or_else(|| (matches!(p, PanelKind::Bin(_)) && !open).then_some(dock::BIN_WINDOW));
         if p == PanelKind::Timeline {
@@ -158,6 +163,9 @@ impl FilmcraftApp {
                 // place is kept rather than lost
                 log::warn!("could not float {} again: {e}", p.id());
                 self.ui.closed_floating.push((p, rect));
+                self.ui.closed_windows.extend(place.map(|place| (p, place)));
+            } else if place.is_some() {
+                let _ = self.apply_dock(craft::behavior::dock::Action::set_native(p, place));
             }
         }
         let _ = self.apply_dock(craft::behavior::dock::Action::activate(p));

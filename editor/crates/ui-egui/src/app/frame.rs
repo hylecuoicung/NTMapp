@@ -303,12 +303,20 @@ impl FilmcraftApp {
     /// Called by `ui_inner` after the panic guard, so a panel that panics on every pass cannot hide it.
     pub(super) fn error_window(&mut self, ui: &mut egui::Ui) {
         let Some(msg) = self.ui_error.clone() else { return };
+        if self.error_answered {
+            self.ui_error = None;
+            return;
+        }
+        // NTMapp: the open state is this pass's own, as in every other prompt: the prompt's own stays closed after the first
+        // Continue, so a second error was never shown
+        let mut open = true;
         let mut prompt = Prompt::new(
             tl!("FilmCraft hit an error").to_string(),
             tl!("Something went wrong while drawing the window. Your project is still open; save it to be safe.").to_string(),
         )
         .paragraph(crate::i18n::named(&msg).into_owned())
         .automation_key("error")
+        .opened(Bind::bound(&mut open))
         .answers([
             FooterButton::new(tl!("Save Project").to_string(), DialogRole::Accept).stays_open(true).key("save").start_place(0),
             FooterButton::new(tl!("Continue").to_string(), DialogRole::Cancel).key("dismiss").start_place(1),
@@ -325,6 +333,7 @@ impl FilmcraftApp {
         }
         if out.closed.is_some() {
             self.ui_error = None;
+            self.error_answered = true;
         }
     }
 }
