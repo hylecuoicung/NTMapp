@@ -1,7 +1,11 @@
 use std::sync::PoisonError;
 
 use craft_cms::{Profile, Transform};
-use photocraft_geom::{Interpolation, TILE_SIZE};
+use photocraft_geom::Interpolation;
+// NTMapp: moved to `photocraft_io`, whose PSD writer renders the contents in the same colours.
+pub(super) use photocraft_io::contents_colors::buffer_to_surface;
+use photocraft_io::contents_colors::composite_in_blocks;
+pub(crate) use photocraft_io::contents_colors::{RasterConversion, raster_profile};
 
 use super::{
     Arc, ColorMode, Document, Layer, LayerContent, LayerId, Metadata, Mutex, PixelFormat, Rect, Result, SampleType, Session, SmartObject, SmartSource, Surface,
@@ -218,76 +222,6 @@ pub(crate) fn restore_unrendered<E>(
     Ok(())
 }
 
-pub(super) fn buffer_to_surface(buf: &photocraft_compose::Buffer, fmt: PixelFormat) -> Surface {
-    let n = fmt.channels();
-    let mut data = vec![0.0f32; buf.px.len() * n];
-    for (p, out) in buf.px.iter().zip(data.chunks_exact_mut(n)) {
-        photocraft_raster::from_rgba_into(&fmt, *p, out);
-    }
-    let mut s = Surface::new(fmt);
-    if !buf.rect.is_empty() {
-        s.write_region(buf.rect, &data);
-    }
-    s.prune();
-    s
-}
-
-// NTMapp: from upstream #23746.
-/// Untagged float RGB and gray sources, like documents widened by Image › Mode, hold linear light.
-pub(crate) fn raster_profile(doc: &Document) -> Arc<Profile> {
-    crate::color_cmds::embedded_profile(doc).unwrap_or_else(|| match (doc.pixel_format().mode, doc.depth) {
-        (ColorMode::Rgb, SampleType::F32) => Arc::new(craft_cms::Builtin::LinearSrgb.profile().clone()),
-        (ColorMode::Grayscale, SampleType::F32) => Arc::new(craft_cms::builtin::linear_gray().clone()),
-        _ => crate::color_cmds::working_profile(doc.mode),
-    })
-}
-
-/// Convert the composite before resampling, using the same transform for every band of a
-/// File › Place job and every block of a later refresh. Matching profiles need no round trip.
-pub(crate) struct RasterConversion {
-    input: PixelFormat,
-    output: PixelFormat,
-    transform: Transform,
-}
-
-impl RasterConversion {
-    pub(crate) fn new(src: &Document, output: PixelFormat, destination: &Profile) -> Result<Option<Self>> {
-        Self::from_profile(src.pixel_format(), &raster_profile(src), output, destination)
-    }
-
-    pub(super) fn from_profile(mut input: PixelFormat, source: &Profile, output: PixelFormat, destination: &Profile) -> Result<Option<Self>> {
-        // NTMapp: by colours, not bytes. Photoshop writes a profile in other bytes than ours, and the
-        // round trip that made changes inks (black alone stops being black alone).
-        if source.same_colors(destination) {
-            return Ok(None);
-        }
-        let transform = Transform::new(source, destination, craft_cms::Intent::RelativeColorimetric, true)
-            .map_err(|e| other(format!("can't convert the smart object's colours: {e}")))?;
-        // convert_surface keeps its input precision. Widen first, but narrow only after the transform.
-        if output.sample.bits() > input.sample.bits() {
-            input.sample = output.sample;
-        }
-        Ok(Some(Self { input, output, transform }))
-    }
-
-    pub(crate) fn flatten(&self, src: &Document) -> Surface {
-        composite_in_blocks(src, self.output, Some(self))
-    }
-
-    pub(crate) fn composite(&self, src: &Document, rect: Rect) -> Surface {
-        self.convert(&photocraft_compose::composite_to_surface(src, rect, self.input, None))
-    }
-
-    fn convert(&self, surface: &Surface) -> Surface {
-        let converted = crate::color_cmds::convert_surface(surface, self.input.mode, self.output, &self.transform);
-        if converted.format() == self.output { converted } else { converted.convert(self.output) }
-    }
-
-    pub(super) fn stack(&self, buf: &photocraft_compose::Buffer) -> Surface {
-        self.convert(&buffer_to_surface(buf, self.input))
-    }
-}
-
 /// A source's pixels in `fmt` from a flattened `buf` (the stack-mode combine, which has no
 /// document to composite).
 pub(super) fn source_surface_from_buffer(src: &Document, buf: &photocraft_compose::Buffer, fmt: PixelFormat) -> Result<Surface> {
@@ -302,7 +236,7 @@ pub(super) fn flattened_source(src: &Document, fmt: PixelFormat, destination: Op
     if u64::from(b.width()) * u64::from(b.height()) > photocraft_compose::MAX_RENDER_PIXELS {
         return Err(other(format!("the smart object's {}×{} contents are too large to render", b.width(), b.height())));
     }
-    let conversion = destination.map(|profile| RasterConversion::new(src, fmt, profile)).transpose()?.flatten();
+    let conversion = destination.map(|profile| RasterConversion::new(src, fmt, profile)).transpose().map_err(other)?.flatten();
     // NTMapp: the native path is from upstream #18725.
     // The banded compositor composites CMYK in inks and Lab in L, a and b: not the same pixels as
     // the RGBA buffer, so a mode change keeps the buffer path. A CMYK (or Lab) source going into
@@ -320,51 +254,6 @@ pub(super) fn flattened_source(src: &Document, fmt: PixelFormat, destination: Op
         return Ok(composite_in_blocks(src, fmt, conversion.as_ref()));
     }
     convert_source(src, fmt, |f| composite_in_blocks(src, f, None))
-}
-
-/// Pixels per block of [`composite_in_blocks`]: the compositor's own bands are 8 Mpx, which for
-/// most sources is the whole image again (a band and its f32 conversion are 32 bytes a pixel).
-const BLOCK_PIXELS: u64 = 1 << 20;
-
-/// [`photocraft_compose::flatten_to_surface`] of `src`, composited a block at a time so the float
-/// composite and its conversion never cover more than [`BLOCK_PIXELS`]. Blocks are whole tiles,
-/// so each block's tiles move into the result as they are: nothing is allocated outside the
-/// block, and nothing is copied.
-fn composite_in_blocks(src: &Document, fmt: PixelFormat, conversion: Option<&RasterConversion>) -> Surface {
-    let b = src.bounds();
-    let (bw, bh) = block_size(b.width());
-    let mut out = Surface::new(fmt);
-    // On the tile grid even if the bounds aren't, so no tile is shared by two blocks.
-    let mut y = b.y0 - b.y0.rem_euclid(TILE_SIZE);
-    while y < b.y1 {
-        let y1 = y.saturating_add(bh);
-        let mut x = b.x0 - b.x0.rem_euclid(TILE_SIZE);
-        while x < b.x1 {
-            let x1 = x.saturating_add(bw);
-            let block = Rect::new(x, y, x1, y1).intersect(&b);
-            if !block.is_empty() {
-                let mut part = match conversion {
-                    Some(c) => c.composite(src, block),
-                    None => photocraft_compose::composite_to_surface(src, block, fmt, None),
-                };
-                out.put_tiles(part.take_tiles(block));
-            }
-            x = x1;
-        }
-        y = y1;
-    }
-    out.prune();
-    out
-}
-
-/// Width and height of a block of [`composite_in_blocks`] for a `width`-pixel source: whole tiles,
-/// the full width (up to [`BLOCK_PIXELS`] over one row of tiles) and as many rows of tiles as fit.
-fn block_size(width: u32) -> (i32, i32) {
-    let tile = TILE_SIZE.unsigned_abs() as u64;
-    let across = u64::from(width.max(1)).div_ceil(tile) * tile;
-    let bw = across.min((BLOCK_PIXELS / tile / tile).max(1) * tile);
-    let bh = (BLOCK_PIXELS / bw / tile).max(1) * tile;
-    (i32::try_from(bw).unwrap_or(TILE_SIZE), i32::try_from(bh).unwrap_or(TILE_SIZE))
 }
 
 /// Runs the gray and 32-bit conversions a source needs to reach `fmt`; `raster` yields the
@@ -538,18 +427,6 @@ mod tests {
         assert!(cache_get(&key).is_none(), "{bytes} bytes against a limit of {}", bytes - 1);
         cache_put_within(key, img, bytes);
         assert!(cache_get(&key).is_some());
-    }
-
-    #[test]
-    fn blocks_are_whole_tiles_within_their_pixel_budget_however_wide_the_source() {
-        for width in [1u32, 255, 4096, 5000, 300_000, u32::MAX] {
-            let (bw, bh) = block_size(width);
-            assert!(bw > 0 && bh > 0 && bw % TILE_SIZE == 0 && bh % TILE_SIZE == 0, "{width}: {bw}×{bh}");
-            assert!(u64::from(bw.unsigned_abs()) * u64::from(bh.unsigned_abs()) <= BLOCK_PIXELS, "{width}: {bw}×{bh}");
-        }
-        assert_eq!(block_size(4096), (4096, 256));
-        assert_eq!(block_size(1000), (1024, 1024));
-        assert_eq!(block_size(300_000), (4096, 256));
     }
 
     #[test]

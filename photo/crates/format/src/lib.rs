@@ -264,6 +264,12 @@ pub fn read_manifest(bytes: &[u8]) -> Result<Manifest> {
     store::read_manifest(&src, &LoadOptions::default())
 }
 
+/// NTMapp: one blob of a ZIP bundle by its hash in the manifest, such as the file a smart object embeds. The rest of
+/// the bundle isn't decoded.
+pub fn read_blob(bytes: &[u8], hash: &str) -> Result<std::sync::Arc<Vec<u8>>> {
+    store::read_blob(&store::ZipSource::new(bytes)?, hash)
+}
+
 /// The embedded thumbnail, if present (PNG bytes).
 pub fn read_thumbnail(bytes: &[u8]) -> Result<Option<Vec<u8>>> {
     let src = store::ZipSource::new(bytes)?;

@@ -95,6 +95,48 @@ fn padded_fx(fx: &craft_psd::filter_effects::FilterEffects) -> Vec<u8> {
     d
 }
 
+/// NTMapp: brings the unfiltered pixels `doc` was opened with (`FEid`) into the colours its layers are being
+/// converted to, for Image › Mode and Convert to Profile. The save writes them again for a smart object that is
+/// otherwise as it was opened, and outside a filter mask they are the picture. `doc` still has its old mode; `to`
+/// is the new one and `convert` converts one surface, keeping its depth.
+pub fn convert_filter_caches(doc: &mut Document, to: photocraft_color::ColorMode, convert: &dyn Fn(&Surface) -> Surface) {
+    use craft_psd::filter_effects::{FilterEffects, FilterEffectsItem};
+    use photocraft_color::{PixelFormat, SampleType};
+    let (mode, depth) = (doc.pixel_format().mode, doc.depth);
+    let converted = |item: &FilterEffectsItem| {
+        let sample = match item.depth {
+            8 => SampleType::U8,
+            16 => SampleType::U16,
+            32 => SampleType::F32,
+            _ => return None,
+        };
+        // Pixels from the other side of 32 bits are in another tone curve, and the save makes them anew.
+        if (sample == SampleType::F32) != (depth == SampleType::F32) {
+            return None;
+        }
+        let unfiltered = crate::smart_map::unfiltered_from_item(item, PixelFormat::new(mode, sample, true))?;
+        let area = photocraft_geom::Rect::new(item.rect.left, item.rect.top, item.rect.right, item.rect.bottom);
+        let made = crate::smart_map::feid_item(&item.id, &convert(&unfiltered), None, area, PixelFormat::new(to, sample, true))?;
+        Some(FilterEffectsItem { version: item.version, mask: item.mask.clone(), ..made })
+    };
+    for (_, key, data) in &mut doc.metadata.psd_global_blocks {
+        if !FX_KEYS.contains(&&*key) {
+            continue;
+        }
+        let Ok(mut fx) = FilterEffects::parse(data) else { continue };
+        let mut changed = false;
+        for item in &mut fx.items {
+            if let Some(made) = converted(item) {
+                *item = made;
+                changed = true;
+            }
+        }
+        if changed {
+            *data = std::sync::Arc::new(padded_fx(&fx));
+        }
+    }
+}
+
 pub(super) const LINK_KEYS: [&[u8; 4]; 4] = [b"lnk2", b"lnk3", b"lnkD", b"lnkE"];
 
 const FX_KEYS: [&[u8; 4]; 2] = [b"FEid", b"FXid"];

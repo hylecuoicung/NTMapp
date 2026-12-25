@@ -32,11 +32,12 @@ use document::document_to_psd_sized;
 pub use document::{document_to_psd, document_to_psd_with};
 use document::{document_to_psd_nested, mask_parameters};
 pub(crate) use estimate::{fit_psd_size, psd_version, sign_global_blocks};
-pub use losses::losses;
+pub use losses::{losses, unsaid_losses};
 pub(crate) use resources::{
     global_block, guides_resource, imported_clipping_flatness_edit, imported_resource_data, keep_imported_resource, legacy_name, pascal_names_resource,
     path_resources, unicode_names_resource,
 };
+pub use smart::convert_filter_caches;
 use smart::{
     LINK_KEYS, SmartOut, Source, contents_uuid, effects_unchanged, embed_source_hash, legacy_effects_current, masked, shows_filters, size_from_layer,
     smart_keys, upsert,
@@ -106,6 +107,9 @@ pub struct PsdExportOptions {
     /// off, since a stored path is document data rather than a granted file: such a layer is
     /// then written as pixels, with a warning.
     pub read_linked_files: bool,
+    /// NTMapp: fail with [`crate::IoError::LinkedFile`] when a linked smart object's file can't be read, instead of
+    /// writing the layer as pixels: for a save that becomes the document's own file. Off by default.
+    pub require_linked_files: bool,
     /// Park each encoded channel on the scratch disk, not in memory, when the document's raw
     /// pixel bytes (layers and composite) reach this and spilling is on (`None`: never). The
     /// save then holds the file model's structure, not a second copy of its pixels (#5333).
@@ -125,6 +129,7 @@ impl Default for PsdExportOptions {
             maximize_compatibility: true,
             document_path: None,
             read_linked_files: true,
+            require_linked_files: false,
             stage_on_scratch_from: None,
             embed_icc: true,
         }
@@ -136,12 +141,18 @@ struct Ex<'c> {
     /// cancelled save stops within a band (#5333).
     ctl: Interrupt<'c>,
     fmt: PixelFormat,
+    /// NTMapp: the document's colours, which the contents of its smart objects are rendered in.
+    profile: std::sync::Arc<craft_cms::Profile>,
     /// Document resolution (for generated type-layer data).
     dpi: f32,
     /// The document's own file, which linked smart objects are resolved against.
     document: Option<std::path::PathBuf>,
     /// Whether linked files may be read and embedded ([`PsdExportOptions::read_linked_files`]).
     read_linked_files: bool,
+    /// NTMapp: whether a linked file that can't be read fails the save ([`PsdExportOptions::require_linked_files`]).
+    require_linked_files: bool,
+    /// The first linked smart object that had to be written as pixels against [`Self::require_linked_files`].
+    lost_link: Option<String>,
     /// Character/paragraph styles written into every type layer's engine data.
     text_styles: photocraft_doc::TextStyles,
     mask_fmt: PixelFormat,
@@ -791,6 +802,7 @@ impl Ex<'_> {
         let src = match self.smart_source(sm, template.as_ref()) {
             Ok(s) => s,
             Err(e) => {
+                self.note_lost_link(l, sm, template.as_ref(), &e);
                 raw.retain(|(k, _)| !matches!(k, b"SoLd" | b"PlLd" | b"SoLE"));
                 self.warnings.push(format!("layer \"{}\": smart object written as pixels ({e})", l.name));
                 return;
@@ -935,6 +947,16 @@ impl Ex<'_> {
         self.warnings.extend(warnings.into_iter().map(|w| if w.starts_with("layer ") { w } else { format!("layer \"{}\": {w}", l.name) }));
     }
 
+    /// NTMapp: notes that `sm` can only be written as pixels, for `why`, when its file on disk was required.
+    fn note_lost_link(&mut self, l: &Layer, sm: &photocraft_doc::SmartObject, template: Option<&crate::smart_map::Placed>, why: &str) {
+        let photocraft_doc::SmartSource::Linked { path } = &sm.source else { return };
+        // A link the file itself holds (an opened PSD's) isn't one to a file on disk.
+        let in_file = self.smart.known.contains(path) || template.is_some_and(|t| t.idnt == *path);
+        if self.require_linked_files && self.lost_link.is_none() && !in_file {
+            self.lost_link = Some(format!("layer \"{}\": {why}", l.name));
+        }
+    }
+
     /// Whether a CS2 placed layer (`PlLd` with no `SoLd`, #2465) no longer matches its record:
     /// moved, transformed, warped, filtered or given other contents. `false` for a record that
     /// can't be read (or whose warp can't), or whose file isn't embedded: its contents were never
@@ -1064,7 +1086,7 @@ impl Ex<'_> {
     }
 
     /// The composite of the source `uuid` (an embedded file of this export or of the imported
-    /// document) in the document's pixel format, its top-left at the origin; decoded once.
+    /// document) in the document's pixel format and colours, its top-left at the origin; decoded once.
     fn source_composite(&mut self, uuid: &str) -> Option<(std::sync::Arc<Surface>, photocraft_geom::Rect)> {
         if let Some(c) = self.smart.composites.get(uuid) {
             return c.clone();
@@ -1082,21 +1104,11 @@ impl Ex<'_> {
                 file.and_then(|f| crate::import(&f.file_name, &f.bytes).ok()).map(|r| r.document)
             }
         };
-        let c = doc.map(|d| {
-            let mut s = Surface::new(self.fmt);
-            let fmt = self.fmt;
-            let _ = photocraft_compose::render_bands(&d, d.bounds(), 0, |band| -> Result<(), ()> {
-                let mut vals = Vec::with_capacity(band.px.len() * fmt.channels());
-                let mut v = [0.0f32; 5];
-                for p in &band.px {
-                    let n = photocraft_raster::from_rgba_into(&fmt, *p, &mut v);
-                    vals.extend_from_slice(&v[..n]);
-                }
-                s.write_region(band.rect, &vals);
-                Ok(())
-            });
-            s.prune();
-            (std::sync::Arc::new(s), d.bounds())
+        // NTMapp: in the document's colours, as the canvas renders the contents.
+        let c = doc.and_then(|d| {
+            let conversion = crate::contents_colors::RasterConversion::new(&d, self.fmt, &self.profile).ok()?;
+            let s = crate::contents_colors::composite_in_blocks(&d, self.fmt, conversion.as_ref());
+            Some((std::sync::Arc::new(s), d.bounds()))
         });
         self.smart.composites.insert(uuid.to_string(), c.clone());
         c
@@ -1130,11 +1142,24 @@ impl Ex<'_> {
             let doc = photocraft_format::load_from_bytes(bytes).map_err(|e| format!("its contents can't be read: {e}"))?;
             let (file, warnings) = document_to_psd_nested(
                 &doc,
-                &PsdExportOptions { force_psb: true, document_path: self.document.clone(), read_linked_files: self.read_linked_files, ..Default::default() },
+                &PsdExportOptions {
+                    force_psb: true,
+                    document_path: self.document.clone(),
+                    read_linked_files: self.read_linked_files,
+                    require_linked_files: self.require_linked_files,
+                    ..Default::default()
+                },
                 self.smart.depth + 1,
                 &Interrupt::NONE,
             )
-            .map_err(|e| format!("its annotations cannot be written: {e}"))?;
+            .map_err(|e| match e {
+                crate::IoError::LinkedFile(lost) => {
+                    let lost = format!("smart object {file_name}: {lost}");
+                    self.lost_link.get_or_insert_with(|| lost.clone());
+                    lost
+                }
+                e => format!("its annotations cannot be written: {e}"),
+            })?;
             let data = file.to_bytes().map_err(|e| format!("its contents can't be written: {e}"))?;
             let stem = file_name.rsplit_once('.').map_or(file_name, |(a, _)| a);
             self.warnings.extend(warnings.into_iter().map(|w| format!("smart object {stem}: {w}")));

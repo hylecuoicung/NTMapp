@@ -774,6 +774,9 @@ fn a_synthetic_save_press_on_the_hosted_prompt_is_refused_and_reported() {
     assert!(h.state().ui.status_error, "the refusal is shown as an error");
 }
 
+#[path = "tests/lossy_tests.rs"]
+mod lossy_tests;
+
 #[path = "tests/tiff_tests.rs"]
 mod tiff_tests;
 

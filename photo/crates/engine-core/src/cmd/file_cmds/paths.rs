@@ -148,6 +148,8 @@ fn losses(doc: &photocraft_doc::Document, ext: &str) -> Vec<String> {
     match ext {
         // NTMapp: a PSD drops things too (upstream #22567).
         "psd" | "psb" => photocraft_io::psd_losses(doc, &filter_name),
+        // NTMapp: the layers of a TIFF are a PSD's.
+        "tif" | "tiff" if photocraft_io::tiff_layers::would_write_layers(doc) => photocraft_io::psd_losses(doc, &filter_name),
         "ora" => photocraft_io::ora_losses(doc),
         _ => Vec::new(),
     }
@@ -163,10 +165,19 @@ pub fn holds_at(doc: &photocraft_doc::Document, path: &str) -> bool {
     extension(path).is_some_and(|ext| holds(doc, &ext))
 }
 
-/// What a save of `doc` to `path` would leave out when its layered format can't hold it; empty for
-/// other formats.
+/// What a save of `doc` to `path` would leave out when its layered format (or a TIFF saved with its
+/// layers) can't hold it; empty for other formats.
 pub fn losses_at(doc: &photocraft_doc::Document, path: &str) -> Vec<String> {
     extension(path).map_or_else(Vec::new, |ext| losses(doc, &ext))
+}
+
+/// NTMapp: the part of [`losses_at`] that the file's writer gives no warning about.
+pub fn unsaid_losses_at(doc: &photocraft_doc::Document, path: &str) -> Vec<String> {
+    match extension(path).as_deref() {
+        Some("psd" | "psb") => photocraft_io::psd_unsaid_losses(doc),
+        Some("tif" | "tiff") if photocraft_io::tiff_layers::would_write_layers(doc) => photocraft_io::psd_unsaid_losses(doc),
+        _ => Vec::new(),
+    }
 }
 
 /// Whether `path` names a document template (.psdt). A template opens as a new untitled document

@@ -4,7 +4,7 @@
 
 use photocraft_doc::{Adjustment, Document, Layer, LayerContent, SmartObject, SmartSource};
 
-use super::{Ex, effect_blends, filter_stack, preserved_blocks};
+use super::{Ex, MAX_NESTING, effect_blends, filter_stack, preserved_blocks};
 
 /// What a PSD or PSB of `doc` would leave out or change, by the writer's own checks: blend modes
 /// PSD has no form for, adjustments the writer can't write, smart filters too large for a file, and
@@ -34,22 +34,87 @@ pub fn losses(doc: &Document, filter_name: &dyn Fn(&str) -> String) -> Vec<Strin
             }
             LayerContent::Smart(sm) => {
                 changed_filters(l, sm, filter_name, &mut lost);
-                // The writer has nowhere to put it, so the file opens with the plain contents.
-                if sm.stack_mode.is_some() {
-                    lost.push(format!("layer \"{}\": its Stack Mode", l.name));
-                }
             }
             _ => {}
         }
+    }
+    lost.extend(unsaid_losses(doc));
+    lost
+}
+
+/// The part of [`losses`] the writer gives no warning about, as it has nowhere to put them: Stack Mode, video frames,
+/// variables and data sets, also of the documents inside smart objects.
+pub fn unsaid_losses(doc: &Document) -> Vec<String> {
+    let mut lost = Vec::new();
+    for (_, _, l) in doc.walk() {
+        if let LayerContent::Smart(sm) = &l.content {
+            // The file opens with the plain contents.
+            if sm.stack_mode.is_some() {
+                lost.push(stack_mode(&l.name));
+            }
+            if let SmartSource::Embedded { bytes, .. } = &sm.source {
+                lost_inside(&l.name, bytes, 1, &mut lost);
+            }
+        }
         // Of a video layer the writer keeps the frame shown, as the layer's pixels.
         if l.video.as_ref().is_some_and(|v| v.len() > 1) {
-            lost.push(format!("layer \"{}\": its video frames, except the one shown", l.name));
+            lost.push(video_frames(&l.name));
         }
     }
     if !doc.variables.defs.is_empty() || !doc.variables.data_sets.is_empty() {
-        lost.push("the variables and data sets".into());
+        lost.push(DATA_SETS.into());
     }
     lost
+}
+
+const DATA_SETS: &str = "the variables and data sets";
+
+fn stack_mode(layer: &str) -> String {
+    format!("layer \"{layer}\": its Stack Mode")
+}
+
+fn video_frames(layer: &str) -> String {
+    format!("layer \"{layer}\": its video frames, except the one shown")
+}
+
+/// [`unsaid_losses`] of the document `bytes` that smart object `name` embeds: the save writes a `.pcraft` one again as a
+/// PSB, by the same writer. Only its description is read, never its pixels, as a save asks this before it starts.
+fn lost_inside(name: &str, bytes: &[u8], depth: u32, lost: &mut Vec<String>) {
+    use photocraft_format::manifest::{ContentM, LayerM, SmartSourceM};
+    fn walk(layers: &[LayerM], bytes: &[u8], depth: u32, lost: &mut Vec<String>) {
+        for l in layers {
+            match &l.content {
+                ContentM::Group { children, .. } => walk(children, bytes, depth, lost),
+                ContentM::Smart { source, stack_mode: mode, .. } => {
+                    if mode.is_some() {
+                        lost.push(stack_mode(&l.name));
+                    }
+                    if let SmartSourceM::Embedded { file_name, blob } = source
+                        && depth < MAX_NESTING
+                        && file_name.ends_with(".pcraft")
+                        && let Ok(inner) = photocraft_format::read_blob(bytes, blob)
+                    {
+                        lost_inside(&l.name, &inner, depth + 1, lost);
+                    }
+                }
+                _ => {}
+            }
+            if l.video.as_ref().is_some_and(|v| v.frames.len() > 1) {
+                lost.push(video_frames(&l.name));
+            }
+        }
+    }
+    if !photocraft_format::is_pcraft(bytes) {
+        return;
+    }
+    let Ok(manifest) = photocraft_format::read_manifest(bytes) else { return };
+    let doc = &manifest.document;
+    let mut inside = Vec::new();
+    walk(&doc.layers, bytes, depth, &mut inside);
+    if !doc.variables.defs.is_empty() || !doc.variables.data_sets.is_empty() {
+        inside.push(DATA_SETS.into());
+    }
+    lost.extend(inside.into_iter().map(|l| format!("smart object \"{name}\": {l}")));
 }
 
 /// Whether the writer leaves adjustment `a` of `l` out: a monochrome Channel Mixer in a CMYK

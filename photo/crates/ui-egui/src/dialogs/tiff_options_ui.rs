@@ -143,6 +143,8 @@ pub fn park(app: &mut PhotocraftApp, path: String, copy: bool, record: &'static 
 pub fn park_dialog(app: &mut PhotocraftApp, path: String, copy: bool, record: &'static str) -> Result<DialogId, String> {
     let doc = app.active_doc_id()?;
     let st = app.session.active().ok_or("no document")?;
+    // NTMapp: also a copy when its layers can't keep everything (a Stack Mode).
+    let copy = copy || app.saves_copy(&path, None)?;
     let layered = photocraft_engine::file_cmds::tiff_would_write_layers(&st.doc);
     let has_transparency = st.doc.background().is_none();
     // Starts where an unset Save Transparency writes: kept unless there are alpha or spot channels.

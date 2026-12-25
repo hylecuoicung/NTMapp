@@ -14,11 +14,14 @@
 //! a different CMYK profile therefore display approximately until compositing is mode-native.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Mutex};
 
-use craft_cms::{Builtin, ColorSpace, GamutCheck, Intent, Lut3d, Profile, SampleKind, Transform};
+use craft_cms::{Builtin, ColorSpace, GamutCheck, Intent, Lut3d, Profile, Transform};
 use photocraft_color::{Color, ColorMode, PixelFormat, SampleType};
 use photocraft_doc::{DocId, Document, Duotone, Effect, Fill, FxPaint, Layer, LayerContent, TextStyles};
+// NTMapp: moved to `photocraft_io`, whose PSD writer renders smart object contents in the same colours.
+pub(crate) use photocraft_io::contents_colors::embedded_profile;
+pub use photocraft_io::contents_colors::{convert_surface, mode_space, profile_from_bytes, working_profile};
 use photocraft_raster::Surface;
 use serde_json::{Value, json};
 
@@ -793,16 +796,6 @@ pub(crate) fn cms_err(e: craft_cms::CmsError) -> EngineError {
 
 // ------------------------------------------------------------------ profiles
 
-/// ICC colour space of a document mode.
-pub fn mode_space(mode: ColorMode) -> ColorSpace {
-    match mode {
-        ColorMode::Grayscale | ColorMode::Bitmap | ColorMode::Duotone => ColorSpace::Gray,
-        ColorMode::Cmyk => ColorSpace::Cmyk,
-        ColorMode::Lab => ColorSpace::Lab,
-        _ => ColorSpace::Rgb,
-    }
-}
-
 fn space_mode(cs: ColorSpace) -> Option<ColorMode> {
     Some(match cs {
         ColorSpace::Rgb => ColorMode::Rgb,
@@ -811,11 +804,6 @@ fn space_mode(cs: ColorSpace) -> Option<ColorMode> {
         ColorSpace::Lab => ColorMode::Lab,
         _ => return None,
     })
-}
-
-/// Working (default) profile of a mode.
-pub fn working_profile(mode: ColorMode) -> Arc<Profile> {
-    Arc::new(craft_cms::builtin::default_for(mode_space(mode)).unwrap_or(Builtin::Srgb.profile()).clone())
 }
 
 /// Resolve an export copy's working profile under the session's existing profile-read gate.
@@ -882,28 +870,6 @@ pub(crate) fn check_export_working_profile(s: &Session, id: &str, p: &Value) -> 
         export_working_profile(s, doc.mode)?;
     }
     Ok(())
-}
-
-/// Parses ICC bytes, caching by allocation so repeated lookups for the same document are free.
-pub fn profile_from_bytes(bytes: &Arc<Vec<u8>>) -> std::result::Result<Arc<Profile>, craft_cms::CmsError> {
-    type Cache = Mutex<Vec<(Weak<Vec<u8>>, Arc<Profile>)>>;
-    static CACHE: std::sync::OnceLock<Cache> = std::sync::OnceLock::new();
-    let cache = CACHE.get_or_init(Default::default);
-    {
-        let mut c = cache.lock().unwrap_or_else(|e| e.into_inner());
-        c.retain(|(w, _)| w.strong_count() > 0);
-        if let Some((_, p)) = c.iter().find(|(w, _)| w.as_ptr() == Arc::as_ptr(bytes)) {
-            return Ok(p.clone());
-        }
-    }
-    let p = Arc::new(Profile::parse(bytes)?);
-    cache.lock().unwrap_or_else(|e| e.into_inner()).push((Arc::downgrade(bytes), p.clone()));
-    Ok(p)
-}
-
-/// The document's embedded profile, when it parses and fits its mode.
-pub(crate) fn embedded_profile(doc: &Document) -> Option<Arc<Profile>> {
-    doc.icc_profile.as_ref().and_then(|b| profile_from_bytes(b).ok()).filter(|p| p.color_space == mode_space(doc.mode))
 }
 
 /// The document's profile: its embedded profile when it parses and matches the mode,
@@ -1038,65 +1004,6 @@ fn profile_json(p: &Profile) -> Value {
 }
 
 // ------------------------------------------------------------------ conversion
-
-/// Converts one surface's colour channels with `t` into `to` (alpha copied). Surfaces whose
-/// model is not `from` fall back to the generic per-pixel conversion.
-pub fn convert_surface(s: &Surface, from: ColorMode, to: PixelFormat, t: &Transform) -> Surface {
-    let sf = s.format();
-    if sf.mode != from || t.inputs() != sf.mode.color_channels() || t.outputs() != to.mode.color_channels() || sf.alpha != to.alpha {
-        return s.convert(to);
-    }
-    let (ss, ds) = (sf.channels(), to.channels());
-    let to = PixelFormat { sample: sf.sample, ..to };
-    // Default (untouched) pixel.
-    let dp = s.default_pixel();
-    let mut dpo = vec![0.0f32; ds];
-    // The channel counts were matched to the transform above, so neither conversion below is refused.
-    let _ = t.convert_f32(&dp, ss, &mut dpo, ds, true);
-    let mut out = Surface::with_default(to, &dpo);
-    // Convert every distinct tile once, in one parallel pass into a staging buffer, then store
-    // them. Coordinates that share a tile (a filled background) share the converted one (#4531).
-    let mut distinct: Vec<std::sync::Arc<photocraft_raster::Tile>> = Vec::new();
-    let mut slot: std::collections::HashMap<*const photocraft_raster::Tile, usize> = std::collections::HashMap::new();
-    let tiles: Vec<(photocraft_geom::TileCoord, usize)> = s
-        .tiles()
-        .map(|(c, tile)| {
-            let i = *slot.entry(std::sync::Arc::as_ptr(tile)).or_insert_with(|| {
-                distinct.push(tile.clone());
-                distinct.len() - 1
-            });
-            (*c, i)
-        })
-        .collect();
-    let tile_px = (photocraft_geom::TILE_SIZE * photocraft_geom::TILE_SIZE) as usize;
-    let dst_len = tile_px * to.bytes_per_pixel();
-    let kind = match sf.sample {
-        SampleType::U8 => SampleKind::U8,
-        SampleType::U16 => SampleKind::U16,
-        SampleType::F32 => SampleKind::F32,
-    };
-    let mut converted = Vec::with_capacity(distinct.len());
-    for batch in distinct.chunks(32) {
-        let mut staging = vec![0u8; dst_len * batch.len()];
-        {
-            let sources: Vec<_> = batch.iter().map(|tile| tile.bytes()).collect();
-            let jobs: Vec<(&[u8], &mut [u8])> = sources.iter().map(|bytes| &**bytes).zip(staging.chunks_mut(dst_len.max(1))).collect();
-            let _ = t.convert_bytes_many(kind, jobs, ss, ds, true);
-        }
-        for bytes in staging.chunks(dst_len.max(1)) {
-            let coord = photocraft_geom::TileCoord::new(0, 0);
-            let mut surface = Surface::new(to);
-            surface.tile_mut(coord).bytes_mut().copy_from_slice(bytes);
-            converted.push(surface.tile(coord).cloned());
-        }
-    }
-    for (coord, index) in tiles {
-        if let Some(Some(tile)) = converted.get(index) {
-            out.put_tiles([(coord, tile.clone())]);
-        }
-    }
-    out
-}
 
 /// Converts a colour value that is in `from` (the document's old mode) to the new mode.
 fn convert_color(c: &mut Color, from: ColorMode, to: ColorMode, t: &Transform) {
@@ -1267,12 +1174,46 @@ pub fn convert_document_from(doc: &mut Document, untagged: &Profile, dst: &Profi
         // Preserved PSD blocks describing colours in the old mode no longer apply.
     }
     convert_style_colors(&mut doc.text_styles, &mut |c| convert_color(c, from_mode, to_mode, &t));
+    convert_filter_caches(doc, from_mode, fmt, &t);
     doc.mode = to_mode;
     doc.icc_profile = Some(dst.to_bytes());
+    crate::lens_cmds::follow_transfer_curve(doc);
     // Leaving Indexed / Duotone: the palette and inks no longer apply.
     doc.color_table = None;
     doc.duotone = None;
     Ok(())
+}
+
+/// NTMapp: the pixels before smart filters that a PSD was opened with, converted with the layers.
+fn convert_filter_caches(doc: &mut Document, from: ColorMode, to: PixelFormat, t: &Transform) {
+    photocraft_io::convert_filter_caches(doc, to.mode, &|s| convert_surface(s, from, PixelFormat { sample: s.format().sample, ..to }, t));
+}
+
+/// NTMapp: Assign Profile keeps the numbers of `doc`'s own pixels, taken in `before` until now. A smart object's contents
+/// have their own profile and are converted to the document's at every render, so what is shown of them is converted
+/// here too: else the layer changed at its next transform, and a saved file had two colours of it.
+fn keep_smart_object_colors(doc: &mut Document, before: &Profile) {
+    fn walk(layers: &mut [Layer], convert: &dyn Fn(&Surface) -> Surface) {
+        for l in layers {
+            match &mut l.content {
+                LayerContent::Group(g) => walk(&mut g.children, convert),
+                LayerContent::Smart(sm) => {
+                    if let Some(cache) = &mut sm.cache {
+                        *cache = convert(cache);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    let after = photocraft_io::contents_colors::raster_profile(doc);
+    if before.same_colors(&after) {
+        return;
+    }
+    let Ok(t) = Transform::new(before, &after, Intent::RelativeColorimetric, true) else { return };
+    let mode = doc.pixel_format().mode;
+    walk(&mut doc.layers, &|s| convert_surface(s, mode, s.format(), &t));
+    convert_filter_caches(doc, mode, doc.pixel_format(), &t);
 }
 
 /// Turns a Duotone document into the sRGB document it displays as: every gray pixel and colour
@@ -1482,7 +1423,10 @@ fn assign_profile(s: &mut Session, p: &Value) -> Result<Value> {
         None => "none".into(),
     };
     s.edit("Assign Profile", |doc, _| {
+        let before = photocraft_io::contents_colors::raster_profile(doc);
         doc.icc_profile = bytes;
+        keep_smart_object_colors(doc, &before);
+        crate::lens_cmds::follow_transfer_curve(doc);
         Ok(())
     })?;
     Ok(json!({ "profile": desc }))

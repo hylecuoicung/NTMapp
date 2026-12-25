@@ -748,6 +748,34 @@ pub fn encoding_gamma(doc: &Document) -> f32 {
         .map_or(0.0, |(_, g)| g)
 }
 
+/// [`encoding_gamma`] as Camera Raw's parameters keep it: rounded, and nothing for the sRGB curve.
+fn stored_gamma(doc: &Document) -> Option<Value> {
+    Some(encoding_gamma(doc)).filter(|g| *g > 0.0).map(|g| json!((f64::from(g) * 1e4).round() / 1e4))
+}
+
+/// NTMapp: after `doc`'s profile changed, its Camera Raw smart filters develop with the new one's transfer curve:
+/// their contents are rendered in the document's new colours. Left alone, the tones moved at the next render.
+pub(crate) fn follow_transfer_curve(doc: &mut Document) {
+    fn walk(layers: &mut [Layer], gamma: Option<&Value>) {
+        for l in layers {
+            match &mut l.content {
+                LayerContent::Group(g) => walk(&mut g.children, gamma),
+                LayerContent::Smart(sm) => {
+                    for m in sm.smart_filters.iter_mut().filter(|f| f.command == RAW).filter_map(|f| f.params.as_object_mut()) {
+                        match gamma {
+                            Some(g) => m.insert("encodingGamma".into(), g.clone()),
+                            None => m.remove("encodingGamma"),
+                        };
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    let gamma = stored_gamma(doc);
+    walk(&mut doc.layers, gamma.as_ref());
+}
+
 /// NTMapp: what a develop with Camera Raw parameters `p` reads besides the settings: the transfer curve stored with
 /// them ([`encoding_gamma`] of the document they were set on), which the dialog previews with.
 pub fn raw_inputs(p: &Value) -> camera_raw::DevelopInputs {
@@ -758,10 +786,10 @@ fn camera_raw_cmd(s: &mut Session, p: &Value) -> Result<Value> {
     // The document's transfer curve goes with the settings, so a Smart Filter keeps it.
     let mut p = p.clone();
     if p.get("encodingGamma").is_none()
-        && let Some(g) = s.active().map(|d| encoding_gamma(&d.doc)).filter(|g| *g > 0.0)
+        && let Some(g) = s.active().and_then(|d| stored_gamma(&d.doc))
         && let Value::Object(m) = &mut p
     {
-        m.insert("encodingGamma".into(), json!((f64::from(g) * 1e4).round() / 1e4));
+        m.insert("encodingGamma".into(), g);
     }
     let p = &p;
     let cr = raw_params(RAW, p)?;
@@ -1420,6 +1448,51 @@ mod tests {
             let after = d.doc.layer(d.active_layer.unwrap()).unwrap().surface().unwrap().read_region(canvas);
             assert_eq!(after, own, "developed with the document's curve (smart object: {smart})");
         }
+    }
+
+    /// NTMapp: Convert to Profile renders a smart object's contents in the new colours from then on, so its RAW Develop
+    /// has to read them with the new transfer curve: with the old one the tones moved at the next transform.
+    #[test]
+    fn camera_raw_smart_filters_follow_the_documents_profile() {
+        let gamma = |s: &Session| {
+            let d = s.active().unwrap();
+            let LayerContent::Smart(sm) = &d.doc.layer(d.active_layer.unwrap()).unwrap().content else { panic!("smart object expected") };
+            sm.smart_filters[0].params.get("encodingGamma").cloned()
+        };
+        let mut s = session(16);
+        s.execute("edit.assignProfile", json!({"profile": "prophoto-compat"})).unwrap();
+        s.edit("ramp", |doc, active| {
+            let surf = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+            for x in 0..120 {
+                surf.fill_rect(Rect::new(x, 0, x + 1, 80), &[x as f32 / 119.0, x as f32 / 119.0, x as f32 / 119.0, 1.0]);
+            }
+            Ok(())
+        })
+        .unwrap();
+        s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+        s.execute(RAW, json!({"shadows": 60, "whites": 50, "blacks": -50})).unwrap();
+        assert_eq!(gamma(&s), Some(json!(1.8)));
+        s.execute("edit.convertToProfile", json!({"profile": "srgb", "intent": "relative", "dither": false})).unwrap();
+        assert_eq!(gamma(&s), None);
+        // The furthest any pixel is from the converted picture once the layer is rendered again.
+        let moved = |s: &Session, curve: Option<f64>| {
+            let d = s.active().unwrap();
+            let (mut doc, id) = ((*d.doc).clone(), d.active_layer.unwrap());
+            let row = |doc: &Document| (0..120).map(|x| doc.layer(id).unwrap().surface().unwrap().rgba(x, 40)[1]).collect::<Vec<_>>();
+            let before = row(&doc);
+            if let (Some(curve), Some(LayerContent::Smart(sm))) = (curve, doc.layer_mut(id).map(|l| &mut l.content)) {
+                sm.smart_filters[0].params["encodingGamma"] = json!(curve);
+            }
+            assert!(crate::smart_cmds::refresh(&mut doc, id).unwrap());
+            before.iter().zip(row(&doc)).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max)
+        };
+        let (kept, old) = (moved(&s, None), moved(&s, Some(1.8)));
+        assert!(kept < 0.01 && old > 3.0 * kept, "{kept} with the new curve, {old} with the old one");
+
+        s.execute("edit.convertToProfile", json!({"profile": "prophoto-compat"})).unwrap();
+        assert_eq!(gamma(&s), Some(json!(1.8)));
+        s.execute("edit.assignProfile", json!({"profile": "srgb"})).unwrap();
+        assert_eq!(gamma(&s), None);
     }
 
     /// NTMapp: a develop can lift black (a negative Dehaze does). A fully transparent pixel stays as it was all the

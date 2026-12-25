@@ -43,6 +43,7 @@ pub mod blocks;
 pub mod camera_raw_xmp;
 mod channel_map;
 pub mod comps_map;
+pub mod contents_colors;
 pub mod doc_path;
 pub mod effects_map;
 pub mod export_estimate;
@@ -109,7 +110,9 @@ pub use png_steps::PngImport;
 // Re-exported for the `flat_open_bench` example, which times the tile-building phase of a flat open.
 #[doc(hidden)]
 pub use flat::image_to_document;
-pub use psd_export::{PsdExportOptions, document_to_psd, document_to_psd_with, losses as psd_losses};
+pub use psd_export::{
+    PsdExportOptions, convert_filter_caches, document_to_psd, document_to_psd_with, losses as psd_losses, unsaid_losses as psd_unsaid_losses,
+};
 pub use psd_import::{psd_to_document, psd_to_document_with};
 
 /// Errors from import/export.
@@ -127,6 +130,12 @@ pub enum IoError {
     /// A GIMP XCF file that could not be read.
     #[error("XCF: {0}")]
     Xcf(String),
+    /// NTMapp: a linked smart object's file can't be read, and the save asked not to turn the layer into pixels
+    /// ([`ExportOptions::require_linked_files`]).
+    #[error(
+        "{0}. The file would keep this smart object only as pixels, so nothing was written. Bring its file back, or save as PhotoCraft (.pcraft), which keeps the link; Save a Copy writes the pixels"
+    )]
+    LinkedFile(String),
     /// PSD parse/write failure.
     #[error("PSD: {0}")]
     Psd(#[from] PsdError),
@@ -443,6 +452,9 @@ pub struct ExportOptions {
     /// PSD/PSB and layered TIFF: read and embed the files linked smart objects name (see
     /// [`PsdExportOptions::read_linked_files`]). On by default; automation turns it off.
     pub read_linked_files: bool,
+    /// NTMapp: PSD/PSB and layered TIFF: fail when one of those files can't be read (see
+    /// [`PsdExportOptions::require_linked_files`]). Off by default; the desktop's saves turn it on.
+    pub require_linked_files: bool,
     /// PDF: write the document's spot channels as overprinting `/Separation` plates after the
     /// flattened image, and a Multichannel document as its plates alone (FILE-215-17). On by
     /// default; `false` (`"pdfSpotPlates": false`) writes the flattened image only, so an RGB,
@@ -473,6 +485,7 @@ impl Default for ExportOptions {
             document_path: None,
             pcraft_cache: None,
             read_linked_files: true,
+            require_linked_files: false,
             pdf_spot_plates: true,
             pcraft_full_composite: false,
         }
@@ -1344,6 +1357,7 @@ fn export_stages_with_renderer(
             maximize_compatibility: opts.psd_maximize_compatibility,
             document_path: opts.document_path.clone(),
             read_linked_files: opts.read_linked_files,
+            require_linked_files: opts.require_linked_files,
             stage_on_scratch_from: Some(psd_export::STAGE_DOCUMENTS_FROM),
             embed_icc: opts.encode.embed_icc,
             ..Default::default()

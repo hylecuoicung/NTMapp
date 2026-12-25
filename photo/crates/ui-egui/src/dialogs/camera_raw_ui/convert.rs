@@ -195,8 +195,8 @@ fn open_session(
     let st = app.session.active().ok_or("no document")?;
     let canvas = st.doc.bounds();
     let name = st.doc.layer(layer).map(|l| l.name.clone()).unwrap_or_default();
-    // NTMapp: a Smart Filter is developed with the value stored in it, whatever the document's is now, and its edits
-    // keep that one.
+    // NTMapp: a Smart Filter is developed with the value stored in it, whatever the document's is, and its edits keep
+    // that one (a change of the document's profile changes it).
     let stored = match (target, st.doc.layer(layer).map(|l| &l.content)) {
         (Target::SmartFilter(index), Some(photocraft_doc::LayerContent::Smart(sm))) => sm.smart_filters.get(index),
         _ => None,

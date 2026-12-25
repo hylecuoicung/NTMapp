@@ -209,7 +209,7 @@ impl PlaceSteps {
         // Frames and vector sources render through the smart object itself in finish(). A picture
         // placed as plain pixels is converted here too, as nothing converts it later.
         if !self.input.smart || self.input.doc.is_none() {
-            flatten.conversion = crate::smart_cmds::RasterConversion::new(&flatten.doc, self.input.fmt, &self.input.profile)?;
+            flatten.conversion = crate::smart_cmds::RasterConversion::new(&flatten.doc, self.input.fmt, &self.input.profile).map_err(EngineError::Other)?;
         }
         self.stage = Stage::Flatten(Box::new(flatten));
         Ok(())

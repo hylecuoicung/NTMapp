@@ -559,16 +559,16 @@ impl PhotocraftApp {
 
     /// Whether saving the active document to `path` writes a copy. `tiff_layers` is the TIFF
     /// Options answer: `Some(false)` discards the layers and saves a copy.
-    fn saves_copy(&self, path: &str, tiff_layers: Option<bool>) -> Result<bool, String> {
+    pub(crate) fn saves_copy(&self, path: &str, tiff_layers: Option<bool>) -> Result<bool, String> {
         // A flat file that can't hold the document (its layers, or the layered file it lives in)
         // is written as a copy, as in Photoshop: the document keeps its file, so Save still
         // writes the layered original and the edits stay unsaved (#2550).
         // An OpenRaster file that can't hold everything (adjustment layers, styles…) is a copy too,
         // and so is a PSD (a blend mode it has no form for), so the editable document isn't
-        // marked saved after losing them (#3806).
+        // marked saved after losing them (#3806). NTMapp: a TIFF with layers loses what a PSD does.
         let st = self.session.active().ok_or("no document")?;
         let tiff = |p: &str| matches!(photocraft_engine::file_cmds::extension(p).as_deref(), Some("tif" | "tiff"));
-        let holds = photocraft_engine::file_cmds::holds_at(&st.doc, path) || tiff(path);
+        let holds = photocraft_engine::file_cmds::holds_at(&st.doc, path) || (tiff(path) && photocraft_engine::file_cmds::losses_at(&st.doc, path).is_empty());
         let lives_layered = st.path.as_deref().is_some_and(|p| photocraft_engine::file_cmds::saves_in_place(p) || tiff(p));
         Ok(tiff_layers == Some(false) || (!holds && (plain_raster(&st.doc).is_none() || lives_layered)))
     }
@@ -592,6 +592,8 @@ impl PhotocraftApp {
     /// `None` when the save went to a background job (#2017), which finishes it in
     /// [`jobs_ui::tick`].
     pub(crate) fn write_document(&mut self, path: String, settings: &ExportSettings, copy: bool) -> Result<Option<(String, Vec<String>)>, String> {
+        // NTMapp: the document's own file is never replaced by one that lost a linked smart object.
+        let settings = &ExportSettings { require_linked_files: !copy, ..settings.clone() };
         if self.background_jobs
             && let Some(save) = self.services.save_file.clone()
         {
@@ -606,7 +608,8 @@ impl PhotocraftApp {
         ensure_memory_to_save(&st.doc, &path)?;
         let (doc, written, previous) = (st.doc.id, st.revision, st.saved_revision);
         let export = self.services.export.as_ref().ok_or("no exporter configured")?;
-        let (bytes, warnings) = export(&st.doc, &path, settings)?;
+        let (bytes, mut warnings) = export(&st.doc, &path, settings)?;
+        warnings.extend(copy_notes(&st.doc, &path, settings, copy, st.is_dirty()));
         let write = self.services.write.as_mut().ok_or("no writer configured")?;
         write(&path, &bytes)?;
         let revision = saved_revision_after_write(!self.services.write_unconfirmed, written, previous);
@@ -857,6 +860,34 @@ impl PhotocraftApp {
         self.saved_automation(doc, revision, &target, &warnings, false);
         Ok(reply(&target, &warnings))
     }
+}
+
+/// NTMapp: what a file with layers leaves out of `doc` without its writer warning about it.
+pub(crate) fn unsaid_losses(doc: &photocraft_doc::Document, path: &str, settings: &ExportSettings) -> Vec<String> {
+    // Discard Layers was asked for.
+    if !settings.tiff_layers && matches!(photocraft_engine::file_cmds::extension(path).as_deref(), Some("tif" | "tiff")) {
+        return Vec::new();
+    }
+    photocraft_engine::file_cmds::unsaid_losses_at(doc, path)
+}
+
+/// NTMapp: what to say beside the writer's warnings when a save to `path` became a copy because a file with layers
+/// can't keep all of `doc`: what it lost, and that the document itself isn't saved when it is `dirty`, which else only
+/// its tab shows.
+pub(crate) fn copy_notes(doc: &photocraft_doc::Document, path: &str, settings: &ExportSettings, copy: bool, dirty: bool) -> Vec<String> {
+    let discards = !settings.tiff_layers && matches!(photocraft_engine::file_cmds::extension(path).as_deref(), Some("tif" | "tiff"));
+    if !copy || discards || photocraft_engine::file_cmds::losses_at(doc, path).is_empty() {
+        return Vec::new();
+    }
+    let mut notes: Vec<String> =
+        unsaid_losses(doc, path, settings).into_iter().map(|lost| crate::i18n::fmt(tl!("not in the file: {lost}"), &[("lost", &lost)])).collect();
+    let what_now = if dirty {
+        tl!("This file is a copy, and the document itself still has unsaved changes. Save as PhotoCraft (.pcraft) to keep everything.")
+    } else {
+        tl!("This file is a copy. Save as PhotoCraft (.pcraft) to keep everything.")
+    };
+    notes.push(what_now.to_string());
+    notes
 }
 
 /// The name a new document starts with.

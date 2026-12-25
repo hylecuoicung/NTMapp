@@ -503,6 +503,8 @@ pub fn start_save(
     let st = app.session.active().ok_or("no document")?;
     // NTMapp: from upstream #12233.
     let (snapshot, doc, revision, previous) = (Arc::clone(&st.doc), st.doc.id, st.revision, st.saved_revision);
+    // NTMapp: of the document as it is written.
+    let notes = crate::app::copy_notes(&snapshot, &path, &settings, copy, st.is_dirty());
     let label = crate::i18n::fmt(tl!("Saving {name}"), &[("name", &name)]);
     let target = path.clone();
     let result_path = path.clone();
@@ -519,7 +521,10 @@ pub fn start_save(
             save(&snapshot, &target, &settings, &ctl)
                 .map_err(|e| if ctl.check().is_err() { photocraft_engine::EngineError::Cancelled } else { photocraft_engine::EngineError::Other(e) })
         },
-        move |_, warnings: Vec<String>| Ok(json!({"path": result_path, "warnings": warnings})),
+        move |_, mut warnings: Vec<String>| {
+            warnings.extend(notes);
+            Ok(json!({"path": result_path, "warnings": warnings}))
+        },
     );
     match started.map_err(|e| e.to_string())? {
         Started::Done(v) => {

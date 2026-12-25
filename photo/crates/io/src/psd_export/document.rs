@@ -101,9 +101,12 @@ fn export_supported_document(
     let mut ex = Ex {
         ctl: *ctl,
         fmt,
+        profile: crate::contents_colors::raster_profile(doc),
         dpi: doc.resolution_dpi,
         document: opts.document_path.clone(),
         read_linked_files: opts.read_linked_files,
+        require_linked_files: opts.require_linked_files,
+        lost_link: None,
         text_styles: doc.text_styles.clone(),
         text_index: Default::default(),
         mask_fmt: PixelFormat::new(ColorMode::Grayscale, sample, false),
@@ -141,6 +144,9 @@ fn export_supported_document(
     };
     let space = photocraft_compose::cmyk_space(doc);
     photocraft_color::convert::with_cmyk_space(space.as_ref(), || ex.emit(&doc.layers, &mut tick));
+    if let Some(lost) = ex.lost_link.take() {
+        return Err(crate::IoError::LinkedFile(lost));
+    }
     ctl.progress(layers_share);
 
     let merged = prepare_merged_planes(doc, &mut ex, opts, ctl, fmt, duotone_inks.is_some(), layers_share);
