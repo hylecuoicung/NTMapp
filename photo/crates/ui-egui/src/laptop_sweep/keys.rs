@@ -171,7 +171,7 @@ fn press(desk: &mut Desk, viewport: ViewportId, key: Key) {
 
 /// Whether one of `answers` can confirm the dialog now. "Done" beside a button that does more, as in Print, only puts
 /// the dialog away.
-fn able(answers: &[&Part]) -> bool {
+pub(super) fn able(answers: &[&Part]) -> bool {
     let confirming: Vec<&&Part> = answers.iter().filter(|part| !matches!(part.name.as_str(), "Cancel" | "Close")).collect();
     confirming.iter().any(|part| part.enabled && (part.name != "Done" || confirming.len() == 1))
 }

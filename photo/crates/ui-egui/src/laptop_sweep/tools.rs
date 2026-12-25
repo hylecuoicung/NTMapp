@@ -1,12 +1,13 @@
 //! Every tool can be used on a small laptop: the toolbar's buttons and the controls of each tool's options bar can be
 //! reached, and what a tool leaves pending shows its Apply and Cancel, ends in a change at Enter and without one at Esc.
 
+use craft::ui::runtime::overlay;
 use egui::accesskit::Role;
 use egui::{Event, Key, Modifiers, Pos2, Vec2, ViewportId, vec2};
 use serde_json::json;
 
 use super::desk::{Desk, Kept};
-use super::dialogs::texts;
+use super::dialogs::{Hidden, texts};
 use super::keys::Touch;
 use super::look::{CLOSE, Look, Part};
 use super::report::{Report, place};
@@ -15,8 +16,8 @@ use super::{LAPTOP, LARGE, SMALL, Screen, TINY, WIDE};
 use crate::PhotocraftApp;
 use crate::state::Tool;
 
-/// Turns of the wheel before a bar is taken to be at its end.
-const TURNS: usize = 12;
+/// Turns of the wheel before a bar or a panel is taken to be at its end.
+const TURNS: usize = 60;
 
 /// Frames a changed document or tool takes to be laid out.
 const SETTLING: usize = 4;
@@ -338,23 +339,24 @@ fn options(look: &Look) -> Option<usize> {
     look.parts.iter().position(|part| part.role == Role::Group && part.name == "Options")
 }
 
-/// Turns the wheel by `step` over `at` in the main window until each of `hidden` was whole in view or nothing moves any more. Gives the
-/// ones that never were.
-pub(super) fn turned(desk: &mut Desk, at: Pos2, step: Vec2, mut hidden: Vec<Part>) -> Vec<Part> {
-    let mut look = desk.look(ViewportId::ROOT);
+/// Turns the wheel by `step` over `at` in the window `viewport` until each of `hidden` was in view or nothing moves any
+/// more. Gives the ones that never were.
+pub(super) fn turned(desk: &mut Desk, viewport: ViewportId, at: Pos2, step: Vec2, hidden: Vec<Part>) -> Vec<Part> {
+    let mut hidden: Vec<Hidden> = hidden.into_iter().map(Hidden::new).collect();
+    let mut look = desk.look(viewport);
     for _ in 0..TURNS {
         if hidden.is_empty() {
             break;
         }
-        desk.wheel(ViewportId::ROOT, at, step);
-        let next = desk.rest(ViewportId::ROOT);
-        hidden.retain(|part| !next.find(part.id).is_some_and(|at| next.parts[at].whole()));
+        desk.wheel(viewport, at, step);
+        let next = desk.rest(viewport);
+        hidden.retain_mut(|hidden| !hidden.found(&next));
         if next.same_places(&look) {
             break;
         }
         look = next;
     }
-    hidden
+    hidden.into_iter().map(|hidden| hidden.part).collect()
 }
 
 /// The controls of the bar at `bar` that are not whole in view.
@@ -394,7 +396,7 @@ fn bar(desk: &mut Desk, subject: &str, buttons: bool, report: &mut Report) {
     let names: Vec<&str> = hidden.iter().map(|part| part.name.as_str()).collect();
     report.note(subject, &screen, &format!("only by scrolling the options bar: {}", names.join(", ")));
     let middle = bar.shown.center();
-    for part in turned(desk, middle, vec2(-250.0, 0.0), hidden) {
+    for part in turned(desk, ViewportId::ROOT, middle, vec2(-250.0, 0.0), hidden) {
         report.part(subject, &screen, &part, "the options bar cannot be scrolled to it");
     }
     desk.wheel(ViewportId::ROOT, middle, vec2(250.0 * TURNS as f32, 0.0));
@@ -419,7 +421,7 @@ fn toolbar(desk: &mut Desk, report: &mut Report) {
     for part in &hidden {
         report.part("toolbar", &screen, part, "the button is not in view before the toolbar is scrolled");
     }
-    for part in turned(desk, rail.shown.center(), vec2(0.0, -120.0), hidden) {
+    for part in turned(desk, ViewportId::ROOT, rail.shown.center(), vec2(0.0, -120.0), hidden) {
         report.part("toolbar", &screen, &part, "the toolbar cannot be scrolled to it");
     }
 }
@@ -444,9 +446,11 @@ fn every_tool(screen: Screen) {
     picture(&mut desk, &mut report);
     toolbar(&mut desk, &mut report);
     layers(&mut desk, &mut report);
+    report.names("main window", &desk);
     for &tool in Tool::ALL.iter() {
         take(&mut desk, tool);
         bar(&mut desk, tool.id(), false, &mut report);
+        report.names(tool.id(), &desk);
         report.checked += 1;
     }
     report.finish(desk.frames);
@@ -460,6 +464,7 @@ fn every_pending(screen: Screen) {
             bar(&mut desk, pending.name, pending.buttons, &mut report);
             report.checked += 1;
         }
+        report.names(pending.name, &desk);
     }
     report.finish(desk.frames);
 }
@@ -480,8 +485,6 @@ fn ended(desk: &mut Desk, pending: &Pending, key: Key, modifiers: Modifiers, twi
 fn answers(desk: &mut Desk, pending: &Pending, report: &mut Report) {
     let screen = desk.screen;
     for touch in Touch::ALL {
-        // In a field of the options bar the first Enter enters the value and the first Esc gives it up.
-        let twice = matches!(touch, Touch::Number | Touch::Text);
         for key in [Key::Escape, Key::Enter] {
             let Some(before) = begin(desk, pending, report) else { return };
             let look = desk.rest(ViewportId::ROOT);
@@ -489,6 +492,9 @@ fn answers(desk: &mut Desk, pending: &Pending, report: &mut Report) {
             if !touch.apply(desk, ViewportId::ROOT, &look, top) || !pending.is_open(desk.state()) {
                 break;
             }
+            // In a field of the options bar the first Enter enters the value and the first Esc gives it up. The brush
+            // picker stays open after a pick, and either key closes it.
+            let twice = matches!(touch, Touch::Number | Touch::Text) || !overlay::open_popups(&desk.ctx()).is_empty();
             let modifiers = if pending.ctrl && key == Key::Enter { Modifiers::CTRL.plus(Modifiers::COMMAND) } else { Modifiers::NONE };
             let ended = ended(desk, pending, key, modifiers, twice);
             let after = touch.after();
@@ -505,6 +511,7 @@ fn answers(desk: &mut Desk, pending: &Pending, report: &mut Report) {
             report.fault(pending.name, &screen, &fault);
         }
     }
+    report.names(pending.name, desk);
     report.checked += 1;
 }
 

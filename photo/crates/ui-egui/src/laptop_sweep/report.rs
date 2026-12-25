@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 use egui::Rect;
 
 use super::Screen;
+use super::desk::Desk;
 use super::look::Part;
 
 /// The folder the pictures and the reports go to, where one is named.
@@ -60,6 +61,15 @@ impl Report {
         let line = format!("{subject} | {} | {what}", screen.name());
         if !self.notes.contains(&line) {
             self.notes.push(line);
+        }
+    }
+
+    /// Tells the texts `subject` showed on `desk` that name an original project where people should read the product's
+    /// name.
+    pub(super) fn names(&mut self, subject: &str, desk: &Desk) {
+        for text in desk.originals() {
+            let words: String = text.chars().take(120).collect();
+            self.fault(subject, &desk.screen, &format!("the text \"{words}\" gives the original project's name"));
         }
     }
 

@@ -17,7 +17,7 @@ const ROWS: &[Role] = &[Role::MenuItem, Role::MenuItemCheckBox, Role::MenuItemRa
 const OPENING: usize = 3;
 
 /// The menu `look` shows that is none of `known`.
-fn opened(known: &[NodeId], look: &Look) -> Option<usize> {
+pub(super) fn opened(known: &[NodeId], look: &Look) -> Option<usize> {
     look.parts.iter().rposition(|part| part.role == Role::Menu && part.shown.is_positive() && !known.contains(&part.id))
 }
 
@@ -29,7 +29,7 @@ fn point(desk: &mut Desk, at: Pos2) -> Look {
 }
 
 /// Checks the menu at `top` of `look`, called `path`, and gives its rows that open a submenu.
-fn level(desk: &mut Desk, path: &str, look: &Look, top: usize, report: &mut Report) -> Vec<Part> {
+pub(super) fn level(desk: &mut Desk, path: &str, look: &Look, top: usize, report: &mut Report) -> Vec<Part> {
     let screen = desk.screen;
     let menu = &look.parts[top];
     if !look.window.expand(CLOSE).contains_rect(menu.shown) || menu.shown.width() < menu.laid.width() - CLOSE {
@@ -42,7 +42,7 @@ fn level(desk: &mut Desk, path: &str, look: &Look, top: usize, report: &mut Repo
     let hidden: Vec<Part> = rows.iter().filter(|part| !part.whole()).map(|part| (*part).clone()).collect();
     let scrolls = !hidden.is_empty();
     let middle = menu.shown.center();
-    for row in turned(desk, middle, vec2(0.0, -150.0), hidden) {
+    for row in turned(desk, ViewportId::ROOT, middle, vec2(0.0, -150.0), hidden) {
         report.part(path, &screen, &row, "the menu cannot be scrolled to it");
     }
     if scrolls {
@@ -66,7 +66,7 @@ fn menu(desk: &mut Desk, title: &str, at: Pos2, report: &mut Report) {
     for row in level(desk, title, &open, top, report) {
         let path = format!("{title} ▸ {}", row.name);
         if !row.whole() {
-            turned(desk, middle, vec2(0.0, -150.0), vec![row.clone()]);
+            turned(desk, ViewportId::ROOT, middle, vec2(0.0, -150.0), vec![row.clone()]);
         }
         let before = desk.look(ViewportId::ROOT);
         let Some(shown) = before.find(row.id).map(|at| before.parts[at].shown).filter(|shown| shown.is_positive()) else { continue };
@@ -102,6 +102,7 @@ fn every_menu(screen: Screen) {
             report.part("menu bar", &screen, &title, "the menu's title is not in view");
         }
         menu(&mut desk, &title.name, title.shown.center(), &mut report);
+        report.names(&title.name, &desk);
     }
     report.finish(desk.frames);
 }

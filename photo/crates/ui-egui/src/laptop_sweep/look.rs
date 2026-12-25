@@ -8,8 +8,13 @@ use egui::emath::TSTransform;
 use egui::epaint::ClippedShape;
 use egui::{Pos2, Rect, Shape, pos2};
 
+use super::names;
+
 /// Points a part may stick out and still count as whole: bounds are rounded to pixels.
 pub(super) const CLOSE: f32 = 1.0;
+
+/// What egui writes beside a box that stands between two pixels, in a build with debug assertions only.
+const DEBUG_MARK: &str = "Unaligned";
 
 /// The parts a person operates.
 const CONTROLS: &[Role] = &[
@@ -105,6 +110,8 @@ pub(super) struct Look {
     index: HashMap<NodeId, usize>,
     /// What has the keyboard; the root where nothing has.
     focus: Option<NodeId>,
+    /// The texts, tooltips included, that give an original project's name.
+    pub(super) originals: Vec<String>,
 }
 
 /// `bounds` as egui has them.
@@ -125,7 +132,7 @@ fn name(node: &Node, nodes: &HashMap<NodeId, &Node>) -> String {
 impl Look {
     /// The look of a window that shows nothing.
     pub(super) fn empty(window: Rect) -> Self {
-        Look { window, parts: Vec::new(), index: HashMap::new(), focus: None }
+        Look { window, parts: Vec::new(), index: HashMap::new(), focus: None, originals: Vec::new() }
     }
 
     /// The look of a window whose content is `window`. `update` has every node's place, `shown` what the clips leave of
@@ -139,6 +146,7 @@ impl Look {
             let Some(node) = nodes.get(&id).filter(|node| !node.is_hidden() && !look.index.contains_key(&id)) else { continue };
             let laid = node.bounds().map_or(Rect::NOTHING, rect);
             let at = look.parts.len();
+            look.originals.extend(names::originals(node));
             look.index.insert(id, at);
             look.parts.push(Part {
                 id,
@@ -275,7 +283,7 @@ fn gather(shape: &Shape, clip: Rect, place: TSTransform, texts: &mut Vec<Text>) 
             let laid = place * text.visual_bounding_rect();
             let shown = laid.intersect(clip);
             let words = text.galley.job.text.trim();
-            if !words.is_empty() && shown.width() > 0.5 && shown.height() > 0.5 {
+            if !words.is_empty() && words != DEBUG_MARK && shown.width() > 0.5 && shown.height() > 0.5 {
                 texts.push(Text { words: words.to_owned(), laid, shown });
             }
         }

@@ -6,9 +6,12 @@
 //!   can be scrolled to.
 //! - [`keys`]: Enter answers each dialog with its default button and Esc cancels it without a trace, untouched and after
 //!   a click into a field, on a slider, on a list.
+//! - [`raw`]: the same for the windows RAW Develop opens over itself, which are not dialogs of the app's.
 //! - [`tools`]: each tool's options bar and the toolbar can be reached, the Layers panel shows a layer, and what a tool
 //!   leaves pending (a crop, a transform, a path) shows its Apply and Cancel and obeys Enter and Esc.
 //! - [`menus`]: each menu and submenu lies inside the window and can be scrolled to its last command.
+//! - [`panels`]: each panel opens inside the window, and its controls and its menu can be scrolled to.
+//! - [`names`]: whatever the others look at gives the product's own name, and not "PhotoCraft".
 //! - [`pictures_gpu_tests`]: pictures of all of it to look at, saved to the folder `$NTM_PICTURES` names. Those tests are
 //!   ignored unless they are asked for, and do nothing without the folder.
 //!
@@ -31,8 +34,11 @@ mod dialogs;
 mod keys;
 mod look;
 mod menus;
+mod names;
 mod openers;
+mod panels;
 mod pictures_gpu_tests;
+mod raw;
 mod report;
 mod scenes;
 mod tools;

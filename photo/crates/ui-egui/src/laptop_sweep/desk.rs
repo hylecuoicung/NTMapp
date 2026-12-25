@@ -25,6 +25,7 @@ use photocraft_engine::print_cmds::{PrintExt as _, Spooler};
 
 use super::Screen;
 use super::look::{Look, Text, rect, texts};
+use super::names::{self, Originals};
 use super::report::Report;
 use super::scenes::{Copies, Scene};
 use crate::PhotocraftApp;
@@ -248,6 +249,8 @@ pub(super) struct Desk {
     pub(super) frames: usize,
     /// The documents of the scenes staged so far.
     copies: HashMap<&'static str, Copies>,
+    /// The texts looked at so far that do not give the product's name.
+    originals: RefCell<Originals>,
 }
 
 fn services(files: &Arc<ScriptedFiles>, links: &Rc<Cell<usize>>) -> crate::Services {
@@ -288,6 +291,7 @@ impl Desk {
 
     /// [`new`](Self::new) with the harness `with` completes.
     pub(super) fn build(screen: Screen, with: impl FnOnce(HarnessBuilder<Box<PhotocraftApp>>) -> HarnessBuilder<Box<PhotocraftApp>>) -> Self {
+        names::show();
         let device = Device::default();
         let drawn_with = device.clone();
         let windows = framed_windows(device.clone());
@@ -306,6 +310,9 @@ impl Desk {
             .allow_missing_glyphs();
         let app = with(builder).build_eframe(move |cc| {
             let ctx = &cc.egui_ctx;
+            // As the app's own setup does it: what reads the keys before the framework comes first.
+            crate::type_tool::keypad_enter::before_runtime(ctx);
+            crate::dialogs::list_keys::before_runtime(ctx);
             let spec = craft::ui::runtime::InstallSpec::new(craft::host::target::ShellInfo::default(), shell).open_links(|_| Ok(()));
             craft::ui::runtime::install(ctx, spec).expect("a fresh context takes the runtime");
             crate::testing::announce_modifiers(ctx);
@@ -315,7 +322,7 @@ impl Desk {
             app(ctx, Session::new(), hooks, &drawn_with)
         });
         app.ctx.set_embed_viewports(false);
-        let mut desk = Self { app, windows, device, system, files, links, screen, frames: 0, copies: HashMap::new() };
+        let mut desk = Self { app, windows, device, system, files, links, screen, frames: 0, copies: HashMap::new(), originals: RefCell::default() };
         desk.frames(2);
         desk
     }
@@ -405,6 +412,12 @@ impl Desk {
 
     /// What the window `viewport` shows.
     pub(super) fn look(&self, viewport: ViewportId) -> Look {
+        let look = self.look_of(viewport);
+        self.originals.borrow_mut().read(look.originals.iter().map(String::as_str));
+        look
+    }
+
+    fn look_of(&self, viewport: ViewportId) -> Look {
         let Some(tree) = WindowHost::of(&self.app.ctx).access_tree(viewport) else { return Look::empty(Rect::NOTHING) };
         if viewport == ViewportId::ROOT {
             let mut shown = HashMap::new();
@@ -425,10 +438,23 @@ impl Desk {
 
     /// The texts painted on `panel` in the window `viewport`, without the ones something else is painted over.
     pub(super) fn texts(&self, viewport: ViewportId, panel: Rect) -> Vec<Text> {
-        if viewport == ViewportId::ROOT {
-            return texts(&self.app.output().shapes, panel);
-        }
-        self.windows.borrow().get(&viewport).map(|window| texts(&window.painted, panel)).unwrap_or_default()
+        let painted = if viewport == ViewportId::ROOT {
+            texts(&self.app.output().shapes, panel)
+        } else {
+            self.windows.borrow().get(&viewport).map(|window| texts(&window.painted, panel)).unwrap_or_default()
+        };
+        self.originals.borrow_mut().read(painted.iter().map(|text| text.words.as_str()));
+        painted
+    }
+
+    /// The texts looked at since the last call that give an original project's name in place of the product's.
+    pub(super) fn originals(&self) -> Vec<String> {
+        self.originals.borrow_mut().take()
+    }
+
+    /// The windows that are open, the main window first.
+    pub(super) fn viewports(&self) -> Vec<ViewportId> {
+        std::iter::once(ViewportId::ROOT).chain(self.windows.borrow().keys().copied()).collect()
     }
 
     /// The whole window `viewport`, title bar and borders included; `None` for the main window.

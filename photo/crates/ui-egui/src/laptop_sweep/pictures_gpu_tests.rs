@@ -1,5 +1,5 @@
-//! Pictures to look at before a release: the main window, every dialog, every tool and every pending operation at the
-//! sizes of a 1366 × 768 laptop. They go to the folder `$NTM_PICTURES` names, each called after its command or tool and
+//! Pictures to look at before a release: the main window, every dialog, every panel, every tool and every pending operation
+//! at the sizes of a 1366 × 768 laptop. They go to the folder `$NTM_PICTURES` names, each called after its command or tool and
 //! its size. A dialog's own window is painted where it stands on the screen.
 
 use std::panic::catch_unwind;
@@ -9,6 +9,7 @@ use egui::ViewportId;
 
 use super::desk::Desk;
 use super::openers::{asking, share};
+use super::panels;
 use super::report::{Report, folder, place};
 use super::tools::{PENDING, begin, picture};
 use super::tour::{Stop, tour};
@@ -93,6 +94,20 @@ fn tools(screen: Screen) {
     report.finish(desk.frames);
 }
 
+fn every_panel(screen: Screen) {
+    let _gpu = photocraft_testkit::gpu_lock();
+    let Some(folder) = camera(screen) else { return };
+    let mut report = Report::new(format!("laptop_pictures_panels_{}", screen.name()));
+    let mut desk = desk(screen);
+    for panel in panels::all() {
+        if panels::open(&mut desk, panel, &mut report).is_ok() {
+            desk.frames(SETTLING);
+            save(&mut desk, &folder, &format!("panel {}", panel.id), &mut report);
+        }
+    }
+    report.finish(desk.frames);
+}
+
 #[test]
 #[ignore = "saves pictures to look at"]
 fn laptop_pictures_window() {
@@ -129,4 +144,8 @@ shares! { dialogs:
 
 shares! { tools:
     laptop_pictures_tools_1366_at_100 LAPTOP, laptop_pictures_tools_1366_at_125 SMALL,
+}
+
+shares! { every_panel:
+    laptop_pictures_panels_1366_at_100 LAPTOP, laptop_pictures_panels_1366_at_125 SMALL,
 }

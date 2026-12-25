@@ -8,6 +8,7 @@ use super::desk::{Desk, Front};
 use super::look::{CLOSE, Look, Part, Text};
 use super::openers::{self, Opener, asking, running, share};
 use super::report::{Report, place};
+use super::tools::turned;
 use super::tour::{Closed, Opened, Stop, open, tour};
 use super::{SCREENS, SMALL, Screen, keys};
 
@@ -26,6 +27,13 @@ const SETTLING: usize = 12;
 /// Controls out of view that are scrolled to, one after the other, before the rest is taken to follow.
 const TURNS: usize = 12;
 
+/// Points one turn of the wheel scrolls by: less than the lowest panel shows of its content, so that nothing is jumped
+/// over.
+const WHEEL: f32 = 40.0;
+
+/// Where on a dialog or panel the wheel turns, as parts of its height: a low panel has its fixed head in the middle.
+const WHEEL_AT: [f32; 2] = [0.5, 0.8];
+
 /// The least height of a list that a person can choose from, in points: two rows.
 const LIST: f32 = 36.0;
 
@@ -34,7 +42,7 @@ const TALLER: f32 = 4.0;
 
 /// Points a window of its own may reach over the screen's free area: `window_fit` leaves one alone that hangs over by no
 /// more, since a window's borders are empty space.
-const OVERHANG: f32 = 10.0;
+pub(super) const OVERHANG: f32 = 10.0;
 
 /// What the buttons that answer a dialog are called, where they stand outside its footer. "Export…" is one too.
 const ANSWERS: &[&str] = &["OK", "Cancel", "Close", "Done", "Save", "Open", "Apply", "Print", "Export", "Create", "Yes", "No"];
@@ -62,15 +70,19 @@ pub(super) fn answers(look: &Look, top: usize) -> Vec<&Part> {
 }
 
 /// A control that was not whole in view at first.
-struct Hidden {
-    part: Part,
+pub(super) struct Hidden {
+    pub(super) part: Part,
     /// Its end and its start were in view since.
     seen: (bool, bool),
 }
 
 impl Hidden {
+    pub(super) fn new(part: Part) -> Self {
+        Self { part, seen: (false, false) }
+    }
+
     /// Whether it has been in view by now, all of it at once or one end after the other.
-    fn found(&mut self, look: &Look) -> bool {
+    pub(super) fn found(&mut self, look: &Look) -> bool {
         let Some(part) = look.find(self.part.id).map(|at| &look.parts[at]) else { return false };
         if part.shown.is_positive() {
             let (end, start) = part.cut();
@@ -80,11 +92,37 @@ impl Hidden {
     }
 }
 
-/// Scrolls the dialog `front`, which showed `first`, until each of its controls has been in view. Gives the ones that
-/// never were.
-fn out_of_reach(desk: &mut Desk, viewport: ViewportId, front: Front, first: &Look) -> Vec<Part> {
-    let controls = first.controls(desk.part_of(front, first));
-    let mut hidden: Vec<Hidden> = controls.into_iter().filter(|part| !part.whole()).map(|part| Hidden { part: part.clone(), seen: (false, false) }).collect();
+/// Scrolls the dialog or panel at `top` of `first`, the look of the window `viewport`, until each of its controls has been
+/// in view: as the keyboard does it, and with the wheel for what that leaves out. Tells the ones that never were.
+pub(super) fn reach(desk: &mut Desk, viewport: ViewportId, subject: &str, first: &Look, top: usize, report: &mut Report) {
+    let mut lost = by_keyboard(desk, viewport, first, top);
+    if lost.is_empty() {
+        return;
+    }
+    let (screen, panel) = (desk.screen, first.parts[top].shown);
+    let left: Vec<String> = lost.iter().map(Part::title).collect();
+    for down in WHEEL_AT {
+        let at = panel.center_top() + vec2(0.0, down * panel.height());
+        for step in [vec2(0.0, WHEEL), vec2(0.0, -WHEEL)] {
+            lost = turned(desk, viewport, at, step, lost);
+        }
+    }
+    let wheeled = left.into_iter().filter(|title| !lost.iter().any(|part| part.title() == *title)).collect::<Vec<_>>();
+    if !wheeled.is_empty() {
+        report.note(subject, &screen, &format!("only the wheel brings it into view: {}", wheeled.join(", ")));
+    }
+    let last = desk.look(viewport);
+    for part in lost {
+        let now = last.find(part.id).map(|at| &last.parts[at]);
+        let now = now.map_or_else(|| "it is gone".to_owned(), |now| format!("it ended at {}, in view {}", place(now.laid), place(now.shown)));
+        report.part(subject, &screen, &part, &format!("it cannot be scrolled into view: {now}"));
+    }
+}
+
+/// The controls of the dialog or panel at `top` that do not come into view as the keyboard goes to them.
+fn by_keyboard(desk: &mut Desk, viewport: ViewportId, first: &Look, top: usize) -> Vec<Part> {
+    let controls = first.controls(top);
+    let mut hidden: Vec<Hidden> = controls.into_iter().filter(|part| !part.whole()).cloned().map(Hidden::new).collect();
     let mut lost = Vec::new();
     for _ in 0..TURNS {
         let Some(target) = hidden.last().map(|hidden| hidden.part.id) else { break };
@@ -148,10 +186,18 @@ fn fits_here(desk: &mut Desk, subject: &str, front: Front, report: &mut Report) 
     } else if !look.window.expand(CLOSE).contains_rect(dialog.laid) {
         report.fault(subject, &screen, &format!("the dialog {} reaches out of the window {}", place(dialog.laid), place(look.window)));
     }
-    let answers = answers(&look, top);
-    if answers.is_empty() && front != Front::Palette {
+    if answers(&look, top).is_empty() && front != Front::Palette {
         report.fault(subject, &screen, "it has no button that answers it");
     }
+    contents(desk, subject, viewport, &look, top, report);
+}
+
+/// Checks what the dialog at `top` of `look` holds: the buttons that answer it are whole and free, its texts can be read,
+/// and the rest can be scrolled to. `look` is the window `viewport` at rest.
+pub(super) fn contents(desk: &mut Desk, subject: &str, viewport: ViewportId, look: &Look, top: usize, report: &mut Report) {
+    let screen = desk.screen;
+    let dialog = &look.parts[top];
+    let answers = answers(look, top);
     for part in answers {
         if !part.whole() {
             report.part(subject, &screen, part, "a button that answers the dialog is not whole in view");
@@ -161,15 +207,13 @@ fn fits_here(desk: &mut Desk, subject: &str, front: Front, report: &mut Report) 
             report.part(subject, &screen, part, "a button that answers the dialog lies under something that is not the dialog's");
         }
     }
-    texts(desk, viewport, subject, &look, top, dialog.shown, report);
+    texts(desk, viewport, subject, look, top, dialog.shown, report);
     for list in look.below(top).iter().filter(|part| part.is_list() && part.shown.is_positive()) {
         if list.shown.height() < LIST && list.laid.height() > list.shown.height() + CLOSE {
             report.note(subject, &screen, &format!("{} shows only {:.0} points of its {:.0}", list.title(), list.shown.height(), list.laid.height()));
         }
     }
-    for part in out_of_reach(desk, viewport, front, &look) {
-        report.part(subject, &screen, &part, "it cannot be scrolled into view");
-    }
+    reach(desk, viewport, subject, look, top, report);
 }
 
 /// Whether a click on `part` in the main window goes to something in front of `dialog`.

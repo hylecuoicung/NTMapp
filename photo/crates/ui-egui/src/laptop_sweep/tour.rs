@@ -3,6 +3,7 @@
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use super::desk::{Desk, Front};
+use super::dialogs::subject;
 use super::openers::Opener;
 use super::report::Report;
 use super::scenes::{SCENES, Scene};
@@ -86,6 +87,7 @@ pub(super) fn tour(
                 desk.clear();
                 opened
             }));
+            report.names(&subject(&opener), &desk);
             match outcome {
                 Ok(Opened::Dialog(_)) => report.checked += 1,
                 Ok(Opened::Elsewhere) => {}

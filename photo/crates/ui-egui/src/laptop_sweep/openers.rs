@@ -7,6 +7,7 @@ use craft::draw::ui::shape_drag::ShapeKind;
 use photocraft_raw::testgen::{DngSpec, mosaic, scene};
 use serde_json::{Value, json};
 
+use crate::dialogs::local_adjust;
 use crate::state::Tool;
 use crate::{PhotocraftApp, menus};
 
@@ -40,8 +41,11 @@ impl Opener {
 }
 
 /// Commands that are not run, and why.
-const NOT_RUN: &[(&str, &str)] =
-    &[("file.exit", "it ends the program"), ("help.checkForUpdates", "it asks the update server; a test has no updater, and the command says so")];
+const NOT_RUN: &[(&str, &str)] = &[
+    ("file.exit", "it ends the program"),
+    ("file.export.shareJpg", "on Windows it opens the system's own window, which nobody would close"),
+    ("help.checkForUpdates", "it asks the update server; a test has no updater, and the command says so"),
+];
 
 /// Whether Enter may be pressed in what `id` opens: not where it would change more than the test's own documents.
 pub(super) fn takes_enter(id: &str) -> bool {
@@ -116,7 +120,7 @@ fn slice(app: &mut PhotocraftApp) {
 }
 
 /// Opens two raw photos, as the person who picks them in File ▸ Open does.
-fn raw_photos(app: &mut PhotocraftApp) -> Result<(), String> {
+pub(super) fn raw_photos(app: &mut PhotocraftApp) -> Result<(), String> {
     let (width, height) = (96, 64);
     let photo = DngSpec::cfa(width, height, mosaic(&scene(width, height), width, [0, 1, 1, 2], 0, 30000)).build();
     for name in ["One.dng", "Two.dng"] {
@@ -128,6 +132,11 @@ fn raw_photos(app: &mut PhotocraftApp) -> Result<(), String> {
 /// The dialogs no menu command opens.
 const DIRECT: &[(&str, Run)] = &[
     ("RAW Develop (two raw photos opened)", |app, _| raw_photos(app)),
+    ("Local Adjustments (with a mask)", |app, ctx| {
+        let window = local_adjust::open(app, None, None)?;
+        local_adjust::footer(app, ctx, window, local_adjust::ADD_LINEAR);
+        Ok(())
+    }),
     ("Color Picker (toolbar swatch)", |app, ctx| kind(app, ctx, "colorPicker", &json!({"target": "foreground"}))),
     ("New Snapshot (History panel)", |app, ctx| kind(app, ctx, "newSnapshot", &Value::Null)),
     ("New Brush (Brushes panel)", |app, ctx| kind(app, ctx, "newBrushPreset", &Value::Null)),
