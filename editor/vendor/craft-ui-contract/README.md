@@ -24,7 +24,8 @@ revisions of craft-libs.
 
 ## Patches
 
-None yet: the fixes follow, one commit each.
+- `src/layout/body.rs`, from craft-libs #8567: a dialog's last button no longer disappears at some
+  scalings.
 
 ## When the folder can go
 

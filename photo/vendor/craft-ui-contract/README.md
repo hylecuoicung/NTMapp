@@ -31,6 +31,8 @@ revisions of craft-libs.
   keyboard to the menu bar.
 - `src/runtime/sampler.rs` and `src/runtime/frame.rs`, from craft-libs #9407: the first click into a
   dialog that just opened over the canvas is no longer ignored.
+- `src/layout/body.rs`, from craft-libs #8567: a dialog's last button (Export) no longer disappears
+  at some scalings.
 
 ## When the folder can go
 
