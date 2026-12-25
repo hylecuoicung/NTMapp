@@ -670,6 +670,11 @@ pub struct UiState {
     /// brings it back there, floating, instead of docked (#1985).
     #[serde(default)]
     pub closed_floating: Vec<(PanelKind, [f32; 4])>,
+    /// NTMapp: where each of those panels had its own window on the desktop when it closed. The place above is only where
+    /// that window first opened, so a window the user had moved came back elsewhere, and one from a screen that is gone
+    /// opened outside every screen.
+    #[serde(default)]
+    pub closed_windows: Vec<(PanelKind, craft::behavior::placement::Placement)>,
     /// Focused panel (blue outline, receives shortcuts).
     pub focused: PanelKind,
     pub timeline: TimelineView,
@@ -935,6 +940,7 @@ impl Default for UiState {
             home_opening: None,
             workspace: "Editing".into(),
             closed_floating: vec![],
+            closed_windows: vec![],
             dock: crate::dock::workspace("Editing"),
             focused: PanelKind::Timeline,
             timeline: TimelineView::default(),
