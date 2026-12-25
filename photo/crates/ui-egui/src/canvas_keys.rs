@@ -8,10 +8,12 @@
 //! - A click outside the picture (a list such as the blend mode, a panel tab or button) left the keyboard on that
 //!   control, so the arrows went to it. They go to the picture now, and the keyboard with them. A control reached with
 //!   Tab, F6, Alt or F10 keeps its arrows, as do text fields, open menus, lists and dialogs. So does a tab the
-//!   framework gave the keyboard after a press elsewhere in its panel (a greyed field, a bare spot).
+//!   framework gave the keyboard after a press elsewhere in its panel (a greyed field, a bare spot), and what the
+//!   arrows move once it was clicked: an anchor, a handle or a guide on the picture, a point of a Curves graph.
 
 use craft::ui::runtime::egui::input::alt_code_digits_taken;
-use craft::ui::runtime::{focus, overlay};
+use craft::ui::runtime::focus::{self, ActivateKeys, KeepKeys, KeyUse};
+use craft::ui::runtime::overlay;
 use egui::{Event, Key, Pos2};
 
 use crate::PhotocraftApp;
@@ -30,10 +32,20 @@ pub(crate) struct CanvasKeys {
     alt: bool,
 }
 
+impl CanvasKeys {
+    /// A press outside menus, lists and dialogs is what last moved the keyboard.
+    pub(crate) fn by_pointer(&self) -> bool {
+        self.pressed_at.is_some()
+    }
+}
+
 /// Before the frame reads its input.
 pub(crate) fn before_input(app: &mut PhotocraftApp, ctx: &egui::Context, raw: &egui::RawInput) {
     let under_dialog = app.dialog_open();
     let popups = overlay::open_popups(ctx);
+    // The Alt of an Alt+Tab is no lone Alt: it goes up as the window loses the keyboard, or is still down as the window
+    // gets it back, and the Tab never came here.
+    let switched = !raw.focused || raw.events.iter().any(|event| matches!(event, Event::WindowFocused(_)));
     let keys = &mut app.canvas_keys;
     let (mut arrow, mut report) = (false, false);
     for event in &raw.events {
@@ -44,12 +56,12 @@ pub(crate) fn before_input(app: &mut PhotocraftApp, ctx: &egui::Context, raw: &e
         };
         if let Some(down) = alt {
             if down && !keys.alt {
-                (keys.wheel_in_alt, keys.used) = (false, false);
+                (keys.wheel_in_alt, keys.used) = (false, switched);
             }
             if keys.alt && !down {
                 if keys.wheel_in_alt {
                     report = true;
-                } else if !keys.used {
+                } else if !keys.used && !switched {
                     keys.pressed_at = None; // The menu bar takes the keyboard.
                 }
             }
@@ -97,10 +109,17 @@ fn left_on_a_control(app: &PhotocraftApp, ctx: &egui::Context, at: Pos2) -> bool
     if app.layers_rows_focus.is_some() && ctx.memory(|memory| memory.focused()) == app.layers_rows_focus {
         return false;
     }
+    let focused = focus::focused_rec(ctx);
+    // What was clicked moves with the arrows itself: a control on the picture (they nudge it), or a point of a graph,
+    // which has no other use for a key. A list, a slider or a tab beside the picture gives them up.
+    let moves_itself = |keys: KeyUse| keys.nudge || (keys.moves && keys.activate == ActivateKeys::Neither && keys.keep == KeepKeys::None);
+    if focused.as_ref().is_some_and(|rec| moves_itself(rec.stop.keys)) {
+        return false;
+    }
     let floating = app.ui.document_windows.floating.iter().map(|(group, _)| Some(group.id));
     let on_picture = std::iter::once(None).chain(floating).any(|window| focus::has(ctx, CanvasHost { idx, window }.canvas_id()));
     // A control of its own says where it is; a member of a group of controls does not.
-    let elsewhere = focus::focused_rec(ctx).and_then(|rec| ctx.read_response(rec.stop.id)).is_some_and(|control| !control.rect.contains(at));
+    let elsewhere = focused.and_then(|rec| ctx.read_response(rec.stop.id)).is_some_and(|control| !control.rect.contains(at));
     !on_picture && !elsewhere
 }
 
