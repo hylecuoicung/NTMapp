@@ -23,6 +23,24 @@ struct WindowIo {
     replay_window_events: bool,
     hovered_files: Vec<egui::HoveredFile>,
     dropped_files: Vec<egui::DroppedFileHandle>,
+    /// How the window stands: the level and the taskbar entry it was last given, whether it is
+    /// hidden, and the level commands it got.
+    level: Option<egui::WindowLevel>,
+    taskbar: Option<bool>,
+    hidden: bool,
+    level_commands: Vec<egui::WindowLevel>,
+}
+
+impl WindowIo {
+    fn take_commands(&mut self, commands: &[egui::ViewportCommand]) {
+        for command in commands {
+            match command {
+                egui::ViewportCommand::Visible(visible) => self.hidden = !visible,
+                egui::ViewportCommand::WindowLevel(level) => self.level_commands.push(*level),
+                _ => {}
+            }
+        }
+    }
 }
 
 thread_local! {
@@ -46,6 +64,8 @@ fn native_host() {
         let (focused, events, hovered_files, dropped_files, replay) = WINDOW.with(|w| {
             let mut w = w.borrow_mut();
             w.viewport = Some((id, place));
+            w.level = viewport.builder.window_level.or(w.level);
+            w.taskbar = viewport.builder.taskbar.or(w.taskbar);
             let events = std::mem::take(&mut w.events);
             // A replaying dock forwards the same batch again on the frame's next pass: put this
             // frame's events back for the next show, and discard this pass to take that pass.
@@ -83,6 +103,9 @@ fn native_host() {
         };
         let mut out = ctx.run_ui(input, |ui| (viewport.viewport_ui_cb)(ui));
         out.textures_delta.clear();
+        if let Some(own) = out.viewport_output.get(&id) {
+            WINDOW.with(|w| w.borrow_mut().take_commands(&own.commands));
+        }
     });
 }
 
@@ -156,7 +179,15 @@ impl Driver {
             *self.harness.input_mut() = raw;
             ctx.request_repaint();
             self.harness.step();
+            for (_, window) in self.harness.output().viewport_output.iter().filter(|(id, _)| **id != egui::ViewportId::ROOT) {
+                WINDOW.with(|w| w.borrow_mut().take_commands(&window.commands));
+            }
         }
+    }
+
+    /// What the OS tells about the main window.
+    fn main_window(&mut self) -> &mut egui::ViewportInfo {
+        self.harness.input_mut().viewports.entry(egui::ViewportId::ROOT).or_default()
     }
 
     fn ok(&mut self, method: &str, params: Value) -> Value {
@@ -342,6 +373,58 @@ fn the_quit_prompt_blocks_native_windows() {
             "{name}: the native window took no input"
         );
     }
+}
+
+/// NTMapp: a floated Program monitor stays in view while the main window shows a dialog, unless the
+/// two overlap: then the dialog has to be answered first. The other panels yield to any dialog.
+#[test]
+fn a_floated_viewer_stays_while_a_dialog_is_open() {
+    let beside = [1700.0, 120.0, 640.0, 420.0]; // a second display: the main window is 1600 wide
+    let over = [400.0, 200.0, 800.0, 560.0];
+    for (panel, place, stays) in [("Program", beside, true), ("Source", beside, true), ("Program", over, false), ("Info", beside, false)] {
+        let mut d = Driver::new(5);
+        d.float(panel, place);
+        d.ok("engine.execute", json!({"command": "sequence.addTracks", "params": {}}));
+        let hidden = || WINDOW.with(|w| w.borrow().hidden);
+        assert!(!hidden(), "{panel} at {place:?}: shown without a dialog");
+        d.main_window().events.push(egui::ViewportEvent::Close);
+        d.frames(5);
+        let open_dialogs = |d: &mut Driver| d.ok("ui.inspect", json!({}))["dialogs"].as_array().map_or(0, Vec::len);
+        assert_eq!(open_dialogs(&mut d), 1, "the question of Quit");
+        assert_eq!(hidden(), !stays, "{panel} at {place:?} under a dialog");
+        d.ok("ui.key", json!({"key": "Escape"}));
+        d.frames(5);
+        assert_eq!(open_dialogs(&mut d), 0);
+        assert!(!hidden(), "{panel} at {place:?}: shown after the dialog");
+    }
+}
+
+/// NTMapp: a floated Program monitor stands like an ordinary window, so another program's window
+/// does not send it to the bottom, but has no taskbar entry: it comes in front with the main window,
+/// once for each time that takes the focus, and goes away with it when it is minimized.
+#[test]
+fn a_floated_viewer_comes_forward_with_the_main_window() {
+    use egui::WindowLevel::{AlwaysOnTop, Normal};
+    let mut d = Driver::new(5);
+    d.float("Program", [1700.0, 120.0, 640.0, 420.0]);
+    let stands = || WINDOW.with(|w| (w.borrow().level, w.borrow().taskbar, w.borrow().hidden));
+    let raised = || WINDOW.with(|w| std::mem::take(&mut w.borrow_mut().level_commands));
+    assert_eq!(stands(), (Some(Normal), Some(false), false));
+    raised();
+    for _ in 0..2 {
+        d.main_window().focused = Some(false);
+        d.frames(4);
+        assert_eq!((stands(), raised()), ((Some(Normal), Some(false), false), vec![]), "another program is in use");
+        d.main_window().focused = Some(true);
+        d.frames(4);
+        assert_eq!((stands(), raised()), ((Some(Normal), Some(false), false), vec![AlwaysOnTop, Normal]), "the main window came forward");
+    }
+    d.main_window().minimized = Some(true);
+    d.frames(4);
+    assert!(stands().2, "minimized with the main window");
+    d.main_window().minimized = Some(false);
+    d.frames(4);
+    assert_eq!(stands(), (Some(Normal), Some(false), false));
 }
 
 /// Files dropped on a panel in its own OS window import into the bin and place nothing, wherever
