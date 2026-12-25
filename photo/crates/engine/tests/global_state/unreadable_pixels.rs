@@ -91,8 +91,9 @@ impl Spilled {
         file.seek(SeekFrom::Start(0)).unwrap();
         file.write_all(&good).unwrap();
         file.sync_all().unwrap();
-        for layer in self.session.active().unwrap().doc.layers.iter() {
-            for (_, tile) in layer.surface().unwrap().tiles() {
+        let doc = &self.session.active().unwrap().doc;
+        for surface in doc.layers.iter().filter_map(Layer::surface).chain(&doc.selection) {
+            for (_, tile) in surface.tiles() {
                 tile.try_bytes().unwrap();
             }
         }

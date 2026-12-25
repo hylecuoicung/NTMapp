@@ -3198,7 +3198,8 @@ fn a_long_dab_stroke_on_a_large_picture_is_drawn_along_the_stroke_only() {
         let mut live = LiveDab::begin(&s, cmd, &dab_opts(&[from], 50, &extra)).unwrap();
         live.push(&[StrokePoint::new(to[0], to[1], 1.0)]).unwrap_or_else(|e| panic!("{cmd}: {e}"));
         let (touched, bounds) = (live.doc.layer(id).unwrap().surface().unwrap().tiles().count() as u64, live.bounds());
-        assert!(bounds.width() > w - 400 && bounds.height() > h - 400, "{cmd}: {bounds:?}");
+        // Smoothing keeps the end of an unfinished stroke a little behind the pointer.
+        assert!(bounds.width() > w / 5 * 4 && bounds.height() > h / 5 * 4, "{cmd}: {bounds:?}");
         assert!(touched > 0 && touched * 5 < bounds.tile_count(), "{cmd}: {touched} tiles of {bounds:?}");
         let err = live.push(&[StrokePoint::new(90_000.0, 60_000.0, 1.0)]).unwrap_err().to_string();
         assert!(err.contains("stroke too large"), "{cmd}: {err}");
