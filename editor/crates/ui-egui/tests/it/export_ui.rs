@@ -354,6 +354,7 @@ fn an_export_over_an_earlier_file_asks_first() {
     d.frames(3);
     assert!(!d.has("export.replace.ok"), "asked once");
     d.wait_until("the export", ended);
+    d.frames(3); // the job's dialog, which covers the header, goes in the frame after its end
     assert!(std::fs::read(&file).unwrap().starts_with(b"RIFF"));
     // the save dialog has asked already
     std::fs::write(&file, b"earlier").unwrap();
