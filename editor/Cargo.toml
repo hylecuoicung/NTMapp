@@ -224,6 +224,7 @@ epaint = { path = "../vendor/epaint" }
 [patch."https://github.com/storytold/craft-libs"]
 craft-timeline = { path = "vendor/craft-timeline" }
 craft-ui-contract = { path = "vendor/craft-ui-contract" }
+craft-ui-widgets = { path = "vendor/craft-ui-widgets" }
 
 # cl's app mode (craft-libs docs/development.md, "App workspaces"): every command selects these packages,
 # so egui, eframe and the craft crates resolve to one feature set and build once per target dir.
