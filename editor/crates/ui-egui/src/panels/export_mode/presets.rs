@@ -17,6 +17,15 @@ use serde_json::Value;
 /// The preset rows the Preset Manager shows before its list scrolls, and the rows it stays as tall as: production's
 /// 340-point list held twelve rows, group heads among them, 28 points apart.
 const MANAGER_PRESET_ROWS: u16 = 12;
+/// The height of one of those rows, and that of the rest of the dialog with the room the window keeps around it.
+const MANAGER_ROW: f32 = 28.0;
+const MANAGER_REST: f32 = 248.0;
+
+/// NTMapp: the rows of the list in a window `height` points high. In one as low as a laptop's the list gives up a row
+/// or two: the name to save under stood out of sight there, and the list's scroll bar beside the dialog's.
+fn manager_rows(height: f32) -> u16 {
+    (((height - MANAGER_REST) / MANAGER_ROW) as u16).clamp(MANAGER_PRESET_ROWS / 2, MANAGER_PRESET_ROWS)
+}
 
 #[derive(Clone)]
 struct Preset {
@@ -150,6 +159,7 @@ impl StackDialog for PresetManagerDialog {
             }),
         );
         let selection = self.selected.clone().map(Selection::single).unwrap_or_default();
+        let list_rows = manager_rows(ui.ctx().content_rect().height());
         let mut activate = None;
         let buttons = [
             FooterButton::new(tl!("Cancel"), DialogRole::Cancel).key("cancel"),
@@ -187,9 +197,9 @@ impl StackDialog for PresetManagerDialog {
                     .toolbar(true)
                     .search_key("presetManager.search")
                     .row_menu(PresetRowMenu::Off)
-                    .max_rows(MANAGER_PRESET_ROWS)
+                    .max_rows(list_rows)
                     // Production's list kept its 340 points whatever the search and Favorites only left in it.
-                    .min_rows(MANAGER_PRESET_ROWS)
+                    .min_rows(list_rows)
                     .tools(|ui| {
                         Checkbox::new(Bind::bound(&mut self.favorites_only))
                             .label(tl!("Favorites only"))
