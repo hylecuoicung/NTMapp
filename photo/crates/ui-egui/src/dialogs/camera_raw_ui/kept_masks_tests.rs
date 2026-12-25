@@ -48,8 +48,8 @@ fn a_filter_with_local_adjustments_says_so_and_keeps_them_on_ok() {
     assert_eq!(stored["masks"], masks, "the masks it cannot show are still the filter's");
 }
 
-/// The preview develops with the transfer curve stored in the filter, as the filter itself does: the document's can be
-/// another one by now (Assign Profile), and OK keeps the stored one.
+/// The preview develops with the transfer curve stored in the filter, as the filter itself does, also in a file where
+/// the document's is another one. Assign Profile changes both.
 #[test]
 fn an_edited_filter_previews_with_its_own_transfer_curve() {
     let previewed = |app: &mut PhotocraftApp| {
@@ -59,8 +59,17 @@ fn an_edited_filter_previews_with_its_own_transfer_curve() {
     let mut app = smart_object_with_filter(json!({"whites": 40, "encodingGamma": 1.8}));
     assert_eq!(previewed(&mut app), 1.8, "set on a ProPhoto picture, now in an sRGB one");
     let mut app = smart_object_with_filter(json!({"whites": 40}));
-    app.run("edit.assignProfile", json!({"profile": "prophoto-compat"})).unwrap();
+    let prophoto = craft::cms::Builtin::from_id("prophoto-compat").unwrap().profile().to_bytes();
+    app.session
+        .edit("Profile", |doc, _| {
+            doc.icc_profile = Some(prophoto);
+            Ok(())
+        })
+        .unwrap();
     assert_eq!(previewed(&mut app), 0.0, "set on an sRGB picture, now in a ProPhoto one");
+    let mut app = smart_object_with_filter(json!({"whites": 40}));
+    app.run("edit.assignProfile", json!({"profile": "prophoto-compat"})).unwrap();
+    assert_eq!(previewed(&mut app), 1.8, "the filter follows the assigned profile");
 }
 
 #[test]
