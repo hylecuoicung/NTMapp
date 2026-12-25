@@ -245,6 +245,7 @@ fn a_panic_before_a_command_runs_becomes_an_error_and_the_document_is_unchanged(
         points,
         surface,
         bounds,
+        reads: photocraft_raster::spill::read_error_generation(),
     });
     s.authorize = Some(|_, _| panic!("a check that panics"));
     let msg = s.execute("filter.blur.gaussianBlur", json!({"radius": 1})).unwrap_err().to_string();
@@ -1278,6 +1279,7 @@ fn every_job_terminal_path_drops_a_live_commit_stroke() {
             points,
             surface,
             bounds,
+            reads: photocraft_raster::spill::read_error_generation(),
         });
         let gate = Arc::new(AtomicBool::new(false));
         let worker_gate = gate.clone();

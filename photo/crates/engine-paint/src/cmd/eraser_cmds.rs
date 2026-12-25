@@ -320,7 +320,14 @@ fn background_eraser_setup(s: &Session, p: &Value) -> Result<(Stroke, BgEraseSet
     if d.doc.mode == ColorMode::Rgb && colors.is_some_and(|c| c.len() < d.doc.mode.color_channels()) {
         return Err(EngineError::Other(CHANNEL_TARGET_REFUSED.into()));
     }
-    Ok((Stroke { brush, points: pts }, bs, id, colors))
+    let stroke = Stroke { brush, points: pts };
+    // NTMapp: from upstream #9644, with a budget that knows the picture's size.
+    // The working copy is dense over the stroke's bounds (#8666).
+    let max = crate::retouch_cmds::stroke_budget(d.doc.bounds(), &stroke.brush);
+    crate::retouch_cmds::reject_huge_stroke_within(CMD, &stroke, max)?;
+    // `apply_dab_stroke` reads the full rendered dab rectangle, which the point estimate undercounts.
+    crate::retouch_cmds::reject_huge_extent(CMD, &stroke, 0, max)?;
+    Ok((stroke, bs, id, colors))
 }
 
 /// `paint.backgroundEraser`: a stroke erasing colours similar to the sampled one.
