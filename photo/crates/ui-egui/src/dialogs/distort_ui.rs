@@ -44,6 +44,8 @@ pub struct Distort {
     pub perspective: Option<crate::perspective_ui::PerspSession>,
     /// The document the open sessions belong to, noted by [`drop_foreign`] on the first frame they are open.
     owner: Option<photocraft_doc::DocId>,
+    /// NTMapp: the warps another document took the front from, until the next frame applies them in their own.
+    left: Vec<open_warp::Left>,
     /// NTMapp: the committed warps whose jobs still run.
     applying: Vec<open_warp::Applying>,
 }
@@ -234,16 +236,11 @@ fn on_doc(app: &PhotocraftApp, document: DocId) -> bool {
     active_doc(app) == Some(document)
 }
 
-/// Drops Puppet / Perspective Warp when the document they were opened on is no longer active, so they cannot steal
-/// undo, block layer delete, or draw another document's pixels (#5115).
+/// Ends Puppet / Perspective Warp when the document they were opened on is no longer active, so they cannot steal
+/// undo, block layer delete, or draw another document's pixels (#5115). NTMapp: what they moved is not lost, it applies
+/// in their own document ([`open_warp::apply_left`]).
 pub fn cancel_stale(app: &mut PhotocraftApp) {
-    let active = active_doc(app);
-    if app.distort.puppet.as_ref().is_some_and(|p| Some(p.document) != active) {
-        app.distort.puppet = None;
-    }
-    if app.distort.perspective.as_ref().is_some_and(|p| Some(p.document) != active) {
-        app.distort.perspective = None;
-    }
+    open_warp::leave(app);
 }
 
 /// The document shown on the canvas while Puppet or Perspective Warp previews a layer.
@@ -364,8 +361,7 @@ pub fn drop_foreign(app: &mut PhotocraftApp, ctx: &egui::Context) {
     } else if app.distort.owner.is_none() {
         app.distort.owner = current;
     } else if app.distort.owner != current {
-        app.distort.puppet = None;
-        app.distort.perspective = None;
+        open_warp::leave(app);
         for key in WORKSPACES.into_iter().filter(|key| *key != RAW_DEVELOP) {
             app.framework.dialogs.cancel_by_id(ctx, dialog_id(key));
         }

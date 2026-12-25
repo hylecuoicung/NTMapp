@@ -175,7 +175,7 @@ pub fn intercept(app: &mut PhotocraftApp, id: &str, params: &Value) -> bool {
 fn ask(app: &mut PhotocraftApp, mut prompt: Prompt) {
     contents_first(app, &mut prompt);
     if !matches!(reach(&prompt.id), Some(Reach::Target)) {
-        // NTMapp: another tab at the front drops an open Puppet or Perspective Warp without a word.
+        // NTMapp: another tab at the front would apply an open Puppet or Perspective Warp, which nobody asked for.
         if crate::distort_ui::open_warp::unsaved(app).is_some_and(|doc| prompt.docs.first() != Some(&doc)) {
             app.ui.status = crate::distort_ui::open_warp::wait();
             app.ui.status_error = true;

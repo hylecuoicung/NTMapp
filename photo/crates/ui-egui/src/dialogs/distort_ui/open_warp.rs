@@ -159,6 +159,55 @@ pub(crate) fn arrow_key(app: &mut PhotocraftApp, toward: Vec2, far: bool) -> boo
     true
 }
 
+/// A warp another document took the front from, with what was placed.
+pub(super) struct Left {
+    puppet: Option<crate::puppet_ui::PuppetSession>,
+    perspective: Option<crate::perspective_ui::PerspSession>,
+}
+
+/// Another document is at the front (a tab, File › New or Open, a dropped file): the warp is no longer open there. What
+/// it moved waits for [`apply_left`]; a warp that moved nothing just ends.
+pub(super) fn leave(app: &mut PhotocraftApp) {
+    let front = super::active_doc(app);
+    let warp = &mut app.distort;
+    let puppet = warp.puppet.take_if(|p| Some(p.document) != front).filter(|p| p.warp.result().is_some());
+    let perspective = warp.perspective.take_if(|p| Some(p.document) != front).filter(|p| p.warp.result().is_some());
+    if puppet.is_some() || perspective.is_some() {
+        warp.left.push(Left { puppet, perspective });
+        app.ctx().request_repaint();
+    }
+}
+
+/// Applies a warp that was left in its own document, in one step, as an open Free Transform is applied
+/// (`transform_tool::end_if_left`): it was gone without a word. Runs once a frame. The warp is open again when its
+/// document is back at the front by then: another one was there only for its save. A refused warp, or one whose document
+/// or layer went away, ends as Esc would.
+pub(crate) fn apply_left(app: &mut PhotocraftApp) {
+    for Left { puppet, perspective } in std::mem::take(&mut app.distort.left) {
+        let of = puppet.as_ref().map(|p| (p.document, p.layer)).or_else(|| perspective.as_ref().map(|p| (p.document, p.layer)));
+        let Some((document, layer)) = of else { continue };
+        let home = app.session.documents().iter().position(|st| st.doc.id == document && st.doc.layer(layer).is_some());
+        let (Some(home), Some(front)) = (home, app.session.active_index()) else { continue };
+        if home == front {
+            if !app.distort.active() {
+                (app.distort.puppet, app.distort.perspective) = (puppet, perspective);
+            }
+            continue;
+        }
+        // The commit's view sync sees the warp's document at the front again. The user did not go back to it, so what a
+        // switch resets stays as the document at the front had it, and so does a warp opened there meanwhile.
+        let (fill, viewed) = (app.ui.tool_options.crop.fill, app.path_document.clone());
+        let opened = (app.distort.puppet.take(), app.distort.perspective.take());
+        app.session.set_active(home);
+        (app.distort.puppet, app.distort.perspective) = (puppet, perspective);
+        finish(app, true);
+        (app.distort.puppet, app.distort.perspective) = opened;
+        app.session.set_active(front);
+        app.ui.tool_options.crop.fill = fill;
+        app.path_document = viewed;
+    }
+}
+
 /// A committed warp whose job still runs, with what was placed.
 pub(super) struct Applying {
     job: JobId,

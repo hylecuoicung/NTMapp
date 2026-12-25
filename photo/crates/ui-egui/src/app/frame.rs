@@ -101,6 +101,8 @@ impl PhotocraftApp {
         // So does selecting another layer or document by any route (#6483).
         type_tool::end_if_left(self);
         transform_tool::end_if_left(self);
+        // NTMapp: and an open Puppet or Perspective Warp.
+        crate::distort_ui::open_warp::apply_left(self);
         prefs_ui::tick(self, ctx, web_time::Instant::now());
         updates_ui::tick(self);
         #[cfg(not(target_arch = "wasm32"))]

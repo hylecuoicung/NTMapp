@@ -8,7 +8,7 @@ use egui::accesskit::Role;
 use egui::{Event, Key, Modifiers, PointerButton, vec2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable as _;
-use photocraft_doc::{Document, LayerId};
+use photocraft_doc::{DocId, Document, LayerId};
 use serde_json::json;
 
 use crate::PhotocraftApp;
@@ -497,7 +497,7 @@ fn a_refused_commit_keeps_the_warp_open() {
 }
 
 /// Cancel in the progress window of a committed warp gives the warp back, not the bare layer; with another document at
-/// the front it is gone, as an open warp is.
+/// the front it is gone.
 #[test]
 fn a_cancelled_commit_gives_the_warp_back() {
     for open in WARPED {
@@ -519,5 +519,87 @@ fn a_cancelled_commit_gives_the_warp_back() {
                 assert_untouched(&h, &before, "the cancelled commit");
             }
         }
+    }
+}
+
+/// Another document comes to the front, as by File › New, File › Open or a click on its tab. Returns the warp's own.
+fn leave_for_another(h: &mut App) -> DocId {
+    let home = h.state().session.active().expect("a document").doc.id;
+    h.state_mut().run("file.new", json!({"width": 40, "height": 30})).expect("another document");
+    h.run_steps(3);
+    finish_jobs(h);
+    assert!(!warping(h), "the warp does not follow to the other document");
+    assert_ne!(h.state().session.active().expect("a document").doc.id, home, "which stays at the front");
+    home
+}
+
+/// The document `id`, open behind another one.
+fn document(h: &App, id: DocId) -> &photocraft_engine::DocState {
+    h.state().session.documents().iter().find(|st| st.doc.id == id).expect("the document is open")
+}
+
+/// A warp left open for another document applies in its own, in one step and with the pixels Enter gives it, as an open
+/// Free Transform does. It was gone without a word.
+#[test]
+fn a_warp_left_for_another_document_applies_in_its_own() {
+    for (open, background) in WARPED.into_iter().flat_map(|open| [(open, false), (open, true)]) {
+        let warped = |leave: bool| {
+            let mut h = open();
+            h.state_mut().background_jobs = background;
+            let (_, past, layer) = behind(&h);
+            let home = if leave {
+                leave_for_another(&mut h)
+            } else {
+                press(&mut h, Key::Enter);
+                finish_jobs(&mut h);
+                h.state().session.active().expect("a document").doc.id
+            };
+            let state = document(&h, home);
+            assert_eq!(state.history.past_len(), past + 1, "in one step (left: {leave}, background: {background})");
+            state.doc.layer(layer.expect("a layer")).expect("the layer").surface().expect("its pixels").clone()
+        };
+        assert!(warped(true) == warped(false), "the warp left behind is the one Enter commits (background: {background})");
+    }
+}
+
+/// A warp that moved nothing leaves no step in its document, and one the engine refuses neither: then the status line
+/// says why.
+#[test]
+fn a_warp_left_with_nothing_to_apply_ends() {
+    for id in [PUPPET, PERSPECTIVE] {
+        let mut h = open(id);
+        let before = behind(&h);
+        let home = leave_for_another(&mut h);
+        assert!(Arc::ptr_eq(&document(&h, home).doc, &before.0), "{id}: nothing was moved");
+    }
+    for (open, background) in WARPED.into_iter().flat_map(|open| [(open, false), (open, true)]) {
+        let mut h = open();
+        h.state_mut().background_jobs = background;
+        let layer = behind(&h).2.expect("a layer");
+        h.state_mut().session.execute("layer.setProps", json!({"layer": layer.0, "locks": {"all": true}})).expect("the lock");
+        h.run_steps(2);
+        let before = behind(&h);
+        let home = leave_for_another(&mut h);
+        assert!(Arc::ptr_eq(&document(&h, home).doc, &before.0), "the locked layer stays (background: {background})");
+        let status = &h.state().ui;
+        assert!(status.status_error && status.status.contains("locked"), "the status line says why: {:?}", status.status);
+    }
+}
+
+/// Another document at the front for a moment only, as for its save from the unsaved-changes question, leaves the warp
+/// open with everything placed.
+#[test]
+fn a_moment_at_another_document_keeps_the_warp_open() {
+    for open in WARPED {
+        let mut h = open();
+        let (before, warp) = (behind(&h), h.state().distort.describe());
+        h.state_mut().run("file.new", json!({"width": 40, "height": 30})).expect("another document");
+        assert!(!warping(&h), "no warp over the other document");
+        assert!(h.state_mut().session.set_active(0), "the warp's document comes back");
+        h.run_steps(3);
+        assert_eq!(h.state().distort.describe(), warp, "with everything placed");
+        assert_untouched(&h, &before, "the moment");
+        press(&mut h, Key::Enter);
+        assert!(!warping(&h) && behind(&h).1 == before.1 + 1, "and Enter commits it");
     }
 }

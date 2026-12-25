@@ -107,7 +107,7 @@ fn close_others_on_the_contents_asks_only_about_the_design() {
     assert_eq!(h.state().session.documents().iter().map(|d| d.doc.id).collect::<Vec<_>>(), [contents]);
 }
 
-/// NTMapp: the contents would be asked about first, and their tab at the front would drop a warp open on the design. So
+/// NTMapp: the contents would be asked about first, and their tab at the front would apply a warp open on the design. So
 /// quitting asks nothing until the warp is committed or cancelled.
 #[test]
 fn quitting_keeps_a_warp_open_on_the_design_whose_contents_are_unsaved() {
