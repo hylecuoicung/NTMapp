@@ -29,6 +29,19 @@ struct Running {
 
 type Task = (JobCtx, egui::Context, SyncSender<Result<Computed, String>>, Box<dyn FnOnce(&JobCtx) -> Computed + Send + 'static>);
 
+// NTMapp: from upstream #22278.
+/// The previews' own rayon pool, one thread short of the machine. A filter running on the global pool kept every
+/// thread busy, so the UI thread's own parallel work (the dialog pane's display conversion) waited behind it on each
+/// frame and pins and sliders barely moved during a Blur Gallery drag. `None` when the pool can't be built: the
+/// preview then runs on the global pool.
+fn preview_pool() -> Option<&'static rayon::ThreadPool> {
+    static POOL: std::sync::LazyLock<Option<rayon::ThreadPool>> = std::sync::LazyLock::new(|| {
+        let threads = std::thread::available_parallelism().map_or(1, |n| n.get().saturating_sub(1).max(1));
+        rayon::ThreadPoolBuilder::new().num_threads(threads).thread_name(|i| format!("filter-preview-{i}")).build().ok()
+    });
+    POOL.as_ref()
+}
+
 #[derive(Default)]
 pub(crate) struct Worker {
     running: Option<Running>,
@@ -51,7 +64,11 @@ impl Worker {
                 .name("filter-preview".into())
                 .spawn(move || {
                     while let Ok((work, ctx, tx, compute)) = task_rx.recv() {
-                        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| compute(&work))).map_err(|_| "Filter preview failed".to_string());
+                        let run = || match preview_pool() {
+                            Some(pool) => pool.install(|| compute(&work)),
+                            None => compute(&work),
+                        };
+                        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)).map_err(|_| "Filter preview failed".to_string());
                         let _ = tx.send(result);
                         ctx.request_repaint();
                     }
@@ -299,5 +316,43 @@ mod tests {
         }
         assert!(worker.start(key(1, 0, 8), Default::default(), |_| Computed { result: None, ms: 0.0 }).unwrap());
         assert_eq!(finish(&mut worker).0, key(1, 0, 8), "the same request computes again");
+    }
+
+    /// NTMapp: a filter keeps every thread of the pool it runs on busy. The window draws with parallel work of its own
+    /// (the dialog's small picture), which must not stand behind the preview.
+    #[test]
+    fn a_running_preview_leaves_the_windows_parallel_work_alone() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let limit = std::time::Duration::from_secs(30);
+        let mut worker = Worker::default();
+        let released = std::sync::Arc::new(AtomicBool::new(false));
+        let hold = released.clone();
+        let (busy, threads) = std::sync::mpsc::channel();
+        worker
+            .start(key(1, 0, 8), Default::default(), move |_| {
+                rayon::broadcast(|pool| {
+                    let _ = busy.send(pool.num_threads());
+                    let deadline = std::time::Instant::now() + limit * 2;
+                    while !hold.load(Ordering::Acquire) && std::time::Instant::now() < deadline {
+                        std::thread::sleep(std::time::Duration::from_millis(1));
+                    }
+                });
+                Computed { result: None, ms: 0.0 }
+            })
+            .unwrap();
+        // Every thread of the preview's pool is held now.
+        let count = threads.recv_timeout(limit).unwrap();
+        for _ in 1..count {
+            threads.recv_timeout(limit).unwrap();
+        }
+        let (drawn, window) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            rayon::join(|| (), || ());
+            let _ = drawn.send(());
+        });
+        let waited = window.recv_timeout(limit);
+        released.store(true, Ordering::Release);
+        assert!(waited.is_ok(), "the window's work waited for the preview to end");
+        assert!(finish(&mut worker).1.is_ok());
     }
 }
