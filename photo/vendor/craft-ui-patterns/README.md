@@ -21,7 +21,10 @@ excluded from the workspace.
 
 ## Patches
 
-None yet.
+- `src/patterns/form_dialogs/save_for_web.rs` and `save_for_web/panes.rs`, from craft-libs #7978: Save
+  for Web's zoom field shows the scale of the fitted picture. It said 0.01 %, so that − was grey and +
+  made the picture a dot. On a small screen the previews and the line with the file's size stay in view
+  while the settings scroll.
 
 ## When the folder can go
 
