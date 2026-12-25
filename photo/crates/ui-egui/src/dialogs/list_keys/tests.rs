@@ -48,7 +48,7 @@ fn size(h: &App) -> Option<String> {
 /// Opens the dialog of the menu command `id`.
 fn ask(h: &mut App, id: &str) {
     let ctx = h.ctx.clone();
-    crate::menus::invoke(h.state_mut(), &ctx, id, Value::Null).expect("the dialog opens");
+    crate::menus::invoke(h.state_mut(), &ctx, id, json!({})).expect("the dialog opens");
     h.run_steps(6);
     assert!(h.state().dialog_open());
 }
@@ -129,10 +129,10 @@ fn enter_confirms_and_escape_cancels_after_a_click_on_a_row() {
     }
 }
 
-/// A click on a clipping warning of RAW Develop's histogram leaves the keyboard on it, where Enter turned it off again. A
-/// warning reached with Tab still takes Enter.
+/// A click on a clipping warning of RAW Develop's histogram leaves the keyboard on it, where Enter turned it off again. It
+/// is a check box, and those leave Enter to the dialog (the copy of craft-ui-contract), however the keyboard came there.
 #[test]
-fn enter_is_ok_in_raw_develop_after_a_click_on_a_clipping_warning() {
+fn enter_is_ok_in_raw_develop_with_the_keyboard_on_a_clipping_warning() {
     let warning = "Shadow Clipping Warning (U)";
     for clicked in [true, false] {
         let mut h = app();
@@ -145,7 +145,7 @@ fn enter_is_ok_in_raw_develop_after_a_click_on_a_clipping_warning() {
         h.run_steps(4);
         assert!(h.get_by_role_and_label(Role::CheckBox, warning).accesskit_node().is_focused(), "the warning has the keyboard");
         press(&mut h, Key::Enter);
-        assert_eq!(h.state().dialog_open(), !clicked, "clicked: {clicked}");
+        assert!(!h.state().dialog_open(), "clicked: {clicked}");
     }
 }
 

@@ -19,16 +19,12 @@
 //! Preferences opens with the keyboard in its search field, and there it stays when a setting is ticked. The field hands
 //! Enter to the list of pages, so Enter did nothing in that window. It gives way too, until something is searched: the
 //! first Enter after typing, or after an arrow key moved in the list, is still the list's.
-//!
-//! A few controls take the keyboard with a click, as the clipping warnings of RAW Develop's histogram do, and read Enter
-//! as one more click. They give way as long as they have it from the click: a control reached with Tab keeps its Enter.
 
 use std::sync::Arc;
 
 use craft::behavior::Axis;
 use craft::ui::dialog::StackDialog;
-use craft::ui::runtime::focus::{self, ActivateKeys};
-use craft::ui::runtime::{keys, overlay};
+use craft::ui::runtime::{focus, keys, overlay};
 use egui::{Context, Event, Id, Key, RawInput};
 
 use crate::PhotocraftApp;
@@ -50,8 +46,6 @@ enum Front {
 enum Holder {
     /// A list, a row of tabs or a closed drop-down list.
     List(Id),
-    /// Another control, since it was clicked.
-    Clicked(Id),
     /// A text field of Preferences. `used`: something was typed in it, or an arrow key moved in the list it searches,
     /// since it got the keyboard and since the last click and the last Enter.
     Field { id: Id, used: bool },
@@ -65,11 +59,6 @@ fn front_slot() -> Id {
 /// Where the holder of the keyboard is noted, for the window of the running pass.
 fn holder_slot(ctx: &Context) -> Id {
     Id::unique(("photocraft.list-keys.holder", ctx.viewport_id()))
-}
-
-/// Where what had the keyboard at the end of the last pass is noted, whatever it was, for the window of the running pass.
-fn focus_slot(ctx: &Context) -> Id {
-    Id::unique(("photocraft.list-keys.focus", ctx.viewport_id()))
 }
 
 /// Puts the callbacks around the passes of `ctx`. The app's setup calls it once for a context.
@@ -98,22 +87,6 @@ fn focused_field(ctx: &Context, front: Front) -> Option<Id> {
     focus::focused_rec(ctx).filter(|rec| rec.stop.text).and_then(|_| ctx.memory(|memory| memory.focused()))
 }
 
-/// The control of a dialog that has the keyboard from a click, and would take Enter as one more click. `held`: what had
-/// the keyboard at the end of the last pass.
-fn clicked_control(ctx: &Context, front: Front, held: Option<Holder>) -> Option<Id> {
-    let slot = focus_slot(ctx);
-    let focused = ctx.memory(|memory| memory.focused());
-    let before = ctx.data_mut(|data| std::mem::replace(data.get_temp_mut_or_default::<Option<Id>>(slot), focused));
-    if !matches!(front, Front::Dialog | Front::Preferences) || !overlay::open_popups(ctx).is_empty() {
-        return None;
-    }
-    let stop = focus::focused_rec(ctx)?.stop;
-    let enters = matches!(stop.keys.activate, ActivateKeys::Enter | ActivateKeys::Both);
-    let by_click = focused != before && ctx.input(|input| input.pointer.any_pressed());
-    let still = matches!(held, Some(Holder::Clicked(id)) if id == stop.root);
-    (!stop.text && enters && (by_click || still)).then_some(stop.root)
-}
-
 /// The plain Enter (`true`) or Escape (`false`) of `events`, when it is the one key pressed in them and not a held key's
 /// repeat.
 fn one_press(events: &[Event]) -> Option<bool> {
@@ -139,14 +112,9 @@ fn ends_typing(event: &Event) -> bool {
 /// At the end of a pass: what of the window has the keyboard.
 fn note(ctx: &Context) {
     let front = ctx.data(|data| data.get_temp::<Front>(front_slot())).unwrap_or_default();
+    let now = focused_list(ctx, front).map(Holder::List).or_else(|| focused_field(ctx, front).map(|id| Holder::Field { id, used: false }));
     let slot = holder_slot(ctx);
-    let held = ctx.data(|data| data.get_temp::<Holder>(slot));
-    let clicked = clicked_control(ctx, front, held);
-    let now = focused_list(ctx, front)
-        .map(Holder::List)
-        .or_else(|| focused_field(ctx, front).map(|id| Holder::Field { id, used: false }))
-        .or_else(|| clicked.map(Holder::Clicked));
-    ctx.data_mut(|data| match (now, held) {
+    ctx.data_mut(|data| match (now, data.get_temp::<Holder>(slot)) {
         (Some(Holder::Field { id, .. }), Some(Holder::Field { id: held, .. })) if id == held => {}
         (Some(holder), _) => {
             data.insert_temp(slot, holder);
@@ -162,7 +130,7 @@ fn give_way(ctx: &Context) {
     let (enter, ended, typed) =
         ctx.input(|input| (one_press(&input.events) == Some(true), input.events.iter().any(ends_typing), input.events.iter().any(types)));
     let gives = match holder {
-        Holder::List(id) | Holder::Clicked(id) => Some(id),
+        Holder::List(id) => Some(id),
         Holder::Field { id, used } => {
             ctx.data_mut(|data| {
                 data.insert_temp(slot, Holder::Field { id, used: !ended && (used || typed) });
