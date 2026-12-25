@@ -45,6 +45,7 @@ use filmcraft_frame::{AudioBuffer, VideoFrame};
 use filmcraft_media::generators::GeneratorSource;
 use filmcraft_media::raw::RawSettings;
 use filmcraft_media::sequence::ImageSequenceRate;
+use filmcraft_media::turns::{Turn, Turns};
 use filmcraft_media::{FrameRequest, MediaError, MediaInfo, MediaSource, Opener, SharedReader, SharedSource};
 use filmcraft_project::{FileRecord, FileStamp, ItemId, MediaClip, MediaRef, Project};
 use filmcraft_render::offline::OfflineReason;
@@ -270,6 +271,8 @@ pub struct MediaPool {
     /// [`Self::follow`]).
     stored: RwLock<HashMap<String, Option<PathBuf>>>,
     picture_content: Mutex<PictureContent>,
+    /// NTMapp: the photos being opened, which decodes them.
+    opening: Turns<ItemId>,
 }
 
 impl Default for MediaPool {
@@ -284,6 +287,7 @@ impl Default for MediaPool {
             openers: RwLock::new(filmcraft_codecs::openers()),
             stored: RwLock::default(),
             picture_content: Mutex::default(),
+            opening: Turns::default(),
         }
     }
 }
@@ -861,6 +865,13 @@ impl MediaPool {
             return Some(s);
         }
         let key = media_key(m);
+        // NTMapp: the frames of an export ask for a photo several at once. One of them opens it for
+        // all: to open a photo is to decode it.
+        let photo = matches!(m.media, MediaRef::File { .. })
+            && !m.offline
+            && m.info.kind == filmcraft_media::MediaKind::Still
+            && m.info.video.as_ref().is_some_and(|v| filmcraft_media::still::decodes_on_one_thread(&v.codec));
+        let mut turn = None;
         // An open that lost to a change of the item is dropped, and the item resolved again from
         // what is cached now. An open's own commit keeps the generation, so opens of the item that
         // overlap each other are all cached in turn, and this ends once the changes stop.
@@ -881,6 +892,14 @@ impl MediaPool {
                 };
                 (sources.generation(item), reopened_file)
             };
+            if photo && turn.is_none() {
+                turn = match self.opening.take(item) {
+                    Turn::Done => None,
+                    mine_or_late => Some(mine_or_late),
+                };
+                // it may be there by now
+                continue;
+            }
             let (src, offline): (SharedSource, OfflineChange) = match &m.media {
                 MediaRef::Generator(g) => {
                     let v = m.info.video.as_ref();

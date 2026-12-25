@@ -368,6 +368,8 @@ pub fn set_frame_budget(bytes: usize) {
     let global = Pool::global();
     global.budget_val.store(pool, Ordering::Relaxed);
     global.cache_budget_val.store(per_cache, Ordering::Relaxed);
+    // NTMapp: the decoded photos may hold as much
+    filmcraft_media::still::set_budget(pool);
 }
 
 /// Retrieve the active global frame budget in bytes.

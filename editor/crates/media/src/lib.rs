@@ -21,6 +21,7 @@ pub mod reader;
 pub mod sequence;
 pub mod still;
 pub mod tga;
+pub mod turns;
 pub mod wav;
 
 use std::path::Path;
@@ -349,30 +350,33 @@ pub type Opener = fn(name: &str, bytes: Arc<[u8]>) -> Option<Result<SharedSource
 /// Open media from bytes, trying `extra` openers first, then the built-in ones (WAV, animated
 /// images, stills).
 pub fn open_bytes(name: &str, bytes: Arc<[u8]>, extra: &[Opener]) -> Result<SharedSource> {
+    let original = still::Original::Bytes(bytes.clone());
+    open_whole(name, bytes, extra, original)
+}
+
+/// NTMapp: [`open_bytes`] for the bytes of a file that a still reads again later from `original`.
+pub(crate) fn open_whole(name: &str, bytes: Arc<[u8]>, extra: &[Opener], original: still::Original) -> Result<SharedSource> {
     for o in extra {
         if let Some(r) = o(name, bytes.clone()) {
             return r;
         }
     }
-    if still::exr::sniff(&bytes) {
-        return Ok(Arc::new(still::exr::still(name, &bytes)?));
-    }
-    if still::hdr::sniff(&bytes) {
-        return Ok(Arc::new(still::hdr::still(name, &bytes)?));
+    if still::exr::sniff(&bytes) || still::hdr::sniff(&bytes) {
+        return Ok(Arc::new(still::StillSource::open(name, &bytes, original)?));
     }
     if wav::sniff(&bytes) {
         return Ok(Arc::new(wav::WavSource::parse(name, bytes)?));
     }
     // a DNG is a TIFF too: develop its raw image instead of reading its preview
     if still::dng::sniff(&bytes) {
-        return Ok(Arc::new(still::dng::DngStill::open(name, bytes, raw::RawSettings::default())?));
+        return Ok(Arc::new(still::dng::DngStill::open(name, &bytes, original, raw::RawSettings::default())?));
     }
     // APNG, animated GIF, and animated WebP play as movies (#402); single-frame files fall through to the stills
     if let Some(r) = animated::from_bytes(name, bytes.clone()) {
         return Ok(Arc::new(r?));
     }
     if still::sniff(name, &bytes) {
-        return Ok(Arc::new(still::StillSource::decode(name, &bytes)?));
+        return Ok(Arc::new(still::StillSource::open(name, &bytes, original)?));
     }
     Err(MediaError::Unsupported(format!("{name}: unrecognised format")))
 }
