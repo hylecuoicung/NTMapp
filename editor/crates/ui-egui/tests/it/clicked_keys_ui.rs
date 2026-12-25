@@ -141,3 +141,47 @@ fn a_clicked_clip_nudges_with_cmd_right() {
     let step = d.app().session.sequence_rate().frame_duration();
     assert_eq!(d.app().session.active_sequence().unwrap().find_item(clip.id).unwrap().1.start, clip.start + step);
 }
+
+/// Alt or F10 puts the keys on the menu bar, where the arrows open and walk the menus.
+#[test]
+fn an_arrow_after_f10_opens_a_menu_and_leaves_the_playhead() {
+    let (mut d, _) = demo();
+    let clip = d.first_clip().id.0;
+    d.press(&format!("timeline.clip.{clip}"), 0.0);
+    d.key("Right");
+    let playhead = d.app().session.playhead();
+    let menus = |d: &Driver| craft::ui::runtime::overlay::open_popups(&d.harness.ctx).len();
+    assert_eq!(menus(&d), 0, "premise: no menu is open");
+    d.key("F10");
+    d.key("Right");
+    d.key("Down");
+    assert_eq!(d.app().session.playhead(), playhead, "the arrows are the menu bar's");
+    assert_eq!(menus(&d), 1, "Down opens the menu");
+    d.key("Escape");
+    d.key("Escape");
+    d.press(&format!("timeline.clip.{clip}"), 0.0);
+    d.key("Left");
+    assert!(d.app().session.playhead() < playhead, "after a click on a clip they are the transport's again");
+}
+
+/// Tab in a dialog says nothing about the clip that has the keys again once the dialog is gone.
+#[test]
+fn space_and_arrows_work_after_a_dialog_in_which_tab_was_pressed() {
+    let (mut d, _) = demo();
+    let clip = d.first_clip().id.0;
+    d.press(&format!("timeline.clip.{clip}"), 0.0);
+    d.key("Cmd+R");
+    let fields = |d: &mut Driver| d.elements("speedDuration").len();
+    assert!(fields(&mut d) > 0, "premise: Speed/Duration is open");
+    d.key("Tab");
+    d.key("Tab");
+    d.key("Escape");
+    d.frames(10);
+    assert_eq!(fields(&mut d), 0, "premise: it is closed");
+    assert!(d.space(), "Space plays");
+    assert!(!d.space(), "and stops");
+    let (from, step) = (d.app().session.sequence_rate().tick_of(170), d.app().session.sequence_rate().frame_duration());
+    d.app().session.set_playhead(from);
+    d.key("Right");
+    assert_eq!(d.app().session.playhead(), from + step, "Right steps a frame");
+}

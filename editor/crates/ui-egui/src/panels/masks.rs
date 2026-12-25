@@ -75,11 +75,12 @@ fn point(v: Vec2) -> craft::behavior::kurbo::Point {
 /// The masks' controls on the Program canvas, after the picture and graphics controls. They work in clip
 /// pixels through the clip's Motion, so a drag, an offset and a corner radius are the mask's own numbers.
 pub(crate) fn canvas_controls(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
-    use craft::behavior::EditEvent;
+    use craft::behavior::{EditEvent, PartKey};
     use craft::draw::ui::corner::{CornerKind, CornerPoint, CornerTarget, CornerWidgets};
     use craft::draw::ui::offset::{OffsetHandle, OffsetHandles, OffsetMark, OffsetPlace};
     use craft::draw::ui::pen::{BezierOverlay, BezierTool, EditPath, EditSubpath, HandlesShown, Knot, PathSelection};
     use craft::ui::contract::{Bind, CanvasControl as _, CanvasLayer, Props as _, Show as _};
+    use craft::ui::runtime::focus;
     use std::hash::{Hash, Hasher};
 
     // the pen wins: no mask is edited while one is drawn
@@ -127,6 +128,7 @@ pub(crate) fn canvas_controls(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
             tl!("Drag: move · Alt-click: smooth/corner · Ctrl-click: delete")
         }))
         .show_at(ui, canvas_rect);
+    let overlay = out.edit.response.id;
     if out.clicked_empty {
         crate::panels::graphics::deselect_on_monitor(app);
         return;
@@ -134,6 +136,10 @@ pub(crate) fn canvas_controls(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     if let Some(selection) = out.select {
         app.ui.mask_vertices = selection;
     }
+    // NTMapp: the arrows move the selected points, or the Bézier handle clicked last; with neither they are the playhead's.
+    let handle = focus::focused_rec(ui.ctx()).filter(|rec| rec.stop.id == overlay).and_then(|rec| rec.stop.part);
+    let on_handle = handle.is_some_and(|part| [PartKey::new("in_handle"), PartKey::new("out_handle")].contains(&part.key));
+    app.arrow_controls.note(overlay, on_handle || !app.ui.mask_vertices.anchors.is_empty());
     for event in out.edit.events {
         let event = event
             .map(|paths| paths.first().and_then(|p| p.subpaths.first()).map_or(Value::Null, |sub| filmcraft_engine::masks::path_to_json(&mask_path_of(sub))));
@@ -186,6 +192,7 @@ pub(crate) fn canvas_controls(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
             .object_transform(to_doc)
             .canvas_layer(CanvasLayer::UnderControls)
             .show_at(ui, canvas_rect);
+        app.arrow_controls.note(output.edit.response.id, true);
         for event in output.edit.events {
             // Begin carries no value: the gesture starts from the mask's own numbers
             let value = |key: u64, current: f64| event.value().and_then(|handles| handles.iter().find(|h| h.key == key)).map_or(current, |h| h.value);
@@ -218,6 +225,7 @@ pub(crate) fn canvas_controls(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
             .automation_key("program.mask")
             .object_transform(to_doc)
             .show_at(ui, canvas_rect);
+        app.arrow_controls.note(output.edit.response.id, true);
         // `masks.roundCorners` turns each corner into a fillet, so the drag rounds the corners once, on release
         for event in output.edit.events {
             match &event {
