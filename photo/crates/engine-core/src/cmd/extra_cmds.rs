@@ -899,7 +899,9 @@ pub fn bake_alone(doc: &Document, layer: Layer, area: Rect) -> photocraft_raster
     let stored = layer.surface().filter(|s| s.format() == fmt).cloned();
     let mut alone = doc.clone();
     alone.layers = vec![layer].into();
-    if photocraft_compose::cmyk::renders_inks(&alone) {
+    // Past the render limit there is no buffer to read; the compositor's own bands have none.
+    let too_large = u64::from(area.width()) * u64::from(area.height()) > photocraft_compose::MAX_RENDER_PIXELS;
+    if too_large || photocraft_compose::cmyk::renders_inks(&alone) {
         return photocraft_compose::composite_to_surface(&alone, area, fmt, None);
     }
     let buf = photocraft_compose::render(&alone, area);
