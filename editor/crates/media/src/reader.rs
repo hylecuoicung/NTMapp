@@ -26,9 +26,18 @@ pub trait ByteReader: Send + Sync {
     fn modified(&self) -> Option<std::time::SystemTime> {
         None
     }
+    /// NTMapp: what opens the file at the same path later, for whoever reads it again and does not
+    /// keep it open until then: another program can write or replace it meanwhile. None when the
+    /// bytes do not come from a file with a path.
+    fn reopen(&self) -> Option<Reopen> {
+        None
+    }
 }
 
 pub type SharedReader = Arc<dyn ByteReader>;
+
+/// Opens a file again, as it is by then ([`ByteReader::reopen`]).
+pub type Reopen = Arc<dyn Fn() -> io::Result<SharedReader> + Send + Sync>;
 
 /// Open `path` for reading without blocking on a FIFO that was swapped in after the metadata check
 /// (`O_NONBLOCK`; it changes nothing for a regular file, and the callers check the handle's type).
@@ -285,6 +294,10 @@ impl ByteReader for FileReader {
     fn modified(&self) -> Option<std::time::SystemTime> {
         self.modified
     }
+    fn reopen(&self) -> Option<Reopen> {
+        let (path, pool) = (self.path.clone(), self.pool.clone());
+        Some(Arc::new(move || Ok(Arc::new(FileReader::open_in(&path, &pool)?))))
+    }
     /// Positional reads: threads decoding different parts of the file do not share a cursor.
     fn read_at(&self, offset: u64, buf: &mut [u8]) -> io::Result<()> {
         let file = self.file()?;
@@ -350,7 +363,7 @@ pub fn open_reader_within(name: &str, reader: SharedReader, reader_openers: &[Re
         return Err(MediaError::Unsupported(format!("{name}: no streaming reader for this format, and it is too large to read whole here")));
     }
     let all = read_range(&*reader, 0, usize::try_from(reader.len()).unwrap_or(usize::MAX)).map_err(|e| MediaError::Io(format!("{name}: {e}")))?;
-    crate::open_bytes(name, all.into(), extra)
+    crate::open_whole(name, all.into(), extra, crate::still::Original::of(&reader))
 }
 
 #[cfg(test)]
