@@ -152,6 +152,11 @@ impl CustomSettings<PrefPages> for PrefsCustom {
         false
     }
 
+    /// NTMapp: drawn last in every pass of the window, so it tells which window shows Preferences (`window_fit`).
+    fn nested(&mut self, ui: &mut egui::Ui, _draft: &mut SettingsDraft) {
+        crate::dialogs::window_fit::seen(ui.ctx(), super::dialogs::WINDOW);
+    }
+
     fn nested_open(&self) -> bool {
         self.picker_open
     }

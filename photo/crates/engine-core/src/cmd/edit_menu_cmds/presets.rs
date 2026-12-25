@@ -4,18 +4,30 @@ use photocraft_doc::vector::PathOp;
 
 // ------------------------------------------------------------------ Define Brush / Custom Shape
 
-pub(super) fn define_brush_preset(s: &mut Session, p: &Value) -> Result<Value> {
-    let typed = p.get("name").and_then(Value::as_str).map(str::trim).filter(|n| !n.is_empty());
-    // The default counts the defaults stored this session; presets that merely share the name don't raise it (#18228). A
-    // number a preset already uses is skipped, since storing under that name would replace that preset; the store matches
-    // names ignoring ASCII case, so this does too.
+/// The number of the next "Sampled Brush N". It counts the defaults stored this session; presets that merely share the
+/// name don't raise it (#18228). A number a preset already uses is skipped, since storing under that name would replace
+/// that preset; the store matches names ignoring ASCII case, so this does too.
+fn sampled_brush_number(s: &Session) -> u32 {
     let mut number = s.tools.sampled_brushes.saturating_add(1);
-    while typed.is_none() && s.tools.presets.iter().any(|b| b.name.eq_ignore_ascii_case(&format!("Sampled Brush {number}"))) {
+    while s.tools.presets.iter().any(|b| b.name.eq_ignore_ascii_case(&format!("Sampled Brush {number}"))) {
         number = number.saturating_add(1);
     }
-    let name = typed.map_or_else(|| format!("Sampled Brush {number}"), str::to_string);
+    number
+}
+
+/// The name Define Brush Preset gives a brush that is given none: its dialog opens with it.
+pub fn default_brush_name(s: &Session) -> String {
+    format!("Sampled Brush {}", sampled_brush_number(s))
+}
+
+pub(super) fn define_brush_preset(s: &mut Session, p: &Value) -> Result<Value> {
+    let number = sampled_brush_number(s);
+    let default = default_brush_name(s);
+    let typed = p.get("name").and_then(Value::as_str).map(str::trim).filter(|n| !n.is_empty());
+    let name = typed.map_or_else(|| default.clone(), str::to_string);
     let defined = s.execute("brush.defineFromSelection", json!({"name": name}))?;
-    if typed.is_none() {
+    // NTMapp: the default is also the default when the dialog sends it back as it opened with it.
+    if name == default {
         s.tools.sampled_brushes = number;
     }
     Ok(defined)

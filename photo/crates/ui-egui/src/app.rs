@@ -360,6 +360,9 @@ impl eframe::App for PhotocraftApp {
         {
             crate::crop_ui::enter::before_input(self, ctx, &mut raw_input.events);
         }
+        crate::dialogs::list_keys::before_input(self, ctx);
+        // NTMapp: and end a path or a text begun on the picture from the options bar (`pending_keys`).
+        crate::pending_keys::before_input(self, ctx, raw_input);
         #[cfg(not(target_arch = "wasm32"))]
         self.withdraw_stale_input(ctx);
         // NTMapp: from upstream #23503, #24832 and #25730. The pen's barrel button is the right button (Windows Ink drops

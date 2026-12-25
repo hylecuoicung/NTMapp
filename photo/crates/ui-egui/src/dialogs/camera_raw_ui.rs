@@ -932,4 +932,7 @@ mod apply_previous_tests;
 mod save_images_tests;
 
 #[cfg(test)]
+mod keys_tests;
+
+#[cfg(test)]
 mod kept_masks_tests;

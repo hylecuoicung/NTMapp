@@ -46,7 +46,8 @@ pub(crate) fn help_entries(app: &mut PhotocraftApp, ctx: &egui::Context) -> Vec<
     let model = items::model(app, ctx);
     let label = |s: &'static str| crate::i18n::tr(lang, s).to_string();
     let keys = |chord: &craft::keymap::Chord| craft::ui::runtime::commands::holder(ctx, chord);
-    let options = LayoutOptions::new(crate::native_menu::APP_NAME).label(&label).keys(&keys);
+    let name = crate::native_menu::app_name();
+    let options = LayoutOptions::new(&name).label(&label).keys(&keys);
     model.source().help_entries(items::target(ctx), &options)
 }
 

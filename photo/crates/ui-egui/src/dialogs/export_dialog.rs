@@ -887,6 +887,10 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
 
 /// Runs one step of [`take`] on `open`; `false` once the dialog is closed.
 fn drive(app: &mut PhotocraftApp, ctx: &egui::Context, open: &mut ExportOpen) -> bool {
+    // NTMapp: Enter is Export, as it is OK in the other dialogs; the framework leaves it to a click on the button.
+    if super::list_keys::enter_left::<HostedExportAs>(app, ctx) {
+        app.framework.dialogs.confirm::<HostedExportAs>(ctx);
+    }
     match app.framework.dialogs.take::<HostedExportAs>() {
         Some(DialogResult::Ok(result)) => {
             if let Err(error) = finish(app, ctx, open, result) {
@@ -1426,6 +1430,8 @@ pub fn share(app: &mut PhotocraftApp) -> Result<Value, String> {
     Ok(r)
 }
 
+#[cfg(test)]
+mod enter_tests;
 #[cfg(test)]
 mod preserve_details_tests;
 #[cfg(test)]

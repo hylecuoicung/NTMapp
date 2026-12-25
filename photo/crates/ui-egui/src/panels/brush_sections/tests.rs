@@ -195,5 +195,19 @@ fn percent_fields_store_whole_percents_as_fractions_in_range() {
     }
 }
 
+/// The pane of Brush Settings is about 200 points wide on a small screen, where it has a scroll bar. The field stood
+/// outside the panel there, and in a little more room the slider was a stub.
+#[test]
+fn spacing_has_room_for_its_slider_and_its_field_in_a_narrow_pane() {
+    let mut h = harness(0, BrushSettings { spacing: 0.42, ..Default::default() }, Tool::Brush);
+    for width in [216.0, 226.0, 340.0] {
+        h.set_size(vec2(width, 1400.0));
+        h.run_steps(4);
+        let (slider, field) = (h.get_by_role_and_label(Role::Slider, "Spacing").rect(), spin(&h, 42.0).rect());
+        assert!(slider.min.x >= 0.0 && field.max.x <= width, "{width}: both stand in the pane: {slider:?} {field:?}");
+        assert!(slider.width() > field.width() && slider.max.x <= field.min.x, "{width}: the slider can be used: {slider:?} {field:?}");
+    }
+}
+
 #[path = "../brush_transfer_pencil_flow_tests.rs"]
 mod brush_transfer_pencil_flow_tests;

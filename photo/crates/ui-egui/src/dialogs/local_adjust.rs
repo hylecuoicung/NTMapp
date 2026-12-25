@@ -592,7 +592,7 @@ fn cancel(app: &mut PhotocraftApp, _ctx: &egui::Context, _dialog: DialogId) {
 }
 
 /// The footer: add a Linear or a Radial Gradient (picked at once), or delete the picked mask.
-fn footer(app: &mut PhotocraftApp, _ctx: &egui::Context, id: DialogId, action: &str) {
+pub(crate) fn footer(app: &mut PhotocraftApp, _ctx: &egui::Context, id: DialogId, action: &str) {
     let Some(dialog) = app.framework.dialogs.get_mut_by_id::<HostedParamDialog>(id) else { return };
     let Ok(mut list) = masks_now(dialog.fields()) else { return };
     let pick = picked(dialog.fields(), list.len());

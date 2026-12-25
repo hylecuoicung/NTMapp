@@ -341,23 +341,23 @@ impl Pane<'_> {
         self.check(ui, tl!("Both Axes"), both_axes);
     }
 
-    /// The Spacing switch with its percent field (1 to 1000 %) beside it, enabled with the switch.
+    /// The Spacing switch with its slider and percent field (1 to 1000 %) under it, enabled with the switch.
     fn spacing(&mut self, ui: &mut Ui, b: &mut BrushSettings, reset: f32) {
-        Row::new().show(ui, |ui, _| {
-            self.check(ui, tl!("Spacing"), &mut b.spacing_enabled);
-            let s = Shown::percent(1.0, 1000.0);
-            let mut shown = (f64::from(b.spacing) * s.factor).round().clamp(s.min, s.max);
-            let reset = (f64::from(reset) * s.factor).round().clamp(s.min, s.max);
-            let edit = SliderField::new(tl!("Spacing"), Bind::bound(&mut shown).reset(reset), s.min..=s.max)
-                .layout(SliderFieldLayout::Inline)
-                .step(1.0)
-                .unit_kind(UnitKind::Percent)
-                .enabled(b.spacing_enabled)
-                .show(ui);
-            if self.out.note(&edit) {
-                b.spacing = ((shown / s.factor) as f32).clamp(0.01, 10.0);
-            }
-        });
+        // NTMapp: not beside the switch, where a pane with a scroll bar has no room for them: the field then stood
+        // outside the panel, and the slider was a stub in a wider one.
+        self.check(ui, tl!("Spacing"), &mut b.spacing_enabled);
+        let s = Shown::percent(1.0, 1000.0);
+        let mut shown = (f64::from(b.spacing) * s.factor).round().clamp(s.min, s.max);
+        let reset = (f64::from(reset) * s.factor).round().clamp(s.min, s.max);
+        let edit = SliderField::new(tl!("Spacing"), Bind::bound(&mut shown).reset(reset), s.min..=s.max)
+            .layout(SliderFieldLayout::Inline)
+            .step(1.0)
+            .unit_kind(UnitKind::Percent)
+            .enabled(b.spacing_enabled)
+            .show(ui);
+        if self.out.note(&edit) {
+            b.spacing = ((shown / s.factor) as f32).clamp(0.01, 10.0);
+        }
     }
 
     /// Brush Tip Shape: the tip grid and the tip's own controls. Picking a tip copies the tip fields only (the

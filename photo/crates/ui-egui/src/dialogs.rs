@@ -405,14 +405,22 @@ pub(crate) mod params {
         for id in hosted(app) {
             let key = key_of(app, id);
             let Some(dialog) = dialog_mut(app, id) else { continue };
-            let (colour, path, dropper, listing, footer, range) = (
+            let (colour, path, dropper, listing, footer, range, sampling_ended) = (
                 dialog.take_color_request(),
                 dialog.pick_path(),
                 dialog.take_eyedropper(),
                 dialog.take_listing(),
                 dialog.take_action(),
                 dialog.take_range_alert(),
+                dialog.take_sampling_ended(),
             );
+            // NTMapp: Replace Color has a dropper armed all the time it is open, as in the reference application. The
+            // framework takes Escape for the end of the sampling, and the row armed the dropper again: no Escape ever
+            // closed the dialog. Here it cancels.
+            if sampling_ended && key.as_deref() == Some(crate::filter_dialog::REPLACE_COLOR) {
+                app.framework.dialogs.cancel_by_id(ctx, id);
+                continue;
+            }
             if let Some(alert) = range {
                 let _ = alerts::show(app, alert);
             }
@@ -991,6 +999,7 @@ pub mod layer_picker;
 pub mod layer_style;
 pub(crate) mod lens_batch_ui;
 pub mod liquify_ui;
+pub(crate) mod list_keys;
 pub mod live_shape_prompt;
 // NTMapp: Filter ▸ Local Adjustments…, the Camera Raw gradient masks in a window of their own.
 pub mod local_adjust;
