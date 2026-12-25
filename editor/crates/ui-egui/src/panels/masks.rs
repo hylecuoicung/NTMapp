@@ -225,7 +225,7 @@ pub(crate) fn canvas_controls(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
             .automation_key("program.mask")
             .object_transform(to_doc)
             .show_at(ui, canvas_rect);
-        app.arrow_controls.note(output.edit.response.id, true);
+        // NTMapp: the arrows stay the playhead's: only a drag rounds, and a rounded corner has no handle for the next press.
         // `masks.roundCorners` turns each corner into a fillet, so the drag rounds the corners once, on release
         for event in output.edit.events {
             match &event {

@@ -92,9 +92,9 @@ fn roundness_handle_rounds_mask_corners_in_one_undo_step() {
     assert!(d.has("program.mask.widget.0"));
 }
 
-/// NTMapp: after a click on the roundness handle an arrow rounds the corners and does not move the playhead.
+/// NTMapp: only a drag of the roundness handle rounds the corners, so an arrow after a click on it steps a frame.
 #[test]
-fn an_arrow_on_the_clicked_roundness_handle_rounds_the_corners() {
+fn an_arrow_after_a_click_on_the_roundness_handle_steps_a_frame() {
     let mut d = Driver::demo();
     let seq = d.exec("sequence.inspect", json!({}));
     let clip = &seq["video"][0]["items"][0];
@@ -106,9 +106,9 @@ fn an_arrow_on_the_clicked_roundness_handle_rounds_the_corners() {
     let (x, y) = d.center("program.mask.widget.0");
     d.ok("ui.click", json!({"x": x, "y": y}));
     d.frames(2);
-    let playhead = d.app().session.playhead();
-    d.ok("ui.key", json!({"key": "Shift+Up"}));
+    let (path, playhead, step) = (d.masks()[0]["path"].clone(), d.app().session.playhead(), d.app().session.sequence_rate().frame_duration());
+    d.ok("ui.key", json!({"key": "Right"}));
     d.frames(3);
-    assert_eq!(d.app().session.playhead(), playhead, "the playhead stays");
-    assert_eq!(vertex_count(&d.masks()[0]), 8, "the corners are rounded");
+    assert_eq!(d.app().session.playhead(), playhead + step, "Right steps a frame");
+    assert_eq!(d.masks()[0]["path"], path, "and leaves the mask alone");
 }
