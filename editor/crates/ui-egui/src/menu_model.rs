@@ -265,7 +265,8 @@ fn structure_key(app: &FilmcraftApp) -> u64 {
         app.session.prefs.labels.rgb(l).hash(&mut h);
     }
     let shown = app.theme.shown();
-    std::mem::discriminant(&shown.mode).hash(&mut h);
+    // NTMapp: the mode itself: View ▸ Appearance ticks another row for Light than for Dark
+    shown.mode.hash(&mut h);
     shown.theme_dark.hash(&mut h);
     shown.theme_light.hash(&mut h);
     app.ui.workspace.hash(&mut h);
@@ -566,6 +567,32 @@ mod tests {
         set_lang(&ctx, I18N.from_code("fr").expect("French is offered"));
         let french = generation(&app);
         assert_ne!(french, edited, "a language change");
+    }
+
+    /// NTMapp: the header's appearance button changes the mode and keeps both theme choices; View ▸
+    /// Appearance then ticks the row of the new mode.
+    #[test]
+    fn the_appearance_menu_ticks_the_mode_in_use() {
+        use crate::panels::settings::{cycle_appearance, set_theme};
+        let ctx = egui::Context::default();
+        let mut app = default_app();
+        for saved in ["light", "dark"] {
+            set_theme(&mut app, &ctx, saved);
+        }
+        let mut seen = Vec::new();
+        for _ in 0..3 {
+            cycle_appearance(&mut app, &ctx);
+            sync(&mut app, &ctx);
+            let rows = app.menu_bar.items();
+            let ticked: Vec<&CommandRef> = rows
+                .iter()
+                .filter(|it| it.command.id == craft::menu::THEME_COMMAND && it.kind == craft::menu::ItemKind::Radio(true))
+                .map(|it| &it.command)
+                .collect();
+            assert_eq!(ticked, [&current_theme(&app).command()]);
+            seen.push(ticked[0].clone());
+        }
+        assert!(seen[0] != seen[1] && seen[1] != seen[2] && seen[0] != seen[2], "System, Light and Dark: {seen:?}");
     }
 
     /// The Tools panel shows each tool's command icon and falls back to an ellipsis without one:
