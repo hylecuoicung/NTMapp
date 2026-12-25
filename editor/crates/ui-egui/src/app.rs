@@ -116,7 +116,7 @@ impl FilmcraftApp {
             dock_specs: craft::ui::contract::Tracked::new(dock_ui::FilmSpecs::default()),
             dock_windows: Vec::new(),
             dock_levels: Vec::new(),
-            dock_root_focused: false,
+            dock_main_focused: false,
             dock_id: None,
             dock_float_space: None,
             dock_focus: None,

@@ -361,8 +361,8 @@ pub struct FilmcraftApp {
     /// NTMapp: the level each of them was last given (`stand_viewers`); one it was given none has
     /// the palette level it opened with.
     pub(crate) dock_levels: Vec<(egui::ViewportId, craft::ui::runtime::windows::WindowLevel)>,
-    /// NTMapp: whether the main window had the focus in the last pass.
-    pub(crate) dock_root_focused: bool,
+    /// NTMapp: whether the main window had the focus as the last pass began.
+    pub(crate) dock_main_focused: bool,
     pub(crate) dock_id: Option<egui::Id>,
     /// Where the dock area floated panels last pass, for docking commands run outside it.
     pub(crate) dock_float_space: Option<craft::ui::docking::FloatSpace<PanelKind>>,

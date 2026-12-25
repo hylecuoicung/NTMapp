@@ -344,12 +344,14 @@ impl FilmcraftApp {
     /// on the app's taskbar button. It goes back to the palette level, where the framework hides
     /// it, while the main window is minimized and while it would cover an open dialog or menu,
     /// which could not be answered then.
-    fn stand_viewers(&mut self, ctx: &egui::Context) {
+    ///
+    /// Once as a pass begins: the shell can run its body twice in one, and the first, measuring
+    /// run sends no command and reports no window.
+    pub(crate) fn stand_viewers(&mut self, ctx: &egui::Context) {
         let host = WindowHost::of(ctx);
         let root = host.facts(egui::ViewportId::ROOT);
         let focused = root.is_some_and(|facts| facts.focused);
-        let came_forward = focused && !self.dock_root_focused;
-        self.dock_root_focused = focused;
+        let came_forward = !std::mem::replace(&mut self.dock_main_focused, focused) && focused;
         self.dock_levels.retain(|(viewport, _)| self.dock_windows.iter().any(|(_, open)| open == viewport));
         if self.dock_windows.is_empty() {
             return;
@@ -455,7 +457,6 @@ impl FilmcraftApp {
             .wheel_selects_tabs(true);
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(body).id_salt("filmcraft-dock-area"));
         child.set_clip_rect(body.intersect(ui.clip_rect()));
-        self.stand_viewers(&ctx);
         let focus = self.dock_focus_pass;
         let raise = self.dock_raise_pass;
         let focused = self.ui.focused;

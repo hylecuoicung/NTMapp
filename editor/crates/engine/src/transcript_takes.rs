@@ -58,6 +58,8 @@ const CREW_TALK: &[&str] = &[
     "ok", "okay", "oke", "okê", "ô", "kê", "good", "great", "nice", "perfect", "again", "được", "rồi", "tốt", "đẹp", "hay", "qua", "chuẩn", "xong", "hết",
     "lại", "làm", "một", "lần", "nữa", "thêm", "nhé", "nha", "nhá", "nào", "đi", "vâng", "dạ", "ạ", "ừ", "ờ", "à",
 ];
+/// Whom a call is given to: "cut em nhé". After a call that stands apart they are no line either.
+const CALLED: &[&str] = &["em", "anh", "chị", "con", "bạn", "ơi"];
 /// All that is said between two start calls when the first was a false start.
 const FALSE_START: &[&str] = &["no", "sorry", "again", "lại"];
 
@@ -296,7 +298,11 @@ impl<'a> Reading<'a> {
         if !h.everyday {
             // "cut" touches the line when it is called on its last word. Where the talk goes on
             // it has to stand between two breaks, or it is a word of that talk.
-            return if said == 0 { begin.is_some() || s.begun || s.followed } else { begin.is_some() && gap.apart() && near };
+            if said == 0 {
+                return begin.is_some() || s.begun || s.followed;
+            }
+            let addressed = (after..s.words.end).all(|i| self.crew.get(i).copied().unwrap_or(true) || self.word_is(i, CALLED));
+            return begin.is_some() && (addressed || (gap.apart() && near));
         }
         let Some(begin) = begin else { return false };
         if said == 0 {
@@ -852,6 +858,8 @@ mod tests {
             ("action | Cuối tuần mình đi chơi ở bãi cát", &["Cuối tuần mình đi chơi ở bãi cát"], &["cát"]),
             ("action | con thích | cắt | giấy màu", &["con thích cắt giấy màu"], &["cắt"]),
             ("action | Bánh chín rồi. | Cắt được rồi.", &["Bánh chín rồi. Cắt được rồi."], &["Cắt"]),
+            // a "cut" said in one breath with the line before it is no call, whoever is spoken to
+            ("action | để anh cut em nhé", &["để anh cut em nhé"], &["cut"]),
             // lines that begin or end like a call, with the call after them
             ("action | để chị cắt | cắt", &["để chị cắt"], &["cắt"]),
             ("action | bánh này cắt được rồi | cut | ok", &["bánh này cắt được rồi"], &["cắt"]),
