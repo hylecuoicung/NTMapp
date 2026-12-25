@@ -10,6 +10,11 @@ use crate::dock::{LayoutExt as _, PanelKind};
 /// Meter key of the recording input.
 pub(crate) const INPUT_METER: u64 = u64::MAX - 1;
 
+/// NTMapp: how far back playing can begin and still go on with the loudness reading. The mix is
+/// measured before it is heard (0.2 s and the output's own buffer), so after a pause its last part
+/// comes again.
+const RESUME_S: f64 = 0.5;
+
 /// Updates meter sources and ballistics once per frame.
 pub(crate) fn step(app: &mut FilmcraftApp, ctx: &egui::Context, dt: f32) {
     feed_loudness(app);
@@ -57,6 +62,13 @@ pub(crate) fn levels(app: &FilmcraftApp, strip: u64) -> &[ChannelLevel] {
     app.meters.get(&strip).map_or(&[], Vec::as_slice)
 }
 
+/// NTMapp: whether sample `at` of a stream at `rate` goes on where the meter has got to: a pause
+/// lies between the two at most, and no seek.
+fn goes_on((meter, next): &(filmcraft_audio_dsp::LoudnessMeter, i64), at: i64, rate: i64) -> bool {
+    let ahead = at as f64 / rate as f64 - *next as f64 / meter.sample_rate();
+    (-RESUME_S..=1.0).contains(&ahead)
+}
+
 /// Feed the loudness meter with exactly the programme audio played since the last frame
 /// (consecutive, non-overlapping blocks, so gating and integration are correct). Seeks reset it.
 pub(crate) fn feed_loudness(app: &mut FilmcraftApp) {
@@ -72,6 +84,11 @@ pub(crate) fn feed_loudness(app: &mut FilmcraftApp) {
         return;
     }
     app.session.previews.live.set_wants_loudness(true);
+    // NTMapp: another sequence that plays from about the same place is no pause
+    if app.loudness_of != app.session.state.active_sequence {
+        app.loudness_of = app.session.state.active_sequence;
+        app.loudness = None;
+    }
     let Some(seq) = app.session.active_sequence() else { return };
     // When desktop playback is driven by the background audio-mix thread, consume the stereo blocks
     // it already mixed instead of decoding and mixing the sequence a second time on the UI thread.
@@ -85,28 +102,29 @@ pub(crate) fn feed_loudness(app: &mut FilmcraftApp) {
             if len == 0 {
                 continue;
             }
-            let fresh = match &app.loudness {
-                Some((_, next)) => start < *next || start - *next > block_sr,
-                None => true,
-            };
-            if fresh {
+            let same = |l: &(filmcraft_audio_dsp::LoudnessMeter, i64)| l.0.sample_rate() == block_sr as f64 && goes_on(l, start, block_sr);
+            if !app.loudness.as_ref().is_some_and(same) {
                 app.loudness = Some((filmcraft_audio_dsp::LoudnessMeter::new(block_sr as f64, 2), start));
             }
             if let Some((m, n)) = app.loudness.as_mut() {
-                m.process(&[&left[..len as usize], &right[..len as usize]]);
-                *n = start + len;
+                // NTMapp: what was measured before a pause is not measured twice
+                let from = (*n - start).clamp(0, len);
+                m.process(&[&left[from as usize..len as usize], &right[from as usize..len as usize]]);
+                *n = (start + len).max(*n);
             }
         }
         return;
     }
     let sr = seq.settings.sample_rate as i64;
     let now = app.session.playhead().to_units_floor(sr);
-    let fresh = match &app.loudness {
-        Some((_, next)) => now < *next || now - *next > sr,
-        None => true,
-    };
-    if fresh {
+    // NTMapp: before the first picture is ready nothing is heard yet, and the meter can be at the
+    // output's rate
+    let waiting = app.playback.preroll.is_some();
+    if !app.loudness.as_ref().is_some_and(|l| goes_on(l, now, sr) && (waiting || l.0.sample_rate() == sr as f64)) {
         app.loudness = Some((filmcraft_audio_dsp::LoudnessMeter::new(sr as f64, 2), now));
+        return;
+    }
+    if waiting {
         return;
     }
     let next = app.loudness.as_ref().map_or(now, |l| l.1);
@@ -186,6 +204,58 @@ mod tests {
     /// The position the loudness meter has been fed up to, if it exists.
     fn fed_to(harness: &Harness<'static, FilmcraftApp>) -> Option<i64> {
         harness.state().loudness.as_ref().map(|l| l.1)
+    }
+
+    /// NTMapp: the mix is measured ahead of what is heard, so after a pause its last part comes
+    /// again. The reading goes on over the whole programme, each sample once; a seek begins a new one.
+    #[test]
+    fn a_pause_does_not_begin_the_loudness_reading_again() {
+        const RATE: i64 = 44_100; // the output's rate, which is not always the sequence's
+        let mut session = filmcraft_engine::Session::default();
+        session.execute("file.openDemoProject", json!({})).unwrap();
+        let mut app = FilmcraftApp::new(session, &egui::Context::default());
+        assert!(app.ui.dock.is_visible(PanelKind::AudioMeters), "the premise: the meters are shown");
+        // a loud second, then a quiet programme
+        let programme: Vec<f32> = (0..RATE * 4).map(|i| if i < RATE { 0.5 } else { 0.05 } * (i as f32 * 0.1).sin()).collect();
+        // play from second `from` to `to`; by then the output's thread has mixed up to `mixed`
+        let play = |app: &mut FilmcraftApp, from: f64, mixed: f64| {
+            app.session.set_playhead(filmcraft_time::Tick::from_seconds_f64(from));
+            app.play(1.0);
+            feed_loudness(app);
+            app.playback.preroll = None;
+            app.playback.audio_clock = true;
+            feed_loudness(app);
+            let (mut at, end) = ((from * RATE as f64) as usize, (mixed * RATE as f64) as usize);
+            while at < end {
+                let block = programme[at..(at + 1024).min(end)].to_vec();
+                app.session.previews.live.post_loudness_block(RATE as u32, at as i64, block.clone(), block);
+                at += 1024;
+                feed_loudness(app);
+            }
+            app.stop();
+            feed_loudness(app);
+        };
+        play(&mut app, 0.0, 2.2); // paused at 2 s
+        play(&mut app, 2.0, 4.0);
+        let mut whole = filmcraft_audio_dsp::LoudnessMeter::new(RATE as f64, 2);
+        whole.process(&[&programme, &programme]);
+        let (meter, next) = app.loudness.as_ref().expect("a reading");
+        assert_eq!(*next, RATE * 4);
+        assert!((meter.integrated() - whole.integrated()).abs() < 1e-6, "{} for a programme of {}", meter.integrated(), whole.integrated());
+        assert!((meter.true_peak_dbtp() - whole.true_peak_dbtp()).abs() < 1e-6, "the loud second still counts");
+
+        // playing the quiet part again after a seek reads that part alone
+        play(&mut app, 2.0, 3.0);
+        let (meter, _) = app.loudness.as_ref().expect("a reading");
+        assert!(meter.true_peak_dbtp() < whole.true_peak_dbtp() - 10.0, "{}", meter.true_peak_dbtp());
+
+        // and so does another sequence that plays from where this one was paused
+        play(&mut app, 0.0, 2.2);
+        app.session.execute("file.newSequence", json!({"name": "Other"})).unwrap();
+        app.session.prefs.timeline.return_to_beginning = false; // it is empty: its end is its start
+        play(&mut app, 2.0, 3.0);
+        let (meter, _) = app.loudness.as_ref().expect("a reading");
+        assert!(meter.true_peak_dbtp() < whole.true_peak_dbtp() - 10.0, "{}", meter.true_peak_dbtp());
     }
 
     /// With the meters closed, playing re-mixes nothing for the loudness readout; opening them feeds it again

@@ -100,6 +100,16 @@ pub struct Connected {
     pub path: String,
 }
 
+/// A settings file that could not be read or changed: locked, read-only, not text.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Failed {
+    pub app: AiApp,
+    pub path: String,
+    /// The system's reason.
+    pub why: String,
+}
+
 /// What the last Connect did, shown until closed (`ui.aiConnect`).
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -116,6 +126,9 @@ pub struct Report {
     pub removed: Vec<String>,
     /// Settings files left as they were because they could not be read, with the reason.
     pub broken: Vec<(String, String)>,
+    /// Settings files that could not be changed, whether or not another app was connected.
+    #[serde(default)]
+    pub failed: Vec<Failed>,
     /// Why nothing could be connected; empty when something was.
     pub error: String,
 }
@@ -356,7 +369,6 @@ pub fn connect(targets: &[Target], cli: Option<&Path>, replace_broken: bool) -> 
         .to_string();
         return report;
     }
-    let mut failures: Vec<String> = Vec::new();
     for t in targets {
         let path = Path::new(&t.dir).join(t.app.file());
         match connect_file(&path, t.app, &report.cli, replace_broken) {
@@ -369,10 +381,11 @@ pub fn connect(targets: &[Target], cli: Option<&Path>, replace_broken: bool) -> 
                 }
             }
             Err(FileError::Broken(why)) => report.broken.push((path.display().to_string(), why)),
-            Err(FileError::Io(why)) => failures.push(format!("{}: {why}", path.display())),
+            Err(FileError::Io(why)) => report.failed.push(Failed { app: t.app, path: path.display().to_string(), why }),
         }
     }
     if report.connected.is_empty() && report.broken.is_empty() {
+        let failures: Vec<String> = report.failed.iter().map(|f| format!("{}: {}", f.path, f.why)).collect();
         report.error = tlf!("The AI apps' settings could not be changed: {why}", why = failures.join("; "));
     }
     report
@@ -450,20 +463,15 @@ pub fn run(app: &mut FilmcraftApp, params: &Value) -> Result<Value, String> {
     serde_json::to_value(&report).map_err(|e| e.to_string())
 }
 
-/// The result window, until closed. Automation ids: `aiConnect.close`, `aiConnect.replace`,
-/// `aiConnect.copy`.
-pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
-    let Some(report) = app.ui.ai_connect.clone() else { return };
-    let ctx = ui.ctx().clone();
-    let apps = report.connected_apps();
-    let list = |apps: &[AiApp]| apps.iter().map(|a| a.name()).collect::<Vec<_>>().join(", ");
-    let message = if apps.is_empty() {
-        if report.error.is_empty() { tl!("No AI app was connected").to_string() } else { report.error.clone() }
-    } else {
-        tlf!("These AI apps can now use NTM Digital Editor: {apps}", apps = list(&apps))
-    };
+/// The products' names, for a sentence.
+fn list(apps: &[AiApp]) -> String {
+    apps.iter().map(|a| a.name()).collect::<Vec<_>>().join(", ")
+}
+
+/// The paragraphs under the result window's message: what to do next, and what was not done.
+fn details(report: &Report) -> Vec<String> {
     let mut lines: Vec<String> = Vec::new();
-    if !apps.is_empty() {
+    if !report.connected.is_empty() {
         lines.push(
             tl!("1. Quit each of them completely and open it again. Claude Desktop and ChatGPT keep running next to the clock: right-click the icon there and choose Quit.")
                 .to_string(),
@@ -477,6 +485,11 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
             lines.push(report.error.clone());
         }
     }
+    // with nothing connected and nothing damaged, `error` is the message and names these
+    if !report.failed.is_empty() && report.error.is_empty() {
+        lines.push(tl!("These settings files could not be changed. Quit the apps they belong to, then choose Connect AI Apps again:").to_string());
+        lines.extend(report.failed.iter().map(|f| format!("{}: {} ({})", f.app.name(), f.path, f.why)));
+    }
     let missing = report.missing_apps();
     if !missing.is_empty() && report.error.is_empty() {
         lines.push(tlf!("Not found on this computer: {apps}", apps = list(&missing)));
@@ -489,16 +502,31 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
         lines.extend(report.broken.iter().map(|(path, why)| format!("{path} ({why})")));
         lines.push(tl!("Replace starts them afresh with this app's entry and keeps a copy of each as .bak.").to_string());
     }
+    lines
+}
+
+/// The result window, until closed. Automation ids: `aiConnect.close`, `aiConnect.replace`,
+/// `aiConnect.copy`.
+pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
+    let Some(report) = app.ui.ai_connect.clone() else { return };
+    let ctx = ui.ctx().clone();
+    let apps = report.connected_apps();
+    let message = if apps.is_empty() {
+        if report.error.is_empty() { tl!("No AI app was connected").to_string() } else { report.error.clone() }
+    } else {
+        tlf!("These AI apps can now use NTM Digital Editor: {apps}", apps = list(&apps))
+    };
     let settings = snippet(&report.server, &report.cli);
     let mut copy = false;
     let mut open = true;
     let can_replace = !report.broken.is_empty() && !report.cli.is_empty();
-    let mut answers = vec![FooterButton::new(tl!("Close"), DialogRole::Cancel).key("close")];
+    // Close answers both Enter and Escape, with Replace beside it or not.
+    let mut answers = vec![FooterButton::new(tl!("Close"), DialogRole::Accept).key("close")];
     if can_replace {
         answers.insert(0, FooterButton::new(tl!("Replace"), DialogRole::Other).key("replace"));
     }
-    let mut prompt = Prompt::new(tl!("Connect AI Apps"), message).automation_key("aiConnect").opened(Bind::bound(&mut open));
-    for line in lines {
+    let mut prompt = Prompt::new(tl!("Connect AI Apps"), message).automation_key("aiConnect").opened(Bind::bound(&mut open)).escape(DialogRole::Accept);
+    for line in details(&report) {
         prompt = prompt.paragraph(line);
     }
     let shown = prompt
@@ -862,6 +890,37 @@ args = ["mcp", "--headless"]
         let r = connect(&[target], None, false);
         assert!(r.error.contains("-cli"), "{}", r.error);
         assert!(!tmp.path().join("mcp.json").exists());
+    }
+
+    #[test]
+    fn an_app_that_could_not_be_set_up_is_named_beside_the_connected_ones() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (claude, codex, cursor) = (tmp.path().join("Claude"), tmp.path().join(".codex"), tmp.path().join(".cursor"));
+        // a folder in the place of Claude's settings file can be neither read nor written over
+        let file = claude.join("claude_desktop_config.json");
+        for d in [&file, &codex, &cursor] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        std::fs::write(codex.join("config.toml"), "= damaged\n").unwrap();
+        let cli = tmp.path().join("pixeldigital-editor-cli.exe");
+        let t = |app, dir: &PathBuf| Target { app, dir: dir.display().to_string() };
+        let (claude, codex, cursor) = (t(AiApp::Claude, &claude), t(AiApp::Codex, &codex), t(AiApp::Cursor, &cursor));
+        let told = |r: &Report| {
+            let file = file.display().to_string();
+            details(r).iter().any(|line| line.contains(AiApp::Claude.name()) && line.contains(&file))
+        };
+        // beside a connected app, beside a damaged file, and beside both
+        for others in [vec![cursor.clone()], vec![codex.clone()], vec![codex, cursor]] {
+            let targets: Vec<Target> = std::iter::once(claude.clone()).chain(others).collect();
+            let r = connect(&targets, Some(&cli), false);
+            assert!(!r.connected_apps().contains(&AiApp::Claude));
+            assert!(r.error.is_empty(), "{}", r.error);
+            assert!(told(&r), "{:?}", details(&r));
+        }
+        // alone, it is the window's message
+        let r = connect(&[claude], Some(&cli), false);
+        assert!(r.error.contains(&file.display().to_string()), "{}", r.error);
+        assert!(!told(&r), "said once");
     }
 
     #[test]

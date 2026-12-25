@@ -32,7 +32,7 @@ fn a_warp_box_holding_the_whole_layer_gives_what_compositing_over_the_cleared_la
     }
 }
 
-fn session(depth: u64) -> Session {
+pub(super) fn session(depth: u64) -> Session {
     let mut s = crate::session();
     s.execute("file.new", json!({"width": 80, "height": 60, "depth": depth})).unwrap();
     s.execute("layer.new.layer", json!({})).unwrap();
@@ -180,14 +180,17 @@ fn smart_object_cylinder_is_stored_in_source_space() {
     let LayerContent::Smart(sm) = &s.active().unwrap().doc.layers[1].content else { panic!("smart") };
     let inv = crate::smart_cmds::placement(sm).inverse().unwrap();
     assert!((w.values[0] - inv.apply(-15.0, 10.0).0).abs() < 1e-9 && (w.values[2] - inv.apply(85.0, 10.0).0).abs() < 1e-9, "{:?}", w.values);
-    // Rotated: a custom mesh with the same shape.
+    // Rotated: a custom mesh, fitted over the source box (upstream #10325).
     let mut s = session(8);
     s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
     s.execute("edit.transform", json!({"rotate": 30})).unwrap();
     s.execute("layer.smartObjects.warp", json!({"style": "cylinder", "values": CYL, "rect": [10, 10, 60, 40]})).unwrap();
     let w = stored(&s);
     assert_eq!(w.style, WarpStyle::Custom);
-    assert_eq!(w.mesh.as_ref().map(|m| (m.nx(), m.ny())), Some((13, 4)));
+    // At least the 4x4 patches of the fit: a rotated layer that the fit doesn't follow closely
+    // takes more.
+    let n = w.mesh.as_ref().map(|m| (m.nx(), m.ny()));
+    assert!(matches!(n, Some((x, y)) if x == y && x >= 13), "{n:?}");
 }
 
 /// Warp mode shows a stored cylinder as a cylinder in document space (its handles edit the

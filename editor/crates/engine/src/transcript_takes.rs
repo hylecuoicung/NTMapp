@@ -3,6 +3,12 @@
 //! A take as it was shot reads "ready … action! <the performance> cut! ok, again". The command
 //! keeps the performance: per clip, what lies between a start call and the end call after it.
 //!
+//! The calls are words of a line as well ("cắt bánh", "dừng lại đi", "một bộ phim action"), so
+//! what stands around one decides ([`plan_clip`]): a call is set apart from the line, by a
+//! silence or a finished sentence, and only the crew's talk goes with it. A word that is not
+//! certain to be a call stays in the timeline and is listed in `unsure`: a call left in is heard
+//! and cut by hand, a lost line may never be missed.
+//!
 //! The words come from the transcript, but its word times are estimates: the faint end of a call
 //! lies outside its word, and a syllable can be given to the word next to it, so a cut placed on
 //! the word times leaves part of a call audible. The cut is therefore placed in the clip's
@@ -17,7 +23,9 @@
 //! transcript first and knows how the recogniser spelled them. `keep` skips the detection and
 //! keeps exactly the given word ranges, for the cases only a reader can judge (an actor's "ok").
 
+use std::cell::OnceCell;
 use std::collections::BTreeMap;
+use std::ops::Range;
 
 use serde_json::{Value, json};
 
@@ -26,6 +34,7 @@ use filmcraft_project::{ClipId, Label, Marker, MarkerId, MarkerKind, TrackItem};
 use filmcraft_time::{FrameRate, TICKS_PER_SECOND, Tick, TimeRange};
 
 use crate::commands::{bad, bool_p, f64_p};
+use crate::sequence_tools::{after_removal, move_markers};
 use crate::{Result, Session};
 
 /// Calls that start the performance. Nothing before the last one of a take is kept.
@@ -36,11 +45,35 @@ pub const READY_CALLS: &[&str] =
 /// Calls that end the performance.
 pub const END_CALLS: &[&str] = &["cut", "cắt", "cát", "kát", "stop", "dừng"];
 
+/// The calls that are everyday words too: one of them is a call only where it is set apart from
+/// the words around it. The others ("cut", a spelling the recogniser made up or the caller gave)
+/// are calls unless a line runs on after them.
+const EVERYDAY: &[&str] = &["action", "cắt", "cát", "dừng", "stop"];
+/// Of these, the ones an actor shouts on their own too ("Dừng! Anh đi đâu đấy?").
+const SHOUTED: &[&str] = &["dừng", "stop"];
+/// Said in one breath with an end call ("ok cắt!"), these go with it.
+const OKAY: &[&str] = &["ok", "okay", "oke", "okê"];
+/// What the crew says next to its calls. Alone it is no line; within a line it is part of it.
+const CREW_TALK: &[&str] = &[
+    "ok", "okay", "oke", "okê", "ô", "kê", "good", "great", "nice", "perfect", "again", "được", "rồi", "tốt", "đẹp", "hay", "qua", "chuẩn", "xong", "hết",
+    "lại", "làm", "một", "lần", "nữa", "thêm", "nhé", "nha", "nhá", "nào", "đi", "vâng", "dạ", "ạ", "ừ", "ờ", "à",
+];
+/// Whom a call is given to: "cut em nhé". After a call that stands apart they are no line either.
+const CALLED: &[&str] = &["em", "anh", "chị", "con", "bạn", "ơi"];
+/// All that is said between two start calls when the first was a false start.
+const FALSE_START: &[&str] = &["no", "sorry", "again", "lại"];
+
 /// A ready call counts at the head of a clip only: within its first words.
 const HEAD_WORDS: usize = 8;
-/// An end call ends the take when no more words than this follow it in the clip (the talk after a
-/// take), or when another take starts later. Followed by more, it may be a line ("dừng lại!").
+/// The most words of the crew's talk after an end call or before a start call. More of them may
+/// be a scene whose own calls were not heard.
 const TAIL_WORDS: usize = 12;
+/// A silence at least this long sets a word apart; inside a sentence they are shorter.
+const APART_SECONDS: f64 = 0.3;
+/// A silence at least this long does so where the transcript has no punctuation to agree with it.
+const LONG_SECONDS: f64 = 0.5;
+/// The words listed on each side of an unsure one, to judge it by.
+const CONTEXT_WORDS: usize = 4;
 /// Longest marker name `marker` takes, in characters.
 const MAX_MARKER_NAME: usize = 200;
 /// The sound is measured in frames this long.
@@ -79,8 +112,9 @@ impl Default for Calls {
     }
 }
 
-/// What to keep of one clip: word ranges (inclusive indexes into the clip's words), and the end
-/// calls that were left alone because they may be lines.
+/// What to keep of one clip: word ranges (inclusive indexes into the clip's words), and the words
+/// that were kept although they may be the crew's: a call that may be a line, or the first word
+/// of a stretch that lies between no two calls.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ClipPlan {
     pub takes: Vec<(usize, usize)>,
@@ -89,8 +123,53 @@ pub struct ClipPlan {
     pub found: bool,
 }
 
-/// Mark every word that belongs to a call phrase; longer phrases win, start before end before ready.
-fn mark_calls(norm: &[String], calls: &Calls) -> Vec<Option<Call>> {
+/// What separates a word from the one before it.
+#[derive(Clone, Copy, Debug)]
+struct Gap {
+    /// Seconds of silence between the two.
+    silence: f64,
+    /// The word before ends a sentence. "…" does not: it is written for a speaker who hesitates.
+    sentence: bool,
+    /// The word before carries a punctuation mark.
+    mark: bool,
+}
+
+impl Gap {
+    /// What lies before a clip's first word and after its last.
+    const EDGE: Gap = Gap { silence: f64::INFINITY, sentence: true, mark: true };
+
+    /// The gap after the word `text`, as the transcript writes it.
+    fn after(text: &str, silence: f64) -> Self {
+        let text = text.trim_end_matches(['"', '\'', '”', '’', '»', ')']);
+        let sentence = text.ends_with(['.', '!', '?']) && !text.ends_with("..");
+        Self { silence, sentence, mark: text.ends_with(['.', '!', '?', '…', ',', ';', ':', '-', '–', '—']) }
+    }
+
+    fn apart(self) -> bool {
+        self.sentence || self.silence >= APART_SECONDS
+    }
+
+    /// The transcript and the sound agree that something ended here.
+    fn closed(self) -> bool {
+        self.sentence && self.silence >= APART_SECONDS
+    }
+
+    fn long(self) -> bool {
+        self.silence >= LONG_SECONDS
+    }
+}
+
+/// A call phrase in a clip's words: `from..=to`.
+#[derive(Clone, Copy, Debug)]
+struct Hit {
+    kind: Call,
+    from: usize,
+    to: usize,
+    everyday: bool,
+}
+
+/// The call phrases in a clip's words, in order; longer phrases win, start before end before ready.
+fn find_calls(norm: &[String], calls: &Calls) -> Vec<Hit> {
     let split = |list: &[String], kind: Call| -> Vec<(Vec<String>, Call)> {
         list.iter()
             .map(|p| p.split_whitespace().map(filmcraft_project::transcript::normalize_word).filter(|w| !w.is_empty()).collect::<Vec<_>>())
@@ -103,15 +182,14 @@ fn mark_calls(norm: &[String], calls: &Calls) -> Vec<Option<Call>> {
     phrases.extend(split(&calls.ready, Call::Ready));
     // stable: for the same length the order above decides
     phrases.sort_by_key(|(p, _)| std::cmp::Reverse(p.len()));
-    let mut out = vec![None; norm.len()];
+    let mut out = Vec::new();
     let mut i = 0;
     while i < norm.len() {
         let hit = phrases.iter().find(|(p, _)| norm.get(i..i + p.len()).is_some_and(|w| w.iter().zip(p).all(|(a, b)| a == b)));
         match hit {
             Some((p, kind)) => {
-                for slot in out.iter_mut().skip(i).take(p.len()) {
-                    *slot = Some(*kind);
-                }
+                let everyday = matches!(p.as_slice(), [w] if EVERYDAY.contains(&w.as_str()));
+                out.push(Hit { kind: *kind, from: i, to: i + p.len() - 1, everyday });
                 i += p.len();
             }
             None => i += 1,
@@ -120,46 +198,180 @@ fn mark_calls(norm: &[String], calls: &Calls) -> Vec<Option<Call>> {
     out
 }
 
-/// The takes of one clip, from its normalised words.
-pub fn plan_clip(norm: &[String], calls: &Calls) -> ClipPlan {
-    let kind = mark_calls(norm, calls);
-    let n = norm.len();
-    let has_start = kind.contains(&Some(Call::Start));
-    let mut plan = ClipPlan { found: kind.iter().any(Option::is_some), ..ClipPlan::default() };
-    // Where the take in progress begins. Without a start call the clip's own beginning is one,
-    // after the ready calls among its first words.
-    let mut from = if has_start {
-        None
-    } else {
-        let head = kind.iter().take(HEAD_WORDS).rposition(|k| *k == Some(Call::Ready)).map_or(0, |i| i + 1);
-        Some(head)
-    };
-    for i in 0..n {
-        match kind.get(i).copied().flatten() {
-            // a later start call before any end call is a false start: the take begins again
-            Some(Call::Start) => from = Some(i + 1),
-            Some(Call::End) => {
-                let Some(first) = from else { continue };
-                let after = kind.iter().skip(i + 1);
-                let ends_take = after.clone().filter(|k| k.is_none()).count() <= TAIL_WORDS || after.clone().any(|k| *k == Some(Call::Start));
-                if !ends_take {
-                    plan.unsure.push(i);
-                    continue;
-                }
-                if first < i {
-                    plan.takes.push((first, i - 1));
-                }
-                from = None;
+/// The words between two start calls, or between one and the clip's edge.
+struct Stretch {
+    words: Range<usize>,
+    /// It follows a start call: a take begins with it.
+    begun: bool,
+    /// A start call follows it: whatever began has ended by then.
+    followed: bool,
+}
+
+/// A clip's words as the planner reads them.
+struct Reading<'a> {
+    norm: &'a [String],
+    hits: Vec<Hit>,
+    /// Per word: the crew's talk or a ready call, which is no line where it stands alone.
+    crew: Vec<bool>,
+    /// What lies before each word, found out when a decision hangs on it.
+    gaps: Vec<OnceCell<Gap>>,
+    gap_before: &'a dyn Fn(usize) -> Gap,
+}
+
+impl<'a> Reading<'a> {
+    fn new(norm: &'a [String], gap_before: &'a dyn Fn(usize) -> Gap, calls: &Calls) -> Self {
+        let hits = find_calls(norm, calls);
+        let ready = |i: usize| hits.iter().any(|h| h.kind == Call::Ready && (h.from..=h.to).contains(&i));
+        let crew = norm.iter().enumerate().map(|(i, w)| CREW_TALK.contains(&w.as_str()) || ready(i)).collect();
+        Self { norm, hits, crew, gaps: vec![OnceCell::new(); norm.len()], gap_before }
+    }
+
+    fn word_is(&self, i: usize, list: &[&str]) -> bool {
+        self.norm.get(i).is_some_and(|w| list.contains(&w.as_str()))
+    }
+
+    /// What lies before word `i`; before the first and after the last word, the clip's edge.
+    fn gap(&self, i: usize) -> Gap {
+        self.gaps.get(i).filter(|_| i > 0).map_or(Gap::EDGE, |g| *g.get_or_init(|| (self.gap_before)(i)))
+    }
+
+    /// How many of these words are more than the crew's talk.
+    fn said(&self, words: Range<usize>) -> usize {
+        words.filter(|i| !self.crew.get(*i).copied().unwrap_or(true)).count()
+    }
+
+    /// The start calls. An everyday one follows the last call (or the clip's edge) with nothing
+    /// but the crew's talk between, or stands on its own: "action" in a line does neither.
+    fn starts(&self) -> Vec<Hit> {
+        let on_its_own = |h: &Hit| {
+            let before = self.gap(h.from);
+            let led = before.apart() || before.mark || self.hits.iter().any(|r| r.kind == Call::Ready && r.to + 1 == h.from);
+            led && self.gap(h.to + 1).apart()
+        };
+        let mut since = 0;
+        let mut out = Vec::new();
+        for h in &self.hits {
+            match h.kind {
+                Call::Start if !h.everyday || self.said(since..h.from) == 0 || on_its_own(h) => out.push(*h),
+                Call::End if !h.everyday || self.gap(h.from).apart() => {}
+                _ => continue,
             }
-            _ => {}
+            since = h.to + 1;
+        }
+        out
+    }
+
+    /// The first word of the end call `h` when it is set apart from the line before it: its own,
+    /// or the "ok" said in one breath with it. `start`: the first word after the start call.
+    fn set_apart(&self, h: &Hit, start: usize) -> Option<usize> {
+        let with_ok = h.from > start && !self.gap(h.from).apart() && self.word_is(h.from - 1, OKAY);
+        let from = if with_ok { h.from - 1 } else { h.from };
+        (from == start || self.gap(from).apart()).then_some(from)
+    }
+
+    /// The end call of a stretch, as a range of words: the last one that is certain.
+    fn end(&self, s: &Stretch) -> Option<Range<usize>> {
+        let ends: Vec<Hit> = self.hits.iter().filter(|h| h.kind == Call::End && s.words.contains(&h.from)).copied().collect();
+        let mut rest = ends.as_slice();
+        while let Some(last) = rest.last() {
+            // calls one right after the other ("cắt, cắt!") are one
+            let joined = rest.windows(2).rev().take_while(|w| matches!(w, [a, b] if a.to + 1 == b.from)).count();
+            let (earlier, run) = rest.split_at(rest.len() - 1 - joined);
+            let begin = run.iter().find_map(|h| self.set_apart(h, s.words.start).or((!h.everyday).then_some(h.from)));
+            if let Some(begin) = begin
+                && run.iter().any(|h| self.ends_take(h, last.to + 1, s, rest.len() == ends.len()))
+            {
+                return Some(begin..last.to + 1);
+            }
+            rest = earlier;
+        }
+        None
+    }
+
+    /// Whether the end call `h` ends the take of the stretch `s`. The run of calls it is part of
+    /// ends before the word `after`; `last`: no other end call follows in the stretch.
+    fn ends_take(&self, h: &Hit, after: usize, s: &Stretch, last: bool) -> bool {
+        let begin = self.set_apart(h, s.words.start);
+        let gap = self.gap(after);
+        let said = self.said(after..s.words.end);
+        let near = s.followed || said <= TAIL_WORDS;
+        if !h.everyday {
+            // "cut" touches the line when it is called on its last word. Where the talk goes on
+            // it has to stand between two breaks, or it is a word of that talk.
+            if said == 0 {
+                return begin.is_some() || s.begun || s.followed;
+            }
+            let addressed = (after..s.words.end).all(|i| self.crew.get(i).copied().unwrap_or(true) || self.word_is(i, CALLED));
+            return begin.is_some() && (addressed || (gap.apart() && near));
+        }
+        let Some(begin) = begin else { return false };
+        if said == 0 {
+            // nothing follows it, or the crew's talk: "Cắt! Được rồi." and not "Cắt được rồi."
+            return after >= s.words.end || gap.apart() || gap.mark;
+        }
+        // More is said: a direction to the actors, or the rest of the scene. The word has to be a
+        // sentence of its own between two silences; before another take a long silence will do.
+        let alone = |g: Gap| g.closed() || (s.followed && g.long());
+        last && near && alone(self.gap(begin)) && alone(gap) && !self.word_is(h.from, SHOUTED)
+    }
+
+    /// Where the performance begins when its start call was not heard and it ends at `until`:
+    /// after the ready call that nothing but the crew's talk comes before and a long silence
+    /// follows. "Chuẩn bị nguyên liệu …" is a line.
+    fn after_ready(&self, until: usize) -> usize {
+        let head = self.crew.iter().take(until).take_while(|c| **c).count();
+        let mut ready = self.hits.iter().rev().filter(|h| h.kind == Call::Ready && h.to < head);
+        ready.find_map(|h| (h.to + 1..=head).find(|i| self.gap(*i).long())).unwrap_or(0)
+    }
+}
+
+/// The takes of one clip, from its normalised words alone: as if each was set apart.
+pub fn plan_clip(norm: &[String], calls: &Calls) -> ClipPlan {
+    plan(norm, &|_| Gap::EDGE, calls)
+}
+
+/// The takes of one clip, from its normalised words and what lies before each of them.
+fn plan(norm: &[String], gap_before: &dyn Fn(usize) -> Gap, calls: &Calls) -> ClipPlan {
+    let r = Reading::new(norm, gap_before, calls);
+    let starts = r.starts();
+    let mut takes: Vec<(usize, usize)> = Vec::new();
+    let mut unsure: Vec<usize> = Vec::new();
+    let mut keep = |words: Range<usize>, certain: bool| {
+        if !words.is_empty() {
+            unsure.extend((!certain).then_some(words.start));
+            takes.push((words.start, words.end - 1));
+        }
+    };
+    let mut from = 0;
+    for k in 0..=starts.len() {
+        let next = starts.get(k);
+        let s = Stretch { words: from..next.map_or(norm.len(), |h| h.from), begun: k > 0, followed: next.is_some() };
+        from = next.map_or(norm.len(), |h| h.to + 1);
+        if let Some(call) = r.end(&s) {
+            // before the first start call there can be a take whose own one was not heard
+            let first = if s.begun { s.words.start } else { r.after_ready(call.start) };
+            keep(first..call.start, s.begun || r.said(first..call.start) > 0);
+            let talk = call.end..s.words.end;
+            if r.said(talk.clone()) > TAIL_WORDS {
+                keep(talk, false);
+            }
+        } else if !s.followed {
+            keep(s.words, true);
+        } else if s.begun {
+            // a take whose end call was not heard, or a false start
+            if !s.words.clone().all(|i| r.word_is(i, FALSE_START)) {
+                keep(s.words, false);
+            }
+        } else if r.said(s.words.clone()) > TAIL_WORDS {
+            keep(s.words, false);
         }
     }
-    if let Some(first) = from
-        && first < n
-    {
-        plan.takes.push((first, n - 1));
-    }
-    plan
+    let head = HEAD_WORDS.min(starts.first().map_or(norm.len(), |h| h.from));
+    let kept = |h: &&Hit| (h.kind != Call::Ready || h.from < head) && takes.iter().any(|(a, b)| (*a..=*b).contains(&h.from));
+    unsure.extend(r.hits.iter().filter(kept).map(|h| h.from));
+    unsure.sort_unstable();
+    unsure.dedup();
+    ClipPlan { takes, unsure, found: !r.hits.is_empty() }
 }
 
 /// A cut placed in the sound, and the quiet stretch it lies in (sample indexes).
@@ -389,9 +601,18 @@ fn text_of(words: &[&SeqWord], range: impl Iterator<Item = usize>) -> String {
     range.filter_map(|i| words.get(i)).map(|w| w.text.as_str()).collect::<Vec<_>>().join(" ")
 }
 
-/// Where sequence time `t` is once the (merged) `removed` ranges are ripple-deleted.
-fn after_removal(t: Tick, removed: &[TimeRange]) -> Tick {
-    Tick(t.0 - removed.iter().map(|r| (r.end().min(t) - r.start).0.max(0)).sum::<i64>())
+/// What separates word `i` of a clip from the one before it. The word times can hide a silence
+/// (the recogniser gives a word the time around it), so the sound between the two is looked at too.
+fn gap_before(s: &Session, it: Option<&TrackItem>, own: &[&SeqWord], i: usize) -> Gap {
+    let Some((earlier, later)) = i.checked_sub(1).and_then(|k| own.get(k)).zip(own.get(i)) else { return Gap::EDGE };
+    let mut silence = (later.start - earlier.end).seconds();
+    if silence < LONG_SECONDS
+        && let Some(it) = it
+        && let Boundary { placed: Placed::Silence, quiet: Some((from, to)), .. } = boundary(s, it, earlier, later, true, Tick::ZERO)
+    {
+        silence = silence.max((to - from).seconds());
+    }
+    Gap::after(&earlier.text, silence)
 }
 
 pub fn trim_takes(s: &mut Session, p: &Value) -> Result<Value> {
@@ -429,6 +650,7 @@ pub fn trim_takes(s: &mut Session, p: &Value) -> Result<Value> {
         // The clip's own words: a neighbour in the sequence transcript can be another clip's.
         let own: Vec<&SeqWord> = idx.iter().filter_map(|i| words.get(*i)).collect();
         let Some(last) = own.len().checked_sub(1) else { continue };
+        let it = audio_clip(s, *clip).cloned();
         // takes as positions in `own`
         let (takes, unsure, found): (Vec<(usize, usize)>, Vec<usize>, bool) = match &keep {
             Some(k) => match k.get(clip) {
@@ -437,7 +659,7 @@ pub fn trim_takes(s: &mut Session, p: &Value) -> Result<Value> {
             },
             None => {
                 let norm: Vec<String> = own.iter().map(|w| w.normalized()).collect();
-                let plan = plan_clip(&norm, &calls);
+                let plan = plan(&norm, &|i| gap_before(s, it.as_ref(), &own, i), &calls);
                 (plan.takes, plan.unsure, plan.found)
             }
         };
@@ -451,7 +673,7 @@ pub fn trim_takes(s: &mut Session, p: &Value) -> Result<Value> {
             clips.push(json!({"clip": clip.0, "kept": [], "removed": [], "unsure": [], "note": "no words between the calls (a take without dialogue, or an aborted one): nothing removed, look at its frames"}));
             continue;
         }
-        let Some(it) = audio_clip(s, *clip).cloned() else { continue };
+        let Some(it) = it else { continue };
         let mut cut = |earlier: usize, later: usize, keep_later: bool| -> Option<(Tick, Placed)> {
             let (gone, stays) = (own.get(earlier)?, own.get(later)?);
             let b = boundary(s, &it, gone, stays, keep_later, pad);
@@ -491,10 +713,18 @@ pub fn trim_takes(s: &mut Session, p: &Value) -> Result<Value> {
             "clip": clip.0,
             "kept": kept,
             "removed": removed,
-            "unsure": unsure.iter().map(|k| json!({"word": idx.get(*k), "text": own.get(*k).map(|w| w.text.as_str())})).collect::<Vec<_>>(),
+            "unsure": unsure.iter().map(|k| json!({
+                "word": idx.get(*k),
+                "text": own.get(*k).map(|w| w.text.as_str()),
+                "context": text_of(&own, k.saturating_sub(CONTEXT_WORDS)..k + CONTEXT_WORDS + 1),
+            })).collect::<Vec<_>>(),
         }));
     }
-    let merged = tx::merge_ranges(ranges.clone());
+    let merged = tx::merge_ranges(ranges);
+    let warnings = match merged.first() {
+        Some(first) => crate::transcript::check_locked(s, &words, first.start)?,
+        None => Vec::new(),
+    };
     let seconds: f64 = merged.iter().map(|r| r.duration.seconds()).sum();
     let placed = |how: Placed| cuts.iter().filter(|c| c.1 == how).count();
     // The cuts worth a look, at their place in the trimmed sequence; two that meet share a marker.
@@ -504,13 +734,15 @@ pub fn trim_takes(s: &mut Session, p: &Value) -> Result<Value> {
             marks.entry(after_removal(*at, &merged)).or_default().push(between.clone());
         }
     }
-    let marked = match (&marker, dry_run || ranges.is_empty()) {
+    let marked = match (&marker, dry_run || merged.is_empty()) {
         (Some(_), false) => marks.len(),
         _ => 0,
     };
-    if !dry_run && !ranges.is_empty() {
+    if !dry_run && !merged.is_empty() {
         s.edit_sequence("Trim Takes", |q, ctx, _| {
-            tx::ripple_delete_ranges(q, ranges, ctx);
+            tx::ripple_delete_ranges(q, merged.clone(), ctx);
+            // the markers already there, those of an earlier run too, stay on what they mark
+            move_markers(&mut q.markers, |t| after_removal(t, &merged));
             if let Some(name) = marker {
                 for (start, between) in marks {
                     q.markers.push(Marker {
@@ -541,8 +773,9 @@ pub fn trim_takes(s: &mut Session, p: &Value) -> Result<Value> {
         "markers": marked,
         "removedSeconds": seconds,
         "dryRun": dry_run,
+        "warnings": warnings,
         "calls": {"start": calls.start, "ready": calls.ready, "end": calls.end},
-        "next": "After a real run the word indexes change: run transcript.inspect again. `unsure` lists end calls that may be lines, and `untouched` the clips where no call was recognised: read their words, then pass `keep` (or your own `start`/`ready`/`end` lists, which replace the ones in `calls`). A take whose `startsIn`/`endsIn` is not `silence` had no silence between the call and the line: the cut is the best place in the sound, and a person should listen to it (`marker` puts a marker there).",
+        "next": "After a real run the word indexes change: run transcript.inspect again. `unsure` lists words that were left in although they may be the crew's, with the words around them: a call that may be a line, or the first word of a stretch between no two calls. `untouched` lists the clips where no call was recognised. Read these words, then pass `keep` (or your own `start`/`ready`/`end` lists, which replace the ones in `calls`). A take whose `startsIn`/`endsIn` is not `silence` had no silence between the call and the line: the cut is the best place in the sound, and a person should listen to it (`marker` puts a marker there).",
     }))
 }
 
@@ -585,6 +818,105 @@ mod tests {
         let plan = plan_clip(&words, &Calls::default());
         assert_eq!(plan.unsure, [1], "the actor's `dừng` is reported, not cut at");
         assert_eq!(plan.takes, [(1, words.len() - 2)], "the take runs to the director's cut");
+    }
+
+    /// What the planner makes of a clip in which `text` is said, with a silence at each `|` and
+    /// none between the other words: the takes, and the words it is not sure about.
+    fn heard(text: &str) -> (Vec<String>, Vec<String>) {
+        let mut said: Vec<(&str, f64)> = Vec::new();
+        let mut silence = 0.0;
+        for w in text.split_whitespace() {
+            if w == "|" {
+                silence = 0.8;
+            } else {
+                said.push((w, silence));
+                silence = 0.0;
+            }
+        }
+        let norm: Vec<String> = said.iter().map(|(w, _)| filmcraft_project::transcript::normalize_word(w)).collect();
+        let plan = plan(&norm, &|i| Gap::after(said[i - 1].0, said[i].1), &Calls::default());
+        let text = |a: usize, b: usize| said[a..=b].iter().map(|(w, _)| *w).collect::<Vec<_>>().join(" ");
+        (plan.takes.iter().map(|(a, b)| text(*a, *b)).collect(), plan.unsure.iter().map(|i| text(*i, *i)).collect())
+    }
+
+    /// Words that are calls on the set and lines in a scene. A line is never cut: where a word may
+    /// be either, it is left in and reported.
+    #[test]
+    fn a_line_with_a_call_word_in_it_stays_whole() {
+        // what is said, the takes, the words to check
+        let cases: &[(&str, &[&str], &[&str])] = &[
+            // the reports: one line was cut at "cắt" and "dừng", the other lost its beginning
+            (
+                "action Để chị cắt bánh cho các em nhé rồi mình cùng ăn với nhau và kể chuyện ngày xưa cut ok lại action Xin chào cả nhà cut",
+                &["Để chị cắt bánh cho các em nhé rồi mình cùng ăn với nhau và kể chuyện ngày xưa", "Xin chào cả nhà"],
+                &["cắt"],
+            ),
+            ("action em bảo anh dừng lại đi mà cut", &["em bảo anh dừng lại đi mà"], &["dừng"]),
+            ("Hôm nay chúng ta bắt đầu làm bánh mì nhé", &["Hôm nay chúng ta bắt đầu làm bánh mì nhé"], &["bắt"]),
+            // the director's cut was not recognised: the line's own word is no call for that
+            ("action | em bảo anh dừng lại đi mà", &["em bảo anh dừng lại đi mà"], &["dừng"]),
+            ("action | Cuối tuần mình đi chơi ở bãi cát", &["Cuối tuần mình đi chơi ở bãi cát"], &["cát"]),
+            ("action | con thích | cắt | giấy màu", &["con thích cắt giấy màu"], &["cắt"]),
+            ("action | Bánh chín rồi. | Cắt được rồi.", &["Bánh chín rồi. Cắt được rồi."], &["Cắt"]),
+            // a "cut" said in one breath with the line before it is no call, whoever is spoken to
+            ("action | để anh cut em nhé", &["để anh cut em nhé"], &["cut"]),
+            // lines that begin or end like a call, with the call after them
+            ("action | để chị cắt | cắt", &["để chị cắt"], &["cắt"]),
+            ("action | bánh này cắt được rồi | cut | ok", &["bánh này cắt được rồi"], &["cắt"]),
+            ("action | Dừng lại! | Anh đi đâu đấy? | cắt", &["Dừng lại! Anh đi đâu đấy?"], &["Dừng"]),
+            ("action | Dừng! | Anh có nghe em nói không? | Cắt!", &["Dừng! Anh có nghe em nói không?"], &["Dừng!"]),
+            ("action | Mình rửa rau | rồi cắt | rồi cho vào chảo | cut", &["Mình rửa rau rồi cắt rồi cho vào chảo"], &["cắt"]),
+            // an actor who plays a director
+            ("action | Cắt! | Làm lại đi! | cut", &["Cắt! Làm lại đi!"], &["Cắt!"]),
+            // talking clips without any call
+            ("Chuẩn bị nguyên liệu gồm có bột mì trứng và sữa", &["Chuẩn bị nguyên liệu gồm có bột mì trứng và sữa"], &["Chuẩn"]),
+            ("Bắt đầu nào! | Con mở sách ra nhé.", &["Bắt đầu nào! Con mở sách ra nhé."], &["Bắt"]),
+            ("Các bạn đã sẵn sàng chưa? | Mình đi thôi", &["Các bạn đã sẵn sàng chưa? Mình đi thôi"], &["sẵn"]),
+            ("Camera của máy này chụp rất đẹp", &["Camera của máy này chụp rất đẹp"], &["Camera"]),
+            ("một hai ba dô", &["một hai ba dô"], &["một"]),
+            ("nhớ thêm một cái call to action vào cuối video nhé", &["nhớ thêm một cái call to action vào cuối video nhé"], &["action"]),
+            ("Hôm nay mình review một bộ phim action cực hay", &["Hôm nay mình review một bộ phim action cực hay"], &["action"]),
+            ("Mình cắt tóc cho em bé. | Cắt ngắn thôi nhé.", &["Mình cắt tóc cho em bé. Cắt ngắn thôi nhé."], &["cắt", "Cắt"]),
+        ];
+        for (text, takes, unsure) in cases {
+            let (kept, doubtful) = heard(text);
+            assert_eq!((kept, doubtful), (takes.iter().map(|t| t.to_string()).collect(), unsure.iter().map(|w| w.to_string()).collect()), "{text}");
+        }
+    }
+
+    /// The calls themselves are still found, however they are given.
+    #[test]
+    fn a_call_that_is_set_apart_from_the_line_ends_the_take() {
+        let cases: &[(&str, &[&str])] = &[
+            ("chuẩn bị | action Con cắt tóc ở đâu đấy? | cắt | lại nhé | action Con cắt tóc ở tiệm | cắt", &["Con cắt tóc ở đâu đấy?", "Con cắt tóc ở tiệm"]),
+            ("Rồi em đứng vào đây nhé | action | xin chào các bạn | cắt cắt | được rồi", &["xin chào các bạn"]),
+            ("ba hai một action | xin chào các bạn | cut em nhé", &["xin chào các bạn"]),
+            // the director goes on talking after the call
+            ("action | Xin chào các bạn. | Cắt! | Em nói chậm lại một chút nhé", &["Xin chào các bạn."]),
+            ("action | xin chào các bạn | ok cắt | đẹp", &["xin chào các bạn"]),
+            // no start call was recognised: the ready calls go, and what comes before a call is a take
+            ("Máy chạy | diễn | Xin chào cả nhà. | Cắt | tốt", &["Xin chào cả nhà."]),
+            ("Xin chào các bạn mình là Lan | cut | ok lại | action Xin chào các bạn | cut", &["Xin chào các bạn mình là Lan", "Xin chào các bạn"]),
+        ];
+        for (text, takes) in cases {
+            let (kept, _) = heard(text);
+            assert_eq!(kept, *takes, "{text}");
+        }
+    }
+
+    /// Where a take lies between no two calls, one of its calls was not heard: it stays, and its
+    /// first word is reported.
+    #[test]
+    fn a_take_whose_call_was_not_heard_is_kept() {
+        let (kept, unsure) = heard("action | Xin chào các bạn mình là Lan | action | Xin chào cả nhà | cut");
+        assert_eq!(kept, ["Xin chào các bạn mình là Lan", "Xin chào cả nhà"]);
+        assert_eq!(unsure, ["Xin"], "the first one");
+        let line = "chào ".repeat(TAIL_WORDS + 1);
+        for text in [format!("{line}| action | Xin chào | cut"), format!("action | Xin chào | cut | {line}| action | Xin chào | cut")] {
+            let (kept, unsure) = heard(&text);
+            assert!(kept.contains(&line.trim().to_string()), "{text}: {kept:?}");
+            assert_eq!(unsure, ["chào"], "{text}");
+        }
     }
 
     const RATE: u32 = craft_asr::transcribe::SAMPLE_RATE;
@@ -717,6 +1049,117 @@ mod tests {
         assert_eq!(s.active_sequence().unwrap().markers.len(), markers);
         assert_eq!(audio_clip(&s, clip).map(|it| it.source_in), Some(source_in));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The demo project with a file at its end in which something is heard at `voiced`, and that
+    /// the recogniser wrote down as `said`; the folder of the file.
+    fn recorded(name: &str, voiced: &[(f64, f64)], said: &[(&str, f64, f64)]) -> (Session, std::path::PathBuf) {
+        let dir = crate::media_test_util::tmp_dir(name);
+        let path = dir.join("take.wav");
+        let end = said.iter().map(|w| w.2).fold(0.0, f64::max) + 1.0;
+        let voiced: Vec<(f64, f64, f64)> = voiced.iter().map(|(a, b)| (*a, *b, 0.5)).collect();
+        std::fs::write(&path, crate::voiceover::write_wav_f32(&sound(end, &voiced), RATE)).unwrap();
+        let mut s = Session::default();
+        s.execute("file.openDemoProject", json!({})).unwrap();
+        let r = s.execute("edit.pasteMedia", json!({"paths": [path.to_string_lossy()]})).unwrap();
+        let it = audio_clip(&s, ClipId(r["clips"][0].as_u64().unwrap())).unwrap();
+        let (item, source_in) = (it.item, it.source_in);
+        let mut t = Transcript { language: "vi".into(), ..Default::default() };
+        for (text, from, to) in said {
+            t.words.push(Word::new(*text, source_in + Tick::from_seconds_f64(*from), source_in + Tick::from_seconds_f64(*to)));
+        }
+        t.normalize();
+        s.transcriber = Some(Arc::new(FixedTranscriber { transcript: crate::transcript::to_asr(t), id: "fixed".into() }));
+        s.execute("transcript.generate", json!({"items": [item.0]})).unwrap();
+        (s, dir)
+    }
+
+    /// The recogniser gave no punctuation and each word the time up to the next one, so only the
+    /// sound tells "cắt!" after the line from "để chị cắt".
+    #[test]
+    fn a_silence_in_the_sound_tells_a_call_from_a_word_of_the_line() {
+        let said = [("action", 0.0, 1.0), ("để", 1.0, 1.6), ("chị", 1.6, 2.0), ("cắt", 2.0, 3.0)];
+        for (voiced, line, unsure) in [
+            (&[(0.3, 0.8), (1.2, 2.0), (2.6, 2.9)][..], &["để", "chị"][..], json!([])),
+            (&[(0.3, 0.8), (1.2, 2.9)][..], &["để", "chị", "cắt"][..], json!([{"word": 3, "text": "cắt", "context": "action để chị cắt"}])),
+        ] {
+            let (mut s, dir) = recorded("trim-takes-silence", voiced, &said);
+            let r = s.execute("transcript.trimTakes", json!({})).unwrap();
+            assert_eq!(words(&mut s), line, "{r}");
+            assert_eq!(r["clips"][0]["unsure"], unsure, "{r}");
+            assert_eq!(r["cutsPlacedInSilence"], r["cuts"], "{r}");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    /// The reported clips through the command: a transcript without punctuation or pauses, and
+    /// sound that never stops, so nothing but the words tells a call from a line.
+    #[test]
+    fn the_command_keeps_the_reported_lines_and_lists_the_words_to_check() {
+        for (text, line, unsure) in [
+            (
+                "action Để chị cắt bánh cho các em nhé rồi mình cùng ăn với nhau và kể chuyện ngày xưa cut ok lại action Xin chào cả nhà cut",
+                "Để chị cắt bánh cho các em nhé rồi mình cùng ăn với nhau và kể chuyện ngày xưa Xin chào cả nhà",
+                "cắt",
+            ),
+            ("action em bảo anh dừng lại đi mà cut", "em bảo anh dừng lại đi mà", "dừng"),
+            ("Hôm nay chúng ta bắt đầu làm bánh mì nhé", "Hôm nay chúng ta bắt đầu làm bánh mì nhé", "bắt"),
+        ] {
+            let said: Vec<(&str, f64, f64)> = text.split_whitespace().enumerate().map(|(i, w)| (w, 0.3 * i as f64, 0.3 * (i + 1) as f64)).collect();
+            let (mut s, dir) = recorded("trim-takes-lines", &[(0.0, 0.3 * said.len() as f64)], &said);
+            let before = s.active_sequence().unwrap().duration();
+            let r = s.execute("transcript.trimTakes", json!({})).unwrap();
+            assert_eq!(words(&mut s).join(" "), line, "{r}");
+            let listed: Vec<&str> = r["clips"][0]["unsure"].as_array().unwrap().iter().filter_map(|u| u["text"].as_str()).collect();
+            assert_eq!(listed, [unsure], "{r}");
+            assert_eq!(s.active_sequence().unwrap().duration() < before, text != line, "{r}");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    /// A locked track stays when the others are cut and closed up. With the voice or the picture
+    /// of the take on it the two would part, so the command says which track it is and does
+    /// nothing; any other locked track is named in the result.
+    #[test]
+    fn a_take_with_a_locked_half_is_refused_and_another_locked_track_is_reported() {
+        let mut s = session(TAKE);
+        for half in ["A1", "V1"] {
+            s.execute("timeline.setTrack", json!({"track": half, "locked": true})).unwrap();
+            let before = s.project.to_json();
+            for p in [json!({}), json!({"dryRun": true})] {
+                let e = s.execute("transcript.trimTakes", p).unwrap_err().to_string();
+                assert!(e.contains(half) && e.contains("locked"), "{e}");
+            }
+            assert_eq!(s.project.to_json(), before, "nothing was cut");
+            s.execute("timeline.setTrack", json!({"track": half, "locked": false})).unwrap();
+        }
+        // the music has nothing to do with the take
+        s.execute("timeline.setTrack", json!({"track": "A2", "locked": true})).unwrap();
+        let r = s.execute("transcript.trimTakes", json!({})).unwrap();
+        assert_eq!(words(&mut s), ["Xin", "chào."]);
+        assert!(r["warnings"][0].as_str().is_some_and(|w| w.contains("A2")), "{r}");
+        // nothing left to cut: a locked track is no reason to refuse
+        s.execute("timeline.setTrack", json!({"track": "A1", "locked": true})).unwrap();
+        s.execute("transcript.trimTakes", json!({})).unwrap();
+    }
+
+    /// Markers stay on what they mark: a later shot's with the shot, and one on a call with the
+    /// cut that took the call away. They are the review marks of an earlier run, too.
+    #[test]
+    fn markers_follow_the_cuts() {
+        let mut s = session(TAKE);
+        let start = |s: &Session, k: usize| s.active_sequence().unwrap().audio_tracks[0].items[k].start;
+        s.execute("markers.clearAll", json!({})).unwrap();
+        let (take, next) = (start(&s, 0), start(&s, 1));
+        for (name, at) in [("call", take + Tick::from_seconds_f64(0.7)), ("next shot", next)] {
+            s.execute("markers.add", json!({"time": at.0, "name": name})).unwrap();
+        }
+        s.execute("transcript.trimTakes", json!({})).unwrap();
+        assert!(start(&s, 1) < next, "the next shot moved up");
+        let marks: Vec<(String, Tick)> = s.active_sequence().unwrap().markers.iter().map(|m| (m.name.clone(), m.start)).collect();
+        assert_eq!(marks, [("call".to_string(), take), ("next shot".to_string(), start(&s, 1))]);
+        s.execute("edit.undo", json!({})).unwrap();
+        assert_eq!(s.active_sequence().unwrap().markers.last().map(|m| m.start), Some(next), "one undo step");
     }
 
     /// The demo project, with a transcriber that hears these words in the first A1 clip's media

@@ -1129,6 +1129,44 @@ pub fn ripple_markers(markers: &mut Vec<Marker>, from: Tick, shift: Tick) {
     markers.sort_by_key(|m| m.start);
 }
 
+/// NTMapp: where sequence time `t` is once the (merged) `removed` ranges are ripple-deleted.
+pub(crate) fn after_removal(t: Tick, removed: &[TimeRange]) -> Tick {
+    Tick(t.0 - removed.iter().map(|r| (r.end().min(t) - r.start).0.max(0)).sum::<i64>())
+}
+
+/// NTMapp: put every sequence marker where `to` says its time is after an edit. None is deleted:
+/// a marker in a part that went sits on the cut, and a range marker keeps what is left of it.
+pub(crate) fn move_markers(markers: &mut [Marker], to: impl Fn(Tick) -> Tick) {
+    for m in markers.iter_mut() {
+        let (start, end) = (to(m.start), to(m.start + m.duration));
+        m.start = start;
+        m.duration = (end - start).max(Tick::ZERO);
+    }
+    markers.sort_by_key(|m| m.start);
+}
+
+/// NTMapp: the sequence markers after a Speed/Duration with ripple of the clips that were at
+/// `before`: one over the clip stays on the moment it marks, a later one goes with the later clips.
+pub(crate) fn markers_follow_speed(q: &mut Sequence, before: &[(ClipId, TimeRange)]) {
+    // of a clip and its linked sound, the later clips follow the one that changed most
+    let changed = before.iter().filter_map(|(c, old)| Some((*old, q.find_item(*c)?.1.range())));
+    let Some((old, new)) = changed.max_by_key(|(old, new)| new.duration - old.duration) else { return };
+    let (shift, rate) = (new.duration - old.duration, q.settings.frame_rate);
+    if shift == Tick::ZERO || old.is_empty() {
+        return;
+    }
+    let ratio = new.duration.0 as f64 / old.duration.0 as f64;
+    move_markers(&mut q.markers, |t| {
+        if t <= old.start {
+            t
+        } else if t < old.end() {
+            rate.snap_nearest(old.start + Tick(((t - old.start).0 as f64 * ratio) as i64))
+        } else {
+            t + shift
+        }
+    });
+}
+
 struct MarkerInput<'a> {
     cmd: &'a str,
     label: &'a str,

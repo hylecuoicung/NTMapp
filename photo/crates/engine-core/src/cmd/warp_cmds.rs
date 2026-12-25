@@ -18,6 +18,10 @@ use serde_json::{Value, json};
 use crate::commands::CommandSpec;
 use crate::{EngineError, Result, Session};
 
+// NTMapp: from upstream #29028.
+mod placed;
+pub use placed::{is_fitted_for_editing, smart_warp_to_edit};
+
 fn bad(cmd: &str, msg: impl Into<String>) -> EngineError {
     EngineError::BadParams { cmd: cmd.into(), msg: msg.into() }
 }
@@ -289,10 +293,16 @@ fn warp_layer(
         LayerContent::Shape(sh) => crate::vector_cmds::map_shape(sh, None, Some(w))?,
         LayerContent::Smart(sm) => {
             // Store in source space: undo the placement (affine, or Distort / Perspective) around the warp.
-            let inv = crate::smart_cmds::placement(sm).inverse().ok_or_else(|| EngineError::Other("the smart object's transform is degenerate".into()))?;
+            let place = crate::smart_cmds::placement(sm);
+            let inv = place.inverse().ok_or_else(|| EngineError::Other("the smart object's transform is degenerate".into()))?;
             let corners =
                 [[w.bounds[0], w.bounds[1]], [w.bounds[2], w.bounds[1]], [w.bounds[2], w.bounds[3]], [w.bounds[0], w.bounds[3]]].map(|p| hom_apply(&inv, p));
             let sb = corners.iter().fold([f64::MAX, f64::MAX, f64::MIN, f64::MIN], |b, p| [b[0].min(p[0]), b[1].min(p[1]), b[2].max(p[0]), b[3].max(p[1])]);
+            // NTMapp: from upstream #10341. Whether the warp box maps onto the axis-aligned box `sb` corner for
+            // corner: then `sb` is the box the warp is stored over. Under a rotated, flipped or distorted
+            // placement it isn't, and the warp is fitted over `sb`.
+            let tol = 1e-6 * (1.0 + sb.iter().fold(0.0f64, |a, v| a.max(v.abs())));
+            let upright = corners.iter().zip(placed::box_corners(sb)).all(|(c, e)| (c[0] - e[0]).abs() <= tol && (c[1] - e[1]).abs() <= tol);
             let src_warp = match w.style {
                 WarpStyle::None => None,
                 WarpStyle::Custom => {
@@ -300,9 +310,11 @@ fn warp_layer(
                     // A `mesh` parameter's knots span the contents, not the warp box's image (#4113).
                     match frames.and_then(|f| f.get(&l.id)).and_then(|&c| content_frame_warp(&mesh, c, sb)) {
                         Some(cw) => Some(cw),
+                        None if !upright => Some(placed::placed_warp(w, &place, &inv, sb).unwrap_or_else(|| Warp::custom(mesh, sb))),
                         None => Some(Warp::custom(mesh, sb)),
                     }
                 }
+                WarpStyle::Cylinder if !upright => placed::placed_warp(w, &place, &inv, sb).or_else(|| cylinder_in_source(w, &inv, sb)),
                 WarpStyle::Cylinder => cylinder_in_source(w, &inv, sb),
                 _ => Some(Warp { bounds: sb, mesh: None, ..w.clone() }),
             };
