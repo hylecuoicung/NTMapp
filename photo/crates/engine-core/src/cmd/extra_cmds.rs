@@ -886,6 +886,42 @@ fn show_only(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({ "shownAlone": solo }))
 }
 
+/// `layer` alone over `area` as the canvas draws it in `doc`, in the document's format: what baking its effects, masks or fill
+/// into pixels stores.
+// NTMapp: a CMYK layer is composited in its inks wherever Flatten Image does that, and a CMYK or Lab colour that only passes
+// through keeps its stored samples: read back from the screen colours, black ink alone came out as four inks.
+pub fn bake_alone(doc: &Document, layer: Layer, area: Rect) -> photocraft_raster::Surface {
+    let fmt = doc.pixel_format();
+    let mut out = photocraft_raster::Surface::new(fmt);
+    if area.is_empty() {
+        return out;
+    }
+    let stored = layer.surface().filter(|s| s.format() == fmt).cloned();
+    let mut alone = doc.clone();
+    alone.layers = vec![layer].into();
+    if photocraft_compose::cmyk::renders_inks(&alone) {
+        return photocraft_compose::composite_to_surface(&alone, area, fmt, None);
+    }
+    let buf = photocraft_compose::render(&alone, area);
+    let n = fmt.channels();
+    let mut data = stored.map_or_else(|| vec![0.0f32; buf.px.len() * n], |s| s.read_region(area));
+    // Separate CMYK through the document's profile, the one the render read it with.
+    photocraft_color::convert::with_cmyk_space(photocraft_compose::cmyk_space(doc).as_ref(), || {
+        for (q, px) in buf.px.iter().zip(data.chunks_exact_mut(n)) {
+            if q[3] <= 0.0 {
+                // Nothing shows here: a blank pixel, which doesn't count as content.
+                px.fill(0.0);
+                continue;
+            }
+            let was = to_rgba(&fmt, px);
+            crate::pixels::store_rgba(&fmt, px, &was, q);
+        }
+    });
+    out.write_region(area, &data);
+    out.prune();
+    out
+}
+
 /// Pixels of a fill or smart-object layer's content alone (no mask, effects or opacity).
 fn content_pixels(doc: &Document, l: &Layer) -> photocraft_raster::Surface {
     let mut tmp = l.clone();
@@ -898,6 +934,9 @@ fn content_pixels(doc: &Document, l: &Layer) -> photocraft_raster::Surface {
     tmp.clipped = false;
     tmp.visible = true;
     let canvas = doc.bounds();
+    if doc.mode == photocraft_color::ColorMode::Cmyk {
+        return bake_alone(doc, tmp, canvas);
+    }
     let buf = photocraft_compose::render_layer(&tmp, canvas);
     let fmt = doc.pixel_format();
     let n = fmt.channels();

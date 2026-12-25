@@ -1,6 +1,7 @@
 //! Destructive pixel operations on layers (Image → Adjustments, flips, fills).
 
 use photocraft_compose::{Buffer, adjust};
+use photocraft_doc::adjust::ToneSpace;
 use photocraft_doc::{Adjustment, Document, Layer, LayerContent};
 use photocraft_geom::{Rect, TILE_SIZE};
 use photocraft_raster::{Surface, to_rgba};
@@ -266,11 +267,29 @@ fn adjusted_with_transfer(
         let table = adjust::ink_brightness_contrast_lut(*brightness, *contrast, *legacy);
         return adjusted_channels(s, r, selection, |ch| ch.iter_mut().for_each(|v| *v = adjust::ink_through(&table, *v)));
     }
+    // NTMapp: Levels and Curves work on the stored inks (in Lab, with Brightness/Contrast, on the stored L, a and b), as
+    // their adjustment layers do; read back from the screen colour, black ink alone came back as four inks.
+    if let Adjustment::Levels { space: ToneSpace::Cmyk, .. } | Adjustment::Curves { space: ToneSpace::Cmyk, .. } = adj
+        && fmt.mode == mode
+        && mode == photocraft_color::ColorMode::Cmyk
+    {
+        let tables = adjust::tone_luts_depth(adj, Some(fmt.sample));
+        return adjusted_channels(s, r, selection, |ch| ch.iter_mut().zip(&tables).for_each(|(v, table)| *v = adjust::ink_through(table, *v)));
+    }
+    if fmt.mode == mode
+        && mode == photocraft_color::ColorMode::Lab
+        && let Some(op) = adjust::lab_stored_op(adj, Some(fmt.sample))
+    {
+        return adjusted_channels(s, r, selection, |ch| {
+            if let Ok(ch) = ch.try_into() {
+                op(ch);
+            }
+        });
+    }
     let n = fmt.channels();
     let raw = s.read_region(r);
     let mut px = photocraft_raster::scratch::take_cap(raw.len() / n.max(1));
     px.extend(raw.chunks_exact(n).map(|p| to_rgba(&fmt, p)));
-    photocraft_raster::scratch::give(raw);
     let mut buf = Buffer { rect: r, px };
     let orig = buf.clone();
     // 32-bit documents get the float behaviour of an adjustment layer there (Levels doesn't clip);
@@ -283,7 +302,9 @@ fn adjusted_with_transfer(
         _ => None,
     };
     adjust::apply_in(adj, &mut buf, transfer, depth, mode);
-    mix_through_selection(&fmt, r, &orig.px, &buf.px, selection)
+    let out = mix_through_selection(&fmt, r, &raw, &orig.px, &buf.px, selection);
+    photocraft_raster::scratch::give(raw);
+    out
 }
 
 /// [`adjusted`] for an adjustment Photoshop applies to a Lab or CMYK layer's own channels: `op`
@@ -341,31 +362,67 @@ fn adjusted_cmy(s: &Surface, r: Rect, adj: &Adjustment, selection: Option<&Surfa
     raw
 }
 
+/// Whether colours in `fmt` do not survive the way through RGB and back: black ink alone comes back as four inks, and a Lab
+/// colour that the screen can't show as the nearest one that it can.
+fn lossy_through_rgb(fmt: &photocraft_color::PixelFormat) -> bool {
+    matches!(fmt.mode, photocraft_color::ColorMode::Cmyk | photocraft_color::ColorMode::Lab)
+}
+
+/// Writes the straight RGBA `to` into `px`, one pixel's stored samples in `fmt`, which show as `from`.
+// NTMapp: a CMYK or Lab colour that an edit leaves alone (up to the rounding of the way there and back) keeps its samples.
+pub(crate) fn store_rgba(fmt: &photocraft_color::PixelFormat, px: &mut [f32], from: &[f32; 4], to: &[f32; 4]) {
+    if lossy_through_rgb(fmt) && from.iter().zip(to).take(3).all(|(a, b)| (a - b).abs() <= 1e-5) {
+        if let Some(alpha) = px.get_mut(fmt.mode.color_channels()) {
+            *alpha = to[3];
+        }
+        return;
+    }
+    let mut enc = [0.0f32; 8];
+    let n = photocraft_raster::from_rgba_into(fmt, *to, &mut enc);
+    if let (Some(dst), Some(src)) = (px.get_mut(..n), enc.get(..n)) {
+        dst.copy_from_slice(src);
+    }
+}
+
 /// `edited` mixed back over `orig` (straight RGBA over `r`, row-major) by the selection's
-/// coverage, encoded in `fmt`: what a destructive edit writes back through a selection.
+/// coverage, encoded in `fmt`: what a destructive edit writes back through a selection. `stored`
+/// holds the samples `orig` was read from.
+// NTMapp: a pixel that the selection leaves out keeps its stored samples, and partial coverage of a CMYK or Lab one mixes
+// the stored samples: encoded from RGB, a whole CMYK layer changed its inks when a small part of it was adjusted.
 pub(crate) fn mix_through_selection(
     fmt: &photocraft_color::PixelFormat,
     r: Rect,
+    stored: &[f32],
     orig: &[[f32; 4]],
     edited: &[[f32; 4]],
     selection: Option<&Surface>,
 ) -> Vec<f32> {
-    let w = (r.width() as usize).max(1);
-    let mut out = photocraft_raster::scratch::take_cap(orig.len() * fmt.channels());
+    let (w, n) = ((r.width() as usize).max(1), fmt.channels());
+    let native = lossy_through_rgb(fmt);
+    let mut out = photocraft_raster::scratch::take_cap(orig.len() * n);
     // The selection's coverage (channel 0) one row at a time, each of its tiles looked up once
     // per row rather than once per pixel.
     let mut coverage = vec![1.0f32; w];
-    for (j, (edited_row, orig_row)) in edited.chunks(w).zip(orig.chunks(w)).enumerate() {
+    for (j, ((edited_row, orig_row), stored_row)) in edited.chunks(w).zip(orig.chunks(w)).zip(stored.chunks(w * n)).enumerate() {
         if let Some(sel) = selection {
             sel.sample_row_strided(r.y0.saturating_add(j as i32), r.x0, 1, 0, &mut coverage);
         }
-        for ((a, o), k) in edited_row.iter().zip(orig_row).zip(&coverage) {
+        for (((a, o), px), &k) in edited_row.iter().zip(orig_row).zip(stored_row.chunks_exact(n)).zip(&coverage) {
+            let mut enc = [0.0f32; 8];
+            let Some(enc) = enc.get_mut(..n) else { continue };
+            enc.copy_from_slice(px);
             // `o·(1−k) + a·k` keeps the edit exact at full coverage, even over huge 32-bit
             // values whose difference from it would round the edit away (#9483).
-            let mixed: [f32; 4] = std::array::from_fn(|c| o[c] * (1.0 - k) + a[c] * k);
-            let mut enc = [0.0f32; 8];
-            let m = photocraft_raster::from_rgba_into(fmt, mixed, &mut enc);
-            out.extend_from_slice(&enc[..m]);
+            if k > 0.0 && native {
+                store_rgba(fmt, enc, o, a);
+                for (v, s) in enc.iter_mut().zip(px) {
+                    *v = s * (1.0 - k) + *v * k;
+                }
+            } else if k > 0.0 {
+                let mixed: [f32; 4] = std::array::from_fn(|c| o[c] * (1.0 - k) + a[c] * k);
+                photocraft_raster::from_rgba_into(fmt, mixed, enc);
+            }
+            out.extend_from_slice(enc);
         }
     }
     out
