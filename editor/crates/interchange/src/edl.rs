@@ -94,7 +94,7 @@ fn list_rate(text: &str, parsed: &Parsed, opts: &ImportOptions, report: &mut Rep
         (None, Some(rate)) => (rate, "as the sequence that was open"),
         (None, None) => (guess, "the likeliest for its timecodes"),
     };
-    report.info(format!("the EDL does not say its frame rate; it was read at {rate}, {from}. If the cuts are off, import it again and name its rate (`fps`)"));
+    report.info(format!("the EDL does not say its frame rate; assumed {rate}, {from}. If the cuts are off, import it again with a sequence of the right rate open, or give its rate (`fps`)"));
     rate
 }
 
