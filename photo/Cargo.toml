@@ -399,6 +399,7 @@ epaint = { path = "../vendor/epaint" }
 [patch."https://github.com/storytold/craft-libs"]
 craft-layers = { path = "vendor/craft-layers" }
 craft-ui-contract = { path = "vendor/craft-ui-contract" }
+craft-ui-patterns = { path = "vendor/craft-ui-patterns" }
 
 # NTMapp: the Windows printing calls with fixes that are open upstream; vendor/craft-winprint-gdi/README.md says when
 # it goes.
