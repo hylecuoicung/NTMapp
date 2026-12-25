@@ -218,3 +218,61 @@ fn a_raw_edited_while_others_load_is_left_out_of_the_dialog() {
     assert_eq!(docs.len(), 1, "Cancel closes only the raw it showed");
     assert!(Arc::ptr_eq(&docs[0].doc, &edited) && docs[0].is_dirty(), "the edit is still there to save");
 }
+
+#[test]
+fn done_does_not_drop_a_changed_demosaic_method() {
+    let (mut app, dng, dir, raw_path, written) = raw_with_sidecar("done-demosaic", None);
+    let ctx = app.ctx().clone();
+    open_dialog_at(&mut app, &ctx, &dng, &raw_path);
+    let docs = app.session.documents().len();
+    let method = describe(&app)["openingRaw"]["demosaic"].clone();
+    assert_ne!(method, "bilinear");
+    menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"demosaic": "bilinear"}})).unwrap().unwrap();
+    let refused = done(&mut app, &ctx).unwrap_err();
+    assert!(refused.contains("demosaic") && refused.contains("IMG_0100.cr2"), "{refused}");
+    assert!(app.raw.is_some() && app.session.documents().len() == docs, "the raw stays open");
+    assert_eq!(describe(&app)["openingRaw"]["demosaic"], "bilinear");
+    assert!(written.lock().unwrap().is_empty());
+    menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"demosaic": method}})).unwrap().unwrap();
+    assert_eq!(done(&mut app, &ctx).unwrap()["done"], true, "set back, Done closes it");
+    assert!(app.raw.is_none());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// With sidecars ignored an edited raw marked for deletion goes to the trash; when that fails its edits are not lost.
+#[test]
+fn done_trashes_an_edited_raw_with_sidecars_ignored() {
+    for fails in [false, true] {
+        let (mut app, dng, dir, first_path, written) = raw_with_sidecar(if fails { "ignored-trash-fails" } else { "ignored-trash" }, None);
+        let ctx = app.ctx().clone();
+        let second_path = dir.join("IMG_0101.cr2").to_string_lossy().into_owned();
+        std::fs::write(&second_path, &dng).unwrap();
+        app.run("prefs.set", json!({"path": "rawDefaults.ignoreXmpSidecars", "value": true})).unwrap();
+        let moved: Arc<std::sync::Mutex<Vec<String>>> = Default::default();
+        let sink = moved.clone();
+        app.services.trash = Some(Box::new(move |path: &str| {
+            sink.lock().unwrap().push(path.to_string());
+            if fails { Err("the file is in use".to_string()) } else { Ok(()) }
+        }));
+        app.open_file(&first_path, &dng).unwrap();
+        app.open_file(&second_path, &dng).unwrap();
+        filmstrip::open_held(&mut app, &ctx, 0).unwrap();
+        menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"contrast": 20, "markedForDeletion": true}}})).unwrap().unwrap();
+        let first = app.raw_shelf[0].raw.document;
+
+        let reply = done(&mut app, &ctx).unwrap();
+        assert_eq!(moved.lock().unwrap().clone(), vec![first_path.clone()], "{reply}");
+        assert!(written.lock().unwrap().is_empty());
+        if fails {
+            assert_eq!(app.session.documents().iter().map(|st| st.doc.id).collect::<Vec<_>>(), [first], "only the kept raw stays");
+            for _ in 0..3 {
+                frame(&mut app);
+            }
+            assert!(app.raw.is_some(), "the dialog comes back for it");
+            assert_eq!(shown(&app).contrast, 20.0, "with its edits");
+        } else {
+            assert!(app.session.documents().is_empty() && app.raw.is_none());
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

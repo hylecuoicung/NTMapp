@@ -515,9 +515,19 @@ pub(super) fn done(app: &mut PhotocraftApp, settings: &CameraRaw, raw: &RawOpen,
     let others = app.raw_shelf.iter().filter(|held| held.raw.document != raw.document);
     let shown_edited = has_done_edits(raw, Some((settings, original)));
     let held_edited = |held: &HeldRaw| has_done_edits(&held.raw, held.kept.as_ref().map(|(current, original)| (current, original)));
+    let shown = raw.document;
     let ignore = app.session.prefs().raw_defaults.ignore_xmp_sidecars;
-    if ignore && (shown_edited || others.clone().any(held_edited)) {
+    // NTMapp: the edits of a raw marked for deletion don't count, it goes to the trash.
+    if ignore && ((!raw.trash && shown_edited) || others.clone().any(|held| !held.raw.trash && held_edited(held))) {
         app.ui.status = tl!("RAW Defaults is set to ignore sidecars. Choose Open to apply your edits.").to_string();
+        app.ui.status_error = true;
+        return json!({"done": false, "saved": []});
+    }
+    // NTMapp: a sidecar has no place for the demosaic method, so closing the raws would lose the choice.
+    let demosaic_changed = |raw: &RawOpen| raw.demosaic != raw.developed_with;
+    if let Some(raw) = std::iter::once(raw).chain(others.clone().map(|held| &held.raw)).find(|raw| !raw.trash && demosaic_changed(raw)) {
+        let message = tl!("{name}: only Open applies the demosaic method. Choose Open, or set the method back.");
+        app.ui.status = crate::i18n::fmt(message, &[("name", &raw.name)]);
         app.ui.status_error = true;
         return json!({"done": false, "saved": []});
     }
@@ -563,19 +573,37 @@ pub(super) fn done(app: &mut PhotocraftApp, settings: &CameraRaw, raw: &RawOpen,
     };
     app.ui.status_error = saved.is_empty() && (marks_lost || stored.contains(&Stored::Skipped));
     let mut saved: Vec<String> = saved.into_iter().cloned().collect();
-    app.raw_shelf.clear();
+    let mut shelf = std::mem::take(&mut app.raw_shelf);
     let marked: Vec<RawOpen> = raws.iter().filter(|(raw, _, _)| raw.trash).map(|(raw, _, _)| raw.clone()).collect();
     let (trashed, kept) = trash_marked(app, &marked);
     // A raw that stays where it is keeps its settings and marks in its sidecar, so its edits outlive the dialog. When
-    // even that write fails (in a notice), its document stays open.
+    // even that write fails (in a notice), or a sidecar cannot hold its edits, its document stays open.
+    // NTMapp: on the shelf, with its edits, so the dialog comes back for it, as for a raw whose Open failed.
     let mut stay_open = Vec::new();
-    for (raw, p, _) in raws.iter().filter(|(raw, _, _)| kept.iter().any(|k| k.document == raw.document)) {
+    for (raw, p, edited) in raws.iter().filter(|(raw, _, _)| kept.iter().any(|k| k.document == raw.document)) {
         let raw = RawOpen { trash: false, ..raw.clone() };
-        match super::sidecar::store_sidecar(app, &raw, p) {
-            Stored::Written(name) => saved.push(name),
-            Stored::Failed => stay_open.push(raw.document),
-            Stored::Defaults | Stored::Skipped => {}
+        let lost = match super::sidecar::store_sidecar(app, &raw, p) {
+            Stored::Written(name) => {
+                saved.push(name);
+                false
+            }
+            Stored::Failed => true,
+            Stored::Skipped => *edited,
+            Stored::Defaults => false,
+        };
+        if !lost && !demosaic_changed(&raw) {
+            continue;
         }
+        stay_open.push(raw.document);
+        let mut held = match shelf.iter().position(|held| held.raw.document == raw.document) {
+            Some(at) => shelf.remove(at),
+            None => HeldRaw::new(app, raw.clone()),
+        };
+        let started = held.kept.take().map(|(_, started)| started);
+        let started = started.or_else(|| (raw.document == shown).then(|| original.clone()));
+        held.kept = started.map(|started| (p.clone(), started));
+        held.raw = raw;
+        app.raw_shelf.push(held);
     }
     for (raw, _, _) in raws.iter().filter(|(raw, _, _)| !stay_open.contains(&raw.document)) {
         if let Some(index) = super::open::document_index(app, raw.document) {
