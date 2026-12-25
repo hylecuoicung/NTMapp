@@ -2,6 +2,8 @@
 resolver = "3"
 members = ["crates/*", "apps/*", "xtask"]
 default-members = ["crates/*", "apps/photocraft", "apps/photocraft-cli", "xtask"]
+# NTMapp: patched copies of single library crates (see the [patch] of craft-libs below)
+exclude = ["vendor"]
 
 [workspace.package]
 version = "0.24.6"
@@ -385,3 +387,8 @@ eframe = { git = "https://github.com/storytold/egui.git", rev = "c4550042e06a4bb
 egui_demo_lib = { git = "https://github.com/storytold/egui.git", rev = "c4550042e06a4bb43b2c453464b21e247e295dff" }
 egui_inspection = { git = "https://github.com/storytold/egui.git", rev = "c4550042e06a4bb43b2c453464b21e247e295dff" }
 winit = { git = "https://github.com/storytold/winit.git", rev = "3fd7ae64762f82a73b78bd24f453f82c4291067d" }
+
+# NTMapp: the Windows printing calls with fixes that are open upstream; vendor/craft-winprint-gdi/README.md says when
+# it goes.
+[patch."https://github.com/storytold/winprint.rs"]
+craft-winprint-gdi = { path = "vendor/craft-winprint-gdi" }
