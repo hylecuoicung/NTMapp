@@ -101,6 +101,8 @@ pub(super) fn reach(desk: &mut Desk, viewport: ViewportId, subject: &str, first:
     }
     let (screen, panel) = (desk.screen, first.parts[top].shown);
     let left: Vec<String> = lost.iter().map(Part::title).collect();
+    // A number field with the keyboard takes the wheel wherever the pointer is, and it counts then.
+    desk.leave_field();
     for down in WHEEL_AT {
         let at = panel.center_top() + vec2(0.0, down * panel.height());
         for step in [vec2(0.0, WHEEL), vec2(0.0, -WHEEL)] {
@@ -146,6 +148,8 @@ fn holder<'a>(look: &'a Look, top: usize, text: &Text) -> Option<&'a Part> {
 pub(super) fn texts(desk: &Desk, viewport: ViewportId, subject: &str, look: &Look, top: usize, panel: Rect, report: &mut Report) {
     let texts = desk.texts(viewport, panel);
     let in_field = |text: &Text| look.under(top, text.shown.center()).is_some_and(Part::is_field);
+    // Where a view that scrolls ends in a control, its text ends there, too: whether it can be scrolled to is asked apart.
+    let at_the_end = |text: &Text| look.under(top, text.shown.center()).is_some_and(|part| part.is_control() && !part.whole());
     // A shortened text ends in "…" where the name of its part goes on; "Browse…" is the whole name.
     let shortened = |text: &Text| text.words.ends_with('…') && !look.parts.iter().any(|part| part.name.trim() == text.words);
     for (at, text) in texts.iter().enumerate() {
@@ -160,7 +164,7 @@ pub(super) fn texts(desk: &Desk, viewport: ViewportId, subject: &str, look: &Loo
                 &format!("the text \"{words}\" needs a height of {needs:.0} points, its place at {} has {has:.0}", place(part.laid)),
             );
         }
-        if text.cut() && !in_field(text) {
+        if text.cut() && !in_field(text) && !at_the_end(text) {
             report.fault(subject, &desk.screen, &format!("the text \"{words}\" is cut off: written at {}, in view {}", place(text.laid), place(text.shown)));
         } else if shortened(text) && !in_field(text) {
             report.note(subject, &desk.screen, &format!("the text \"{words}\" is shortened at {}", place(text.laid)));

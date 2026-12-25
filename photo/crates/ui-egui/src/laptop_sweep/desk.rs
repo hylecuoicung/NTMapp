@@ -564,6 +564,16 @@ impl Desk {
         self.frames(1);
     }
 
+    /// Takes the keyboard away from what has it.
+    pub(super) fn leave_field(&mut self) {
+        self.ctx().memory_mut(|memory| {
+            if let Some(id) = memory.focused() {
+                memory.surrender_focus(id);
+            }
+        });
+        self.frames(1);
+    }
+
     /// Brings `node` into view as the keyboard does: it gets the focus, and the area it stands in scrolls to it.
     pub(super) fn reveal(&mut self, viewport: ViewportId, node: NodeId) {
         for action in [Action::Focus, Action::ScrollIntoView] {

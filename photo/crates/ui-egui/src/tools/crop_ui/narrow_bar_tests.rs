@@ -25,6 +25,7 @@ fn app() -> App {
     h
 }
 
+/// The part of `button` that is in view.
 fn place(h: &App, button: &str) -> Rect {
     h.get_by_role_and_label(Role::Button, button).rect()
 }
@@ -36,7 +37,7 @@ fn the_last_crop_options_can_be_scrolled_to_in_a_narrow_window() {
     let mut h = app();
     let end = place(&h, "Search for tools, help, and more").min.x;
     let reset = place(&h, RESET);
-    assert!(reset.max.x > end, "the window has no room for all the options: {reset:?} and {end}");
+    assert!(reset.width() < 1.0, "the window has no room for all the options: {reset:?} and {end}");
     assert!((reset.center().y - place(&h, "Home").center().y).abs() < 1.0, "the options stand on the line of the bar");
     h.event(Event::PointerMoved(pos2(530.0, 50.0)));
     for _ in 0..20 {
@@ -51,5 +52,5 @@ fn the_last_crop_options_can_be_scrolled_to_in_a_narrow_window() {
     }
     h.run_steps(10);
     let reset = place(&h, RESET);
-    assert!(reset.min.x > 0.0 && reset.max.x < end, "a sideways scroll brings the last one into view: {reset:?} and {end}");
+    assert!(reset.width() > 16.0 && reset.min.x > 0.0 && reset.max.x < end, "a sideways scroll brings the last one into view: {reset:?} and {end}");
 }
