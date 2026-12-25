@@ -5,6 +5,7 @@
 
 use crate::support::{Drive, Launch, builder, demo_session, driver, in_browser_dir};
 use egui::Key;
+use egui::accesskit::Role;
 use egui_kittest::kittest::{By, NodeT as _, Queryable as _};
 use serde_json::json;
 
@@ -66,6 +67,93 @@ fn a_clicked_box_in_a_row_leaves_enter_and_escape_to_its_dialog() {
         assert!(!d.has("mediaBrowser.columns.ok"), "one {key:?} closes the dialog");
         assert_eq!(d.app().session.prefs.media_browser.columns != before, kept, "{key:?}");
     }
+}
+
+/// A list takes the first Escape to end its selection.
+#[test]
+fn escape_is_cancel_after_a_click_on_a_row_of_a_list() {
+    let mut d = Driver::demo();
+    d.exec("graphics.newText", json!({"text": "Title"}));
+    d.menu("file.replaceFonts");
+    let rows = |d: &Driver, chosen: bool| -> Vec<egui::Pos2> {
+        let row = By::new().predicate(move |node| {
+            let kind = matches!(node.role(), Role::Row | Role::ListItem | Role::ListBoxOption);
+            let in_dialog = std::iter::successors(node.parent(), |node| node.parent()).any(|node| node.role() == Role::Dialog);
+            kind && in_dialog && (!chosen || node.is_selected() == Some(true))
+        });
+        d.harness.query_all(row).map(|node| node.rect().center()).collect()
+    };
+    let chosen = rows(&d, false).into_iter().any(|at| {
+        d.ok("ui.click", json!({"x": at.x, "y": at.y}));
+        d.frames(2);
+        !rows(&d, true).is_empty()
+    });
+    assert!(chosen, "premise: a click chooses a font of the list");
+    d.tap(Key::Escape);
+    assert!(!d.has("replaceFonts.ok"), "one Escape is Cancel");
+}
+
+/// The hex field keeps Enter for its digits; in a dialog it is OK too, once they are a colour.
+#[test]
+fn enter_in_the_hex_field_of_a_colour_is_ok() {
+    let mut d = Driver::demo();
+    let clip = d.app().session.active_sequence().unwrap().video_tracks[0].items[0].id;
+    d.exec("timeline.select", json!({"clips": [clip.0]}));
+    let rows = [
+        ("file.newColorMatte", Some("colorMatte.color"), "formColor.hex", "#102030"),
+        ("colors.addCustomColor", None, "labelColor.hex", "#203040"),
+        ("colors.manageColors", Some("palette.add"), "paletteColor.hex", "#304050"),
+        ("app.settings.labels", Some("settings.labels.colors.rose.color"), "settings.color.picker.hex", "#405060"),
+    ];
+    for (command, button, field, color) in rows {
+        d.menu(command);
+        if let Some(button) = button {
+            d.click(button);
+        }
+        d.retype(field, "12");
+        d.tap(Key::Enter);
+        assert!(d.has(field), "{field}: digits that are no colour are still there to be completed");
+        d.retype(field, color);
+        d.tap(Key::Enter);
+        assert!(!d.has(field), "{field}: one Enter is OK");
+        // the form, list or window the colour was for
+        d.tap(Key::Escape);
+    }
+    let color = |hex| filmcraft_project::HexColor::parse(hex).unwrap();
+    assert_eq!(d.app().session.active_sequence().unwrap().find_item(clip).unwrap().1.custom_label_color, Some(color("#203040")), "with the typed colour");
+    assert!(d.app().session.project.custom_colors.contains(&color("#304050")), "and the project has the one of its list");
+}
+
+/// The popover of the mixer has an OK as a dialog has: Enter is that, and hides no track.
+#[test]
+fn enter_is_ok_in_show_or_hide_tracks() {
+    let mut d = Driver::demo();
+    for clicked in [None, Some("mixer.showHide.A1")] {
+        d.menu("mixer.showHideTracks");
+        if let Some(id) = clicked {
+            d.click(id);
+        }
+        let hidden = d.app().ui.mixer_hidden.clone();
+        assert_eq!(hidden.len(), usize::from(clicked.is_some()), "premise: a click on its box hides a track");
+        d.tap(Key::Enter);
+        assert!(!d.has("mixer.showHide.ok"), "one Enter is OK after a click on {clicked:?}");
+        assert_eq!(d.app().ui.mixer_hidden, hidden);
+    }
+}
+
+/// A field of a popup keeps the first Escape for what was typed in it.
+#[test]
+fn escape_in_the_duration_closes_the_settings_of_a_transition() {
+    let mut d = Driver::demo();
+    let first = |d: &mut Driver| d.app().session.active_sequence().unwrap().video_tracks[0].transitions[0].clone();
+    let before = first(&mut d);
+    let [x, y, width, height] = d.expect_rect(&format!("timeline.transition.{}", before.id.0));
+    d.ok("ui.click", json!({"x": x + width / 2.0, "y": y + height / 2.0, "button": "right"}));
+    d.frames(4);
+    d.retype("timeline.transitionSettings.duration", "00:00:00:06");
+    d.tap(Key::Escape);
+    assert!(!d.has("timeline.transitionSettings.duration"), "one Escape closes them");
+    assert_eq!(first(&mut d).duration, before.duration, "and the transition is as it was");
 }
 
 /// A control that Tab went to is pressed by Enter as ever.

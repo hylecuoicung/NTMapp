@@ -13,6 +13,7 @@ use craft::ui::list::{List, ListRow};
 use craft::ui::popover::Popover;
 use craft::ui::primitives::IconSpec;
 use craft::ui::primitives::Wrap;
+use craft::ui::runtime::focus::Initial;
 use craft::ui::runtime::keys::pass_events;
 use craft::ui::runtime::overlay::CloseReason;
 use craft::ui::style::TypeRole;
@@ -123,7 +124,9 @@ pub fn quick_export(app: &mut FilmcraftApp, ui: &mut egui::Ui, opener: &egui::Re
         .overlay(|overlay| overlay.place(Place::anchored(Anchor::Response, Side::Below, Align::End)))
         .least_width(LeastWidth::Popover)
         .max_width(LeastWidth::Popover)
-        // NTMapp: Enter is its Export, as it runs the default button of every dialog
+        // NTMapp: Enter is its Export, as it runs the default button of every dialog. Its first control, which had the
+        // keys when it opened, is Close.
+        .initial_focus(Initial::Default)
         .close_on_enter(!busy);
     let shown = popover.show(ui, |ui, _| {
         Row::new().fill_width().align(RowAlign::SpaceBetween).show(ui, |ui, _| {
@@ -186,6 +189,7 @@ pub fn quick_export(app: &mut FilmcraftApp, ui: &mut egui::Ui, opener: &egui::Re
                 .variant(craft::ui::buttons::PILL_ACCEPT)
                 .least_width(craft::ui::contract::LeastWidth::Points(88))
                 .automation_key("quickExport.go")
+                .default_stop()
                 .show(ui)
                 .clicked();
         });

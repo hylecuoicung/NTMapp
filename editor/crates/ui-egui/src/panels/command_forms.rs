@@ -326,10 +326,13 @@ impl StackDialog for ColorEditor {
             .automation_key("formColor")
             .buttons([FooterButton::new(tl!("Cancel"), DialogRole::Cancel).key("cancel"), FooterButton::new(tl!("OK"), DialogRole::Accept).key("ok")])
             .close_on_enter(true)
-            .show(ui, |ui, _| {
-                let output = color_picker::show(ui, "formColor", &mut self.value, None, self.layout);
+            .show(ui, |ui, cx| {
+                let (output, entered) = color_picker::show_in_dialog(ui, "formColor", &mut self.value, self.layout);
                 if let Some(event) = ColorEditorEvent::of(&output, self.value) {
                     self.event = Some(event);
+                }
+                if entered {
+                    cx.request_close_as(craft::ui::runtime::overlay::CloseReason::Enter);
                 }
             });
         shown.output.result(|| self.value.color)

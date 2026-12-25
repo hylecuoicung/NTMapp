@@ -12,6 +12,7 @@
 //! `.cancel`.
 
 use craft::behavior::Axis;
+use craft::behavior::ScopeKind;
 use craft::behavior::dock::SplitSize;
 use craft::behavior::{EditEvent, Mixed};
 use craft::timeline::{
@@ -129,8 +130,13 @@ pub(super) fn popup(app: &mut FilmcraftApp, ui: &mut egui::Ui, id: TransitionId,
     let mut open = true;
     let popover = Popover::new(tl!("Transition settings"), Bind::bound(&mut open))
         .automation_key("timeline.transitionSettings")
-        .overlay(|overlay| overlay.anchor(anchor.clone()))
-        // NTMapp: the duration field, first in the popup, would take the focus and with it the first Escape.
+        // NTMapp: one Escape closes it, as it closes a dialog, also from the duration field. A field in a popup keeps the
+        // first one for itself, so this one, first in the popup, does not have the focus from the start either.
+        .overlay(|mut overlay| {
+            overlay.focus.kind = ScopeKind::Dialog;
+            overlay.focus = overlay.focus.holds_edits(true);
+            overlay.anchor(anchor.clone())
+        })
         .initial_focus(Initial::Control)
         .least_width(LeastWidth::Popover);
     let _ = popover.show(ui, |ui, _| {

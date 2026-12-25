@@ -152,6 +152,7 @@ impl StackDialog for PaletteManagerDialog {
         };
         let mut edit = None;
         let mut remove = None;
+        let mut entered = false;
         // The row a press on its Edit or Remove button picked this pass.
         let (edit_at, remove_at) = (Cell::new(None), Cell::new(None));
         // Half-typed hex digits hold Save off, as production's Save waited for a colour.
@@ -185,7 +186,8 @@ impl StackDialog for PaletteManagerDialog {
                     if let Some(error) = &self.panel_error {
                         Text::new(tlf!("System color picker unavailable: {error}", error)).tone(Tone::Bad).automation_key("palette.panelError").show(ui);
                     }
-                    let picker = color_picker::show(ui, "paletteColor", &mut self.color, None, self.layout);
+                    let (picker, enter) = color_picker::show_in_dialog(ui, "paletteColor", &mut self.color, self.layout);
+                    entered |= enter;
                     if !picker.events.is_empty() {
                         self.edited = true;
                         self.error = None;
@@ -248,7 +250,7 @@ impl StackDialog for PaletteManagerDialog {
         if let Some(color) = remove {
             self.action = Some(Action::Remove(color));
         }
-        match (was_editing, shown.output.picked) {
+        match (was_editing, shown.output.picked.or(entered.then_some(0))) {
             (true, Some(0)) if self.action.is_none() && parsed.get() => {
                 self.action = Some(Action::Save { old: self.old, color: color_picker::ColorDraft { color: self.color }.value(), name: self.name.clone() });
             }

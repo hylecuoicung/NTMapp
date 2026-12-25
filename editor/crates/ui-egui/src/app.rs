@@ -552,7 +552,7 @@ impl eframe::App for FilmcraftApp {
         crate::job_dialog::hold_keyboard(self, ctx, raw_input);
         self.let_go_of_keys(ctx, &raw_input.events);
         // NTMapp: and before the pass gives them to a control
-        dialog_keys::release_clicked(ctx, &raw_input.events);
+        dialog_keys::release_clicked(ctx, &raw_input.events, self.ui.mixer_show_hide_open || self.ui.export.quick_open);
         crate::framework::note_press_suffix(ctx, &raw_input.events);
         crate::framework::note_escape(ctx, &raw_input.events);
     }
