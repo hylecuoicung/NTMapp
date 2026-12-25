@@ -13,6 +13,9 @@ use craft::ui::list::{List, ListRow};
 use craft::ui::popover::Popover;
 use craft::ui::primitives::IconSpec;
 use craft::ui::primitives::Wrap;
+use craft::ui::runtime::focus::Initial;
+use craft::ui::runtime::keys::pass_events;
+use craft::ui::runtime::overlay::CloseReason;
 use craft::ui::style::TypeRole;
 use craft::ui::text::TextField;
 use std::borrow::Cow;
@@ -112,6 +115,7 @@ pub fn quick_export(app: &mut FilmcraftApp, ui: &mut egui::Ui, opener: &egui::Re
     let mut close = false;
     let mut typed = None;
     let mut chosen = None;
+    let entered = pass_events(ui.ctx()).iter().any(|(_, event)| matches!(event, egui::Event::Key { key: egui::Key::Enter, pressed: true, .. }));
     // Production's popover is one fixed width (`size.popover_max`): a long folder elides inside it.
     let popover = Popover::new(tl!("Quick Export"), Bind::bound(&mut app.ui.export.quick_open))
         .automation_key("quickExport")
@@ -119,8 +123,12 @@ pub fn quick_export(app: &mut FilmcraftApp, ui: &mut egui::Ui, opener: &egui::Re
         // Production hangs it under the header's export button with its right edge at the button's.
         .overlay(|overlay| overlay.place(Place::anchored(Anchor::Response, Side::Below, Align::End)))
         .least_width(LeastWidth::Popover)
-        .max_width(LeastWidth::Popover);
-    let _ = popover.show(ui, |ui, _| {
+        .max_width(LeastWidth::Popover)
+        // NTMapp: Enter is its Export, as it runs the default button of every dialog. Its first control, which had the
+        // keys when it opened, is Close.
+        .initial_focus(Initial::Default)
+        .close_on_enter(!busy);
+    let shown = popover.show(ui, |ui, _| {
         Row::new().fill_width().align(RowAlign::SpaceBetween).show(ui, |ui, _| {
             Text::new(tl!("Quick Export")).role(TypeRole::Title).show(ui);
             close = Button::new(tl!("Close")).automation_key("quickExport.close").show(ui).clicked();
@@ -165,21 +173,29 @@ pub fn quick_export(app: &mut FilmcraftApp, ui: &mut egui::Ui, opener: &egui::Re
                     _ => {}
                 },
                 CollectionEvent::Picked { key, .. } => chosen = Some(key),
+                // NTMapp: Enter on the clicked preset is its Export too; a double click only chooses
+                CollectionEvent::Activate(key) => {
+                    chosen = Some(key);
+                    go |= entered;
+                }
                 _ => {}
             }
         }
         Text::new(tlf!("Estimated file size: {size}", size = est.as_deref().unwrap_or("–"))).shade(Shade::Muted).show(ui);
         Row::new().fill_width().align(RowAlign::End).show(ui, |ui, _| {
             // Production's Export was a round-ended accent pill, 88 points across.
-            go = Button::new(tl!("Export"))
+            let export = Button::new(tl!("Export"))
                 .enabled(!busy)
                 .variant(craft::ui::buttons::PILL_ACCEPT)
                 .least_width(craft::ui::contract::LeastWidth::Points(88))
                 .automation_key("quickExport.go")
-                .show(ui)
-                .clicked();
+                .default_stop()
+                .show(ui);
+            crate::app::dialog_keys::popover_ok(&export);
+            go |= export.clicked();
         });
     });
+    go |= shown.output.closed == Some(CloseReason::Enter);
     if let Some(name) = typed {
         app.ui.export.quick_path =
             if name.contains(['/', '\\']) { name } else { std::path::Path::new(&folder).join(name.trim()).to_string_lossy().to_string() };

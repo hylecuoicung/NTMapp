@@ -182,14 +182,18 @@ impl StackDialog for AddCustomColorDialog {
         let dialog = Dialog::new(tl!("Add Custom Color"))
             .automation_key(key)
             .buttons(buttons)
+            // NTMapp: Enter adds the colour, as it runs the default button of every dialog
+            .close_on_enter(true)
             .initial_focus(craft::ui::runtime::focus::Initial::Keep)
             .refusal(move || reason.clone());
+        let mut entered = false;
         let shown = craft::ui::runtime::env::with_env(ui, plain_modal, |ui| {
             dialog.show(ui, |ui, _| {
                 if let Some(error) = &self.panel_error {
                     Text::new(tlf!("System color picker unavailable: {error}", error)).tone(Tone::Bad).automation_key(format!("{key}.panelError")).show(ui);
                 }
-                let picker = color_picker::show(ui, key, &mut self.color, None, self.layout);
+                let (picker, enter) = color_picker::show_in_dialog(ui, key, &mut self.color, self.layout);
+                entered |= enter;
                 if !picker.events.is_empty() {
                     self.held.clear_refusal();
                 }
@@ -198,7 +202,7 @@ impl StackDialog for AddCustomColorDialog {
                 }
             })
         });
-        if shown.output.picked == Some(0) && !self.held.is_waiting() {
+        if (entered || shown.output.picked == Some(0)) && !self.held.is_waiting() {
             self.held.file(self.hex());
         }
         shown.output.result(|| self.hex())

@@ -6,6 +6,7 @@ use craft::ui::choice::Checkbox;
 use craft::ui::contract::{Bind, Props as _, Show as _, ShowContainer as _};
 use craft::ui::layout_components::Row;
 use craft::ui::popover::Popover;
+use craft::ui::runtime::focus::Initial;
 use serde_json::{Value, json};
 
 use crate::FilmcraftApp;
@@ -36,26 +37,31 @@ pub(crate) fn popover(app: &mut FilmcraftApp, ui: &mut egui::Ui, opener: &egui::
         .unwrap_or_default();
     let ui_state = &mut app.ui;
     let mut done = false;
-    let _ = Popover::new(tl!("Show/Hide Tracks"), Bind::bound(&mut ui_state.mixer_show_hide_open)).automation_key("mixer.showHide").opened_by(opener).show(
-        ui,
-        |ui, _| {
-            for (id, label, name) in &rows {
-                let mut visible = !ui_state.mixer_hidden.contains(id);
-                Checkbox::new(Bind::bound(&mut visible)).label(format!("{label}  {name}")).automation_key(format!("mixer.showHide.{label}")).show(ui);
-                if visible {
-                    ui_state.mixer_hidden.retain(|hidden| hidden != id);
-                } else if !ui_state.mixer_hidden.contains(id) {
-                    ui_state.mixer_hidden.push(*id);
-                }
+    let popover = Popover::new(tl!("Show/Hide Tracks"), Bind::bound(&mut ui_state.mixer_show_hide_open))
+        .automation_key("mixer.showHide")
+        .opened_by(opener)
+        // NTMapp: Enter is its OK, as in a dialog; the first box, which had the keys when it opened, hid its track
+        .initial_focus(Initial::Default)
+        .close_on_enter(true);
+    let _ = popover.show(ui, |ui, _| {
+        for (id, label, name) in &rows {
+            let mut visible = !ui_state.mixer_hidden.contains(id);
+            Checkbox::new(Bind::bound(&mut visible)).label(format!("{label}  {name}")).automation_key(format!("mixer.showHide.{label}")).show(ui);
+            if visible {
+                ui_state.mixer_hidden.retain(|hidden| hidden != id);
+            } else if !ui_state.mixer_hidden.contains(id) {
+                ui_state.mixer_hidden.push(*id);
             }
-            Row::new().show(ui, |ui, _| {
-                if Button::new(tl!("Show All")).automation_key("mixer.showHide.all").show(ui).clicked() {
-                    ui_state.mixer_hidden.clear();
-                }
-                done = Button::new(tl!("OK")).automation_key("mixer.showHide.ok").show(ui).clicked();
-            });
-        },
-    );
+        }
+        Row::new().show(ui, |ui, _| {
+            if Button::new(tl!("Show All")).automation_key("mixer.showHide.all").show(ui).clicked() {
+                ui_state.mixer_hidden.clear();
+            }
+            let ok = Button::new(tl!("OK")).automation_key("mixer.showHide.ok").default_stop().show(ui);
+            crate::app::dialog_keys::popover_ok(&ok);
+            done = ok.clicked();
+        });
+    });
     if done {
         ui_state.mixer_show_hide_open = false;
     }

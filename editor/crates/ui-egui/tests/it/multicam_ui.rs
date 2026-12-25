@@ -381,7 +381,7 @@ fn synchronize_says_how_many_clips_it_left_in_place() {
 }
 
 /// 20 colour-matte cameras in a multi-camera source sequence, edited into "Cut".
-fn many_angle_session() -> (Session, u64) {
+pub(super) fn many_angle_session() -> (Session, u64) {
     let (mut s, _) = session_empty();
     let mut items = Vec::new();
     for k in 0..20u32 {

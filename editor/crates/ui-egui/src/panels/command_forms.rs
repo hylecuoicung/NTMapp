@@ -1,8 +1,8 @@
 //! The one held-OK loop of every hosted form dialog.
 
-use craft::ui::contract::LeastWidth;
+use craft::ui::contract::{LeastWidth, Props as _};
 use craft::ui::dialog::{Dialog, DialogResult, PromptChoice, StackDialog, StandardPrompt};
-use craft::ui::patterns::form_dialogs::{HostedParamDialog, ParamResult};
+use craft::ui::patterns::form_dialogs::{HostedParamDialog, Param, ParamResult};
 use serde_json::{Value, json};
 
 use crate::FilmcraftApp;
@@ -19,6 +19,13 @@ pub(crate) const MENU_DIALOG: LeastWidth = LeastWidth::Points(404);
 /// A form dialog at least `width` wide, as production's window of that dialog stood: `ParamDialog::shaped`'s shape.
 pub(crate) fn width<'a>(width: LeastWidth) -> impl FnOnce(Dialog<'a>) -> Dialog<'a> {
     move |dialog| dialog.least_width(width)
+}
+
+/// NTMapp: `row`, a stacked radio row, with each of `options` drawn before the field that stands beside it. The library
+/// shows the button and the label of such an option in the pass that only measures them, so the field stood there alone;
+/// an option with a description, here an empty one, is drawn another way.
+pub(crate) fn beside_fields(row: Param, options: &[&str]) -> Param {
+    options.iter().fold(row, |row, option| row.option_description(*option, ""))
 }
 
 /// What a form's owner answers to the form's OK.
@@ -315,11 +322,17 @@ impl StackDialog for ColorEditor {
         use craft::ui::sections::{DialogRole, FooterButton};
         let shown = Dialog::new(self.title.clone())
             .opened(Bind::bound(&mut self.open))
-            .buttons([FooterButton::new(tl!("Cancel"), DialogRole::Cancel), FooterButton::new(tl!("OK"), DialogRole::Accept)])
-            .show(ui, |ui, _| {
-                let output = color_picker::show(ui, "formColor", &mut self.value, None, self.layout);
+            // NTMapp: keys for its answers, and Enter is its OK, as in every dialog
+            .automation_key("formColor")
+            .buttons([FooterButton::new(tl!("Cancel"), DialogRole::Cancel).key("cancel"), FooterButton::new(tl!("OK"), DialogRole::Accept).key("ok")])
+            .close_on_enter(true)
+            .show(ui, |ui, cx| {
+                let (output, entered) = color_picker::show_in_dialog(ui, "formColor", &mut self.value, self.layout);
                 if let Some(event) = ColorEditorEvent::of(&output, self.value) {
                     self.event = Some(event);
+                }
+                if entered {
+                    cx.request_close_as(craft::ui::runtime::overlay::CloseReason::Enter);
                 }
             });
         shown.output.result(|| self.value.color)

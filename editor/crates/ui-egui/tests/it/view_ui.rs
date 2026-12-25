@@ -166,6 +166,19 @@ fn the_monitors_zoom_bar_stands_clear_of_the_ruler() {
     }
 }
 
+/// NTMapp: a monitor's time bar keeps the view it is given. It wrote its own back in every pass, and as the Source monitor's
+/// had read one by then, every frame was laid out twice while a clip was open there.
+#[test]
+fn a_frame_is_laid_out_once_with_a_clip_in_the_source_monitor() {
+    let mut d = Driver::demo();
+    let item = d.app().session.project.items.values().find(|i| i.name == "Ocean_Sunset.mp4").map(|i| i.id.0).expect("a video clip in the demo");
+    d.exec("source.open", json!({"item": item}));
+    d.frames(20);
+    let before = d.harness.ctx.cumulative_pass_nr();
+    d.frames(5);
+    assert_eq!(d.harness.ctx.cumulative_pass_nr() - before, 5, "passes in 5 frames");
+}
+
 #[test]
 fn time_zoom_bar_zooms_and_scrolls_the_monitor_ruler() {
     let mut d = Driver::demo();

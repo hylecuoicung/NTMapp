@@ -32,6 +32,12 @@ and for every craft-libs crate that uses it. The folder is excluded from the wor
   `f9fa1467f3` and `6fd80b8926`): a clip edge that the XML leaves to a transition (`-1`) comes from
   that transition. Clips between two transitions were skipped, and a clip after one got a wrong
   in-point or speed. Changes to `src/fcpxml.rs` up to that commit are not here.
+- `src/ui/timecode.rs` and `src/ui/markers/dialog.rs`, ours (craft-libs has nothing like it yet):
+  Enter in a time field of a dialog takes the typed time and presses the dialog's default button.
+  Set Transition Duration and Marker Properties needed two of them, as the first one only left the
+  field.
+- `src/ui/clips.rs`, ours: the host's content can end a clip's name early (`ClipFace::name_end`), so
+  that the editor's "fx" at the end of the name's line and a long name don't lie over each other.
 - `src/fcp7.rs`, ours, for the exchange with Premiere Pro (`tests/it/premiere_exchange.rs` of the
   editor's interchange crate covers them):
   - a retimed clip's `in`, `out` and keyframes count the frames of the clip as it plays, those of a clip

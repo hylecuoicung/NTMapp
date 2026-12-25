@@ -12,6 +12,7 @@ use filmcraft_time::TimeDisplay;
 use serde_json::json;
 
 use crate::FilmcraftApp;
+use crate::dock::PanelKind;
 use crate::i18n::t;
 
 /// The display format of the active sequence (Timecode without one). The monitors, the Timeline
@@ -20,13 +21,18 @@ pub fn current(app: &FilmcraftApp) -> TimeDisplay {
     app.session.active_sequence().map(|q| q.settings.display).unwrap_or_default()
 }
 
-/// The context menu of the current-time field `field`, whose automation id is `key`: the display
-/// formats. Nothing without an active sequence, whose setting this is.
-pub fn menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, field: &egui::Response, key: &str) {
+/// The context menu of the current-time field `field` in `panel`, whose automation id is `key`: the
+/// display formats. Nothing without an active sequence, whose setting this is.
+pub fn menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, field: &egui::Response, key: &str, panel: PanelKind) {
     if app.session.active_sequence().is_none() {
         return;
     }
     let open = Menu::context(tl!("Display Format"), field).show(ui, |ui, _| rows(app, ui, key)).inner.is_some();
+    if open {
+        // NTMapp: this panel is in use now, as after a click in it. The field lets go of the focus below, so nothing
+        // else tells: Space went on playing the Source monitor when a clip had been opened there last.
+        app.ui.focused = panel;
+    }
     leave_untyped(ui, field, open);
 }
 

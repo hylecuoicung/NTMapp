@@ -51,7 +51,17 @@ fn install_host(ctx: &Context, files: Arc<dyn craft::host::Files>) {
         Host::builder(AppInfo { id: "filmcraft", name: ntm_brand::editor::PRODUCT, version: env!("CARGO_PKG_VERSION") })
             .icon_png(include_bytes!("../../../assets/app-icon/hicolor/128x128/apps/ai.storyteller.filmcraft.png"))
             .files(files)
+            .commands(Arc::new(CommandNames))
             .install(ctx);
+    }
+}
+
+/// NTMapp: the commands' names in Keyboard Shortcuts, with this build's product in them as in the menus.
+struct CommandNames;
+
+impl craft::host::Commands for CommandNames {
+    fn label(&self, _: &str, english: &str) -> String {
+        crate::i18n::named(english).into_owned()
     }
 }
 

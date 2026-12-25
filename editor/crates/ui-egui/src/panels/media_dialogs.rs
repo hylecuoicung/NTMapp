@@ -349,6 +349,22 @@ impl super::command_forms::FormOwner for ProjectManagerForm {
 const LINK_KEY: &str = "linkMedia";
 /// Rows the missing-media table and the candidate list show before they scroll.
 const LINK_ROWS: u16 = 6;
+/// The height of one of those rows, and that of the dialog without its two lists: a message under them and the room the
+/// window keeps around the dialog are in it.
+const LINK_ROW: f32 = 28.0;
+const LINK_REST: f32 = 336.0;
+/// Production's preview box beside the candidates was 192 by 108 points.
+const LINK_PREVIEW: (u16, u16) = (192, 108);
+
+/// NTMapp: the rows each of the two lists shows in a window `height` points high. With six in each, the files a search
+/// found lay over Locate… and Link on a laptop's screen: this dialog's body does not scroll, its lists do.
+fn link_rows(height: f32) -> u16 {
+    let fits = |rows: &u16| {
+        let list = f32::from(*rows) * LINK_ROW;
+        list + list.max(f32::from(LINK_PREVIEW.1)) <= height - LINK_REST
+    };
+    (2..=LINK_ROWS).rev().find(fits).unwrap_or(2)
+}
 
 /// The relink a Locate pick answers: the params with the item, and the path picked. The pick's continuation fills it;
 /// [`poll_link_media`] takes it.
@@ -419,7 +435,7 @@ fn link_words(rows: usize) -> RelinkWords {
 }
 
 impl LinkMedia {
-    fn new(rows: Vec<RelinkRow<u64>>, skipped: Vec<u64>, app: &FilmcraftApp) -> Self {
+    fn new(rows: Vec<RelinkRow<u64>>, skipped: Vec<u64>, rows_shown: u16, app: &FilmcraftApp) -> Self {
         let options = RelinkOptions::default()
             .flow(RelinkFlow::Host)
             .app_criterion(RelinkCriterion::new("fileName", tl!("File Name"), true))
@@ -432,9 +448,8 @@ impl LinkMedia {
             .relink_others(true)
             .exact_names(true)
             .search_line(RelinkSearchLine::Single)
-            .rows_shown(LINK_ROWS)
-            // Production's preview box was 192 by 108 points.
-            .preview_size(192, 108);
+            .rows_shown(rows_shown)
+            .preview_size(LINK_PREVIEW.0, LINK_PREVIEW.1);
         let preview = FileThumbSource::new(Arc::new(FramePreview { media: Arc::clone(&app.session.media), services: Arc::clone(&app.session.services) }), None);
         let counted = rows.len();
         let dialog = RelinkDialog::new(rows, Arc::new(EngineReads), options).automation_key(LINK_KEY).words(link_words(counted)).preview(preview);
@@ -610,7 +625,7 @@ pub(crate) fn open_link_media(app: &mut FilmcraftApp, ctx: &egui::Context, skipp
     if rows.is_empty() {
         return false;
     }
-    let dialog = LinkMedia::new(rows, skipped, app);
+    let dialog = LinkMedia::new(rows, skipped, link_rows(ctx.content_rect().height()), app);
     // An open dialog stays as it is.
     let _ = super::dialogs::host(ctx).with(|h| h.open_unless_open_in(ctx, dialog).ok());
     true

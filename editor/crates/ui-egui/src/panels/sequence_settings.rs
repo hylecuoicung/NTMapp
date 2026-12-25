@@ -435,6 +435,8 @@ fn make_form(app: &mut FilmcraftApp, ctx: &egui::Context, cur: SequenceSettings,
             // a short ratio to a decimal. Keep the fields and footer still during typing.
             .shaped(command_forms::width(craft::ui::contract::LeastWidth::Points(560)))
             .tabs(tabs)
+            // NTMapp: a page taller than a laptop's window scrolls above Cancel and OK; a tabbed form otherwise grows past it
+            .collection_body(false)
             .values(Bind::bound(fields))
     });
     // The menu route answers for the opener; a refused open leaves nothing to show.

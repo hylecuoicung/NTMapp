@@ -119,7 +119,8 @@ fn sync_params(kind: &str, name: &str, names: &[String], selected: usize) -> Vec
     rows.push(Param::read_only_text("clips", "", note).full_width());
     // Production's framed group: the title in the frame, the options at its edge, the offset inside it.
     rows.push(Param::framed(tl!("Synchronize Point")));
-    rows.push(Param::new("method", tl!("Synchronize Point"), ParamKind::radio(options(&methods()), Some("audio".into()))).stacked_options());
+    let method = Param::new("method", tl!("Synchronize Point"), ParamKind::radio(options(&methods()), Some("audio".into()))).stacked_options();
+    rows.push(command_forms::beside_fields(method, &["timecode", "marker"]));
     // Production's Ignore Hours and marker field stand right after their options' labels.
     rows.push(
         Param::new("ignoreHours", tl!("Ignore Hours"), ParamKind::bool(false)).enabled_when("method", "timecode").under_option("timecode").beside_previous(),

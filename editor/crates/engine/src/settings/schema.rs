@@ -137,6 +137,11 @@ const BIN_OPEN: &[(&str, &str)] = &[("openInPlace", "Open in place"), ("openNewT
 
 const PROJECT_OPEN: &[(&str, &str)] = &[("openNewTab", "Open new tab"), ("openNewWindow", "Open in new window")];
 
+/// NTMapp: the keys that change what a double-click opens, as the keyboards of this system name them.
+const WITH_CTRL: &str = if cfg!(target_os = "macos") { "+ Cmd" } else { "+ Ctrl" };
+
+const WITH_ALT: &str = if cfg!(target_os = "macos") { "+ Opt" } else { "+ Alt" };
+
 const THEMES: &[(&str, &str)] = &[("darkest", "Darkest"), ("dark", "Dark"), ("light", "Light")];
 
 pub const APPEARANCE_MODES: &[(&str, &str)] = &[("auto", "Sync with system"), ("dark", "Dark"), ("light", "Light")];
@@ -268,15 +273,15 @@ pub(super) static CATEGORIES: &[Category] = &[
                 "Bins",
                 &[
                     f("general.binsDoubleClick", "Double-click", Kind::Choice(BIN_OPEN), false),
-                    f("general.binsCmdDoubleClick", "+ Cmd", Kind::Choice(BIN_OPEN), false),
-                    f("general.binsOptDoubleClick", "+ Opt", Kind::Choice(BIN_OPEN), false),
+                    f("general.binsCmdDoubleClick", WITH_CTRL, Kind::Choice(BIN_OPEN), false),
+                    f("general.binsOptDoubleClick", WITH_ALT, Kind::Choice(BIN_OPEN), false),
                 ],
             ),
             Row::Group(
                 "Projects",
                 &[
                     f("general.projectsDoubleClick", "Double-click", Kind::Choice(PROJECT_OPEN), false),
-                    f("general.projectsOptDoubleClick", "+ Opt", Kind::Choice(PROJECT_OPEN), false),
+                    f("general.projectsOptDoubleClick", WITH_ALT, Kind::Choice(PROJECT_OPEN), false),
                 ],
             ),
             b("general.showEventIndicator", "Show Event Indicator", false),
@@ -312,7 +317,8 @@ pub(super) static CATEGORIES: &[Category] = &[
         title: "Audio",
         columns: Columns::Stacked,
         rows: &[
-            f("audio.automatchTime", "Automatch Time", float(0.0, 30.0, 3, "seconds"), true),
+            // NTMapp: "seconds" and "milliseconds" were cut in the number fields of this page.
+            f("audio.automatchTime", "Automatch Time", float(0.0, 30.0, 3, "s"), true),
             f("audio.mixdownType", "5.1 Mixdown Type", Kind::Choice(MIXDOWN), true),
             f("audio.largeVolumeAdjustment", "Large Volume Adjustment", float(0.0, 96.0, 0, "dB"), true),
             b("audio.sumToMonoInSource", "Sum multichannel outputs to mono in Source Monitor", false),
@@ -329,7 +335,7 @@ pub(super) static CATEGORIES: &[Category] = &[
                 &[
                     b("audio.linearKeyframeThinning", "Linear keyframe thinning", true),
                     b("audio.minimumTimeIntervalThinning", "Minimum time interval thinning", true),
-                    sub("audio.minimumTimeMs", "Minimum time", int(1.0, 10_000.0, "milliseconds"), "audio.minimumTimeIntervalThinning", true),
+                    sub("audio.minimumTimeMs", "Minimum time", int(1.0, 10_000.0, "ms"), "audio.minimumTimeIntervalThinning", true),
                 ],
             ),
             Row::Group("Render Edit in Audition files to:", &[f("audio.editInAuditionLocation", "Location", Kind::Choice(AUDITION), false)]),
@@ -621,7 +627,8 @@ pub(super) static CATEGORIES: &[Category] = &[
         columns: Columns::Stacked,
         rows: &[
             f("trim.largeTrimOffset", "Large Trim Offset", int(1.0, 1000.0, "frames"), true),
-            f("trim.largeTrimOffsetAudio", "", int(1.0, 100_000.0, "Audio Time Units"), false),
+            // NTMapp: the unit is the row's name, as it was cut in the number field.
+            f("trim.largeTrimOffsetAudio", "Audio Time Units", int(1.0, 100_000.0, ""), false),
             b("trim.selectionToolRollRipple", "Allow Selection tool to choose Roll and Ripple trims without modifier key", true),
             b("trim.toolChangesTrimType", "Allow current tool to change trim type of previously selected edit point", false),
             b("trim.shiftOverlappingClips", "Shift clips that overlap trim point during ripple trimming", false),

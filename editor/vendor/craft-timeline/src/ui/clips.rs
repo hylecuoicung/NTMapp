@@ -4,6 +4,7 @@
 //! its `update`, and paints the lane in its `paint`. The row's value is the [`ClipEdit`] the lane's drags edit, so a
 //! drag is the row's one gesture.
 
+use std::cell::Cell;
 use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 
@@ -331,6 +332,9 @@ pub struct ClipFace {
     /// The picture's width at the zoom the view settled at before the ease that runs ([`TimeAxis::settled_scale`]): its
     /// width now while no zoom eases. [`eased_thumbnail_tiles`] lays tiles out at it.
     pub settled_width: f32,
+    /// NTMapp: where the clip's name has to end, which is drawn after the content: content that writes something at the
+    /// end of the name band sets it to where that starts.
+    pub name_end: Cell<f32>,
 }
 
 type ClipContentFn<'a> = Rc<dyn Fn(&ContentPainterCx<'_>, &ClipFace, Rect, &ClipInfo<'_>) + 'a>;
@@ -1503,7 +1507,9 @@ impl<'a> ClipLane<'a> {
                 // one a pad in from the clip's top, in the rest of its height.
                 let room = if look.video {
                     let band = face.name_band;
-                    Rect::from_min_max(pos2(body.left() + look.pad, band.top()), pos2(body.right() - look.pad, band.bottom()))
+                    // NTMapp: a mark of the content at the end of the band stays clear of the name.
+                    let end = body.right().min(face.name_end.get());
+                    Rect::from_min_max(pos2(body.left() + look.pad, band.top()), pos2(end - look.pad, band.bottom()))
                 } else {
                     Rect::from_min_max(pos2(body.left() + look.pad, body.top() + look.pad), pos2(body.right() - look.pad, body.bottom()))
                 };
@@ -1917,13 +1923,14 @@ impl Lane<'_> {
         let scale = self.axis.settled_scale();
         let band = self.name_band;
         let top_band = |of: Rect| Rect::from_min_max(of.min, pos2(of.max.x, (of.top() + band).min(of.bottom())));
+        let name_end = Cell::new(whole.right());
         if self.splits(whole.height()) {
             let name_band = top_band(whole);
             let picture = Rect::from_min_max(pos2(whole.left(), name_band.bottom()), whole.max);
-            ClipFace { fill, name_band, picture, settled_width: picture.width() * scale }
+            ClipFace { fill, name_band, picture, settled_width: picture.width() * scale, name_end }
         } else {
             let picture = whole.shrink(hairline);
-            ClipFace { fill, name_band: top_band(picture), picture, settled_width: picture.width() * scale }
+            ClipFace { fill, name_band: top_band(picture), picture, settled_width: picture.width() * scale, name_end }
         }
     }
 
