@@ -4854,7 +4854,7 @@ fn mark(s: &mut Session, p: &Value, is_in: bool) -> Result<Value> {
 /// or the start of the sequence.
 fn set_work_area_point(s: &mut Session, p: &Value, is_in: bool) -> Result<Value> {
     let cmd = if is_in { "sequence.setWorkAreaIn" } else { "sequence.setWorkAreaOut" };
-    let t = sequence_time_p(s, p, "", cmd)?.unwrap_or(s.playhead());
+    let t = sequence_frame_p(s, p, "", cmd)?.unwrap_or(s.playhead());
     let fd = s.sequence_rate().frame_duration();
     let seq = s.active_sequence().ok_or(EngineError::NoSequence)?;
     let (start, end) = seq.work_area.map(|w| (w.start, w.end())).unwrap_or((Tick::ZERO, seq.duration()));
