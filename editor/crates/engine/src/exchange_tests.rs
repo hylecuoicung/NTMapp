@@ -110,7 +110,13 @@ fn the_export_for_premiere_writes_the_captions_beside_the_xml() {
 
     s.execute("captions.add", json!({"text": "Xin chào", "seconds": 0.5, "durationSeconds": 1.0})).unwrap();
     std::fs::write(d.join("cut.srt"), "written by hand").unwrap();
+    s.drain_events();
     let r = export(&mut s);
+    // the menus show no answer of a command: its notes are in the Events panel, and a message says so
+    let toasts =
+        s.drain_events().into_iter().filter(|e| matches!(e, crate::Event::Toast { error: false, message } if message.starts_with("cut.xml: "))).count();
+    assert_eq!(toasts, 1);
+    assert!(s.log.entries.iter().any(|e| e.message.starts_with("cut.xml: ") && e.message.contains("cut (2).srt")), "{r}");
     let file = text(&d.join("cut (2).srt"));
     assert_eq!(r["captions"], json!([file]), "{r}");
     assert_eq!(std::fs::read_to_string(d.join("cut.srt")).unwrap(), "written by hand");
