@@ -503,6 +503,11 @@ pub type CapsLockFn = Box<dyn FnMut() -> bool>;
 pub type WindowFrameFn = Box<dyn FnMut()>;
 
 /// Corrects the window state eframe has just put in its storage, given whether the window was maximized in Standard
+// NTMapp:
+/// Told each frame why the session must not end yet, for the OS to show (`None` once it may). Returns whether the OS
+/// asked to end it since the last call, which it then holds back (see [`Services::session_end`]).
+pub type SessionEndFn = Box<dyn FnMut(Option<&str>) -> bool>;
+
 /// Screen Mode. Called on each of eframe's saves.
 pub type SaveWindowFn = Box<dyn FnMut(&mut dyn eframe::Storage, bool)>;
 
@@ -673,6 +678,9 @@ pub struct Services {
     /// decorated or the platform needs no fixing.
     pub window_frame: Option<WindowFrameFn>,
     /// Keeps full screen out of the saved window state, so every launch opens in Standard Screen Mode's window
+    /// NTMapp: holds a Windows shutdown, restart or sign-out back while work is unsaved or being saved, so the app can
+    /// ask about it first (see `session_end`). `None` where the platform quits the app itself or tells it nothing.
+    pub session_end: Option<SessionEndFn>,
     /// (desktop, #19901). `None` where eframe saves no window.
     pub save_window: Option<SaveWindowFn>,
     /// Physical right mouse button or pen barrel button currently down.
