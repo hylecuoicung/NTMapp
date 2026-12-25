@@ -1663,6 +1663,12 @@ pub fn focus_in_scope(ctx: &Context, scope: Id) -> Option<bool> {
     Some(with(ctx, |state| state.within(rec.scope, scope)))
 }
 
+/// NTMapp: the default stop that the pass which ran last registered in `scope`: of a dialog, the button Enter is for,
+/// while that is enabled. An app gives it the keyboard in a dialog of the library that leaves Enter unanswered.
+pub fn default_stop_in(ctx: &Context, scope: Id) -> Option<Id> {
+    with(ctx, |state| state.stops.iter().find(|rec| rec.stop.default && state.within(rec.scope, scope)).map(|rec| rec.stop.id))
+}
+
 /// Whether the focused stop's innermost layer-like scope (groups and panes skipped) is a dialog whose Escape closes it
 /// and which is the top layer, so the dialog's own Escape rule decides this pass's Escape. A text field holding a
 /// draft there passes Escape on: one Escape cancels the dialog and its typing goes with it, as Word's dialogs do. A

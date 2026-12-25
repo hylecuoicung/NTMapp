@@ -126,6 +126,21 @@ fn save_format_dialog_reorders_both_lists_and_done_is_the_only_commit() {
     assert_eq!(h.state().session.prefs().save_formats.disabled, ["gif", "bmp"], "Escape discards Restore Defaults");
 }
 
+/// NTMapp: Enter is Done, right after a click on a format too.
+#[test]
+fn enter_is_done_after_a_click_on_a_format() {
+    let mut h = app_harness(PhotocraftApp::new(Session::new(), crate::Services::default()));
+    open(&mut h);
+    button(&mut h, "Clear Formats");
+    let cleared = draft(&h);
+    h.get_by_label("PSD Document").click();
+    h.run_steps(3);
+    h.key_press(Key::Enter);
+    h.run_steps(4);
+    assert!(h.query_by_role_and_label(Role::List, "Save Dialog File Format Options").is_none(), "one Enter closes the dialog");
+    assert_eq!(h.state().session.prefs().save_formats, cleared, "and keeps what was changed in it");
+}
+
 #[test]
 fn keyboard_buttons_move_a_selected_format_and_clear_keeps_both_required_formats() {
     let mut h = app_harness(PhotocraftApp::new(Session::new(), crate::Services::default()));

@@ -91,9 +91,15 @@ fn scrolled(app: &mut PhotocraftApp, ui: &mut egui::Ui, body: fn(&mut Photocraft
 /// The least body height of a group other than Layers and Brushes.
 const LEAST: f32 = 50.0;
 
+/// NTMapp: the least body height of the Layers group. The panel's own controls take about 134 points of it. The 156 it got
+/// in a window 560 points high (a 1366 × 768 screen at 125 %) left less than one row for the layers; this leaves two.
+const LAYERS_LEAST: f32 = 200.0;
+
 // Group heights exclude the tab strip. The dock fills each column with its last open group, which asks for its `fill`:
 // Layers wants room for about ten rows at 900 points (#147).
-const COLOR_HEIGHTS: DockHeights = DockHeights::new(160.0).compact(100.0).fill(LEAST);
+// NTMapp: Color gave way down to 100; in a window 560 points high its number fields and the search row of Swatches, which
+// shares its place, were cut off at the bottom then.
+const COLOR_HEIGHTS: DockHeights = DockHeights::new(160.0).compact(126.0).fill(LEAST);
 const PROPERTIES_HEIGHTS: DockHeights = DockHeights::new(220.0).compact(130.0).fill(LEAST);
 const CHARACTER_HEIGHTS: DockHeights = DockHeights::new(240.0).compact(130.0).fill(LEAST);
 const NAVIGATOR_HEIGHTS: DockHeights = DockHeights::new(180.0).compact(110.0).fill(LEAST);
@@ -183,7 +189,7 @@ pub(crate) static PANELS: &[PanelEntry] = &[
         rows: super::layers_panel_ui::panel_rows,
         states: super::layers_panel_ui::source_states,
         run: super::layers_panel_ui::run_fired,
-        ..panel("layers", || tl!("Layers").to_string(), "layers", 110.0, super::layers::layers)
+        ..panel("layers", || tl!("Layers").to_string(), "layers", LAYERS_LEAST, super::layers::layers)
     },
     PanelEntry {
         rows: super::channels_panel::panel_rows,

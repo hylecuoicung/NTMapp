@@ -1,4 +1,4 @@
-//! Edit › Fade's Opacity (#13811): whole percents 0 to 100, a field with `%` over a slider. Typed text is read without
+//! Edit › Fade's Opacity (#13811): whole percents 0 to 100, a field with `%` beside a slider. Typed text is read without
 //! its dot, as the reference application reads it (`12.3` is 123, `0.4` is 4); a typed value past the range becomes
 //! the closest end and, once the field is left, raises the range alert. Text that isn't a number keeps the value. A
 //! slider drag, an arrow key, the wheel or an accessibility set-value is not typed text: it moves by whole percents
@@ -7,7 +7,7 @@
 use craft::behavior::NumberCodec;
 use craft::ui::contract::{Bind, Show as _};
 use craft::ui::dialog::Alert;
-use craft::ui::form::SliderField;
+use craft::ui::form::{SliderField, SliderFieldLayout};
 use craft::ui::patterns::form_dialogs::Param;
 use craft::ui::runtime::env::{Env, Label};
 use craft::ui::text::RangeAlert;
@@ -29,7 +29,9 @@ pub(crate) fn param(label: Label) -> Param {
     Param::custom(KEY, label.clone(), move |ui, fields, cx| {
         let value = fields.number(KEY).filter(|v| v.is_finite()).unwrap_or(DEFAULT).round().clamp(0.0, 100.0);
         let codec = NumberCodec::new(Env::of(ui).units().reader(None), 0).parse_with(read_typed);
-        let shown = SliderField::new(label.clone(), Bind::given(value).reset(DEFAULT), 0.0..=100.0).number_codec(codec).step(1.0).unit("%").show(ui);
+        let slider = SliderField::new(label.clone(), Bind::given(value).reset(DEFAULT), 0.0..=100.0).number_codec(codec).step(1.0).unit("%");
+        // NTMapp: beside the slider, as in every other dialog; over it the field wrote its name a second time.
+        let shown = slider.layout(SliderFieldLayout::Inline).show(ui);
         if let Some(alert) = shown.out_of_range.clone() {
             ui.ctx().data_mut(|d| d.insert_temp(alert_id(), Some((alert, Env::of(ui)))));
             // The Enter that left the field raises the alert and does not also confirm Fade: the dialog stays open

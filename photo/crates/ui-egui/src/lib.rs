@@ -116,6 +116,7 @@ mod paint_test_support;
 
 mod app;
 mod input;
+mod pending_keys;
 mod prefs;
 mod services;
 mod smart_objects_edit_contents_hint;
@@ -909,6 +910,10 @@ mod stroke_frames_tests;
 
 #[cfg(test)]
 mod screenshot_tests;
+
+#[cfg(test)]
+#[cfg(not(target_arch = "wasm32"))]
+mod laptop_sweep;
 
 /// Helpers shared by the tests of more than one module.
 #[cfg(test)]

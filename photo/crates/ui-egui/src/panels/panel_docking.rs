@@ -104,20 +104,58 @@ pub(crate) fn show_panel(app: &mut PhotocraftApp, id: &str, show: Option<bool>) 
     let show = show.unwrap_or_else(|| !is_front(app, panel));
     if app.ui.docking.layout().opens_in_flyout(&owned) {
         app.ui.flyout = show.then_some(owned);
+        widen_brush_settings(app);
         return Ok(show);
     }
     if !show && !is_shown(app, panel) {
         return Ok(false);
     }
-    let action = if show { Action::open(owned.clone(), None) } else { Action::close(owned.clone()) };
+    let opens = show && !is_shown(app, panel);
+    let mut actions = vec![if show { Action::open(owned.clone(), None) } else { Action::close(owned.clone()) }];
     // During the dock pass `apply` only queues the action, so the workspace it makes tells where the panel opens.
-    let (next, _) = planned(app, std::slice::from_ref(&action))?;
-    apply(app, vec![action])?;
+    let (next, _) = planned(app, &actions)?;
+    if let Some(rect) = moved_inside(app, next.layout(), &owned).filter(|_| opens) {
+        actions.push(Action::move_floating(owned.clone(), rect));
+        // A locked workspace moves no window, but a hidden panel opens in one anywhere.
+        if check(app, &actions).is_err() {
+            actions = vec![Action::float(owned.clone(), rect)];
+        }
+    }
+    apply(app, actions)?;
     // A panel that opened into a column of icons shows in its flyout.
     if show && next.layout().opens_in_flyout(&owned) {
         app.ui.flyout = Some(owned);
+        widen_brush_settings(app);
     }
     Ok(show)
+}
+
+/// NTMapp: where `panel` goes in the main window when it opens in a window of its own that would reach out of it. The
+/// default places ([`registry::preset`]) are measured in a window 1440 points wide: on a laptop Notes opened beside the
+/// screen and the Measurement Log below it, where nobody could get at them. A window that has a place on the desktop
+/// keeps it: the dock fits that one to the monitors.
+fn moved_inside(app: &PhotocraftApp, next: &Layout<String>, panel: &String) -> Option<egui::Rect> {
+    let PanelPlace::Floating { window, .. } = next.place(panel)? else { return None };
+    let window = next.floating.get(window).filter(|window| window.native.is_none())?;
+    let room = app.ctx().input_for(egui::ViewportId::ROOT, |input| input.content_rect());
+    let size = window.rect.size().min(room.size());
+    let inside = egui::Rect::from_min_size(window.rect.min.min(room.max - size).max(room.min), size);
+    (room.is_positive() && inside != window.rect).then_some(inside)
+}
+
+/// NTMapp: how wide Brush Settings opens beside its icon. In the width of the column of panels, which a flyout takes by
+/// itself, the names of its sliders had room for one letter.
+const BRUSH_SETTINGS_WIDTH: f32 = 400.0;
+
+/// Gives the flyout of Brush Settings its width, where it is open and has none of its own yet.
+fn widen_brush_settings(app: &mut PhotocraftApp) {
+    let panel = TRANSIENT_PANEL.to_owned();
+    let layout = app.ui.docking.layout();
+    let unset = layout.place(&panel).and_then(|place| layout.group(&place)).is_some_and(|group| group.flyout_width.is_none());
+    if unset && app.ui.flyout.as_ref() == Some(&panel) {
+        // The panel is there, so nothing refuses it.
+        let _ = apply(app, vec![Action::resize_flyout_width(panel, Some(BRUSH_SETTINGS_WIDTH))]);
+    }
 }
 
 /// Applies `actions` to the workspace in order, all or none, under the lock: every change of the workspace from the
@@ -1306,6 +1344,9 @@ pub(crate) mod probe {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod small_screen_tests;
 
 #[cfg(test)]
 #[path = "tool_presets_default_width_tests.rs"]

@@ -11,6 +11,7 @@
 use photocraft_engine::actions_cmds::ActionsExt;
 use std::collections::{BTreeMap, BTreeSet};
 
+use craft::behavior::ColumnWidth;
 use craft::keymap::import::kys;
 use craft::keymap::{Binding, Builtins, CommandRef, ImportOptions, Keymap, NoneDefined, Overrides, Profiles, Scopes, reserved};
 use craft::menu::Row;
@@ -19,9 +20,10 @@ use craft::menu::shortcuts::{
 };
 use craft::theme::Srgba;
 use craft::ui::choice::Checkbox;
-use craft::ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _};
+use craft::ui::contract::{Bind, Entry, Lazy, Props as _, Show as _, ShowContainer as _, Sizing};
 use craft::ui::display::Text;
-use craft::ui::layout_components::Row as LayoutRow;
+use craft::ui::layout::empty_cell;
+use craft::ui::layout_components::Grid;
 use craft::ui::pickers::Select;
 use craft::ui::runtime::env::{Env, with_env};
 use craft::ui::runtime::windows;
@@ -194,6 +196,8 @@ fn options() -> Options {
         o.match_case = true;
         o.undo = UndoButtons::Toggle;
         o.cell_edit = CellEdit::Pending;
+        // NTMapp: Enter is OK, as in every dialog. In a cell it accepts the pressed key, and on a row it begins a change.
+        o.enter_is_ok = true;
         o.pending_note = Some(Box::new(|_, binding| action_key_note(binding)));
         o.instructions = Some(
             tl!("To change a shortcut: choose the set to change, or make a copy with New Set. Click the command's shortcut, press the keys, then press Accept or Enter. OK saves the set.")
@@ -396,6 +400,9 @@ fn menus_tab<'a>(rows: &'a [Row], draft: &'a mut MenusDraft) -> DialogTab<'a> {
     DialogTab::new("menus", tl!("Menus").to_string(), move |ui| menus_body(ui, rows, &mut *draft))
 }
 
+/// The Menus tab's columns: the item, its Visible box and its colour.
+const MENU_COLUMNS: &[ColumnWidth] = &[ColumnWidth::fill(3.0), ColumnWidth::fill(1.0), ColumnWidth::fill(2.0)];
+
 /// The Menus tab's body; true when the draft changed. `rows` are the menu items before the
 /// customization, so a hidden item is listed here to be shown again.
 fn menus_body(ui: &mut egui::Ui, rows: &[Row], draft: &mut MenusDraft) -> bool {
@@ -405,16 +412,18 @@ fn menus_body(ui: &mut egui::Ui, rows: &[Row], draft: &mut MenusDraft) -> bool {
     }
     let items: Vec<&Row> = rows.iter().filter(|row| row.label != "---").collect();
     let colors = menu_color_entries();
-    let height = ui.spacing().interact_size.y;
+    let height = Env::of(ui).tokens.tokens().size.control.md;
     // PLAN: the framework `Table` draws a value in each cell and cannot hold a Checkbox or a Select, so the rows are laid out by hand.
-    egui::ScrollArea::vertical().auto_shrink([false, false]).show_rows(ui, height, items.len(), |ui, range| {
-        for row in &items[range] {
-            let id = row.command.id.as_str();
+    // NTMapp: the dialog scrolls the tab's body itself. A scroll area of the tab's own in it had no end: it drew every row in
+    // every frame, which made the dialog slow, and the end of the list was blank. A `Lazy` row is drawn only in view.
+    for (at, row) in items.into_iter().enumerate() {
+        let id = row.command.id.as_str();
+        Lazy::new(("menu item", at), height).show(ui, |ui| {
             with_env(
                 ui,
                 |set| set.id_salt = Some(egui::Id::unique(id)),
                 |ui| {
-                    LayoutRow::new().show(ui, |ui, _| {
+                    Grid::new(MENU_COLUMNS).sizing(Sizing::FillWidth).show(ui, |ui, _| {
                         Text::new(format!("{} › {}", row.path.join(" › "), row.label)).show(ui);
                         // Items that can't be hidden (File › Close, Save…, Edit › Menus…) have no visibility
                         // control at all, as in the reference application (#5096, #14335).
@@ -430,6 +439,8 @@ fn menus_body(ui: &mut egui::Ui, rows: &[Row], draft: &mut MenusDraft) -> bool {
                                 }
                                 None => {}
                             }
+                        } else {
+                            empty_cell(ui);
                         }
                         let current = draft.colors.get(id).map_or("none", String::as_str).to_owned();
                         let current = MENU_COLORS.iter().copied().find(|c| *c == current).unwrap_or("none");
@@ -444,8 +455,8 @@ fn menus_body(ui: &mut egui::Ui, rows: &[Row], draft: &mut MenusDraft) -> bool {
                     });
                 },
             );
-        }
-    });
+        });
+    }
     *draft != before
 }
 

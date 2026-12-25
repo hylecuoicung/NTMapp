@@ -80,8 +80,12 @@ pub(crate) fn open_io(app: &mut PhotocraftApp) -> DialogId {
 }
 
 /// Reads what the preset dialogs did since the last pass and runs it.
-pub(crate) fn take(app: &mut PhotocraftApp, _ctx: &egui::Context) {
+pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
     take_manager(app);
+    // NTMapp: Enter is Done in the Preset Manager, after a click on one of its lists too.
+    if crate::dialogs::list_keys::enter_left::<Manager>(app, ctx) {
+        app.framework.dialogs.confirm::<Manager>(ctx);
+    }
 }
 
 /// Export/Import Presets as a family of the parameter dialogs: OK runs the export or import.

@@ -22,6 +22,7 @@ use crate::retouch_ui::bar::history::{BrushToggle, brush_angle, brush_toggle};
 use paint::PaintMode;
 
 pub(crate) mod fill;
+mod full_length;
 mod navigate;
 mod paint;
 pub(crate) mod selection;
@@ -273,10 +274,10 @@ fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         return;
     }
     match tool {
-        Tool::Crop => crate::crop_ui::bar::bar(app, ui),
+        Tool::Crop => full_length::show(ui, |ui| crate::crop_ui::bar::bar(app, ui)),
         Tool::PerspectiveCrop => crate::perspective_crop_ui::options(app, ui),
         Tool::Gradient => crate::gradient_ui::bar(app, ui),
-        tool if is_type_tool(tool) => crate::type_tool::options_bar(app, ui),
+        tool if is_type_tool(tool) => full_length::show(ui, |ui| crate::type_tool::options_bar(app, ui)),
         _ => {}
     }
     let _ = paint::members(app, ui, tool) || selection::members(app, ui, tool);

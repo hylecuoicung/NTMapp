@@ -43,6 +43,10 @@ revisions of craft-libs.
   the options bar.
 - `src/contract/mod.rs`, in place of craft-libs #10619 (which changes craft-ui-widgets): Enter on a
   check box or a radio button of a dialog presses OK; Space still switches it.
+- `src/runtime/focus.rs`, our own (`default_stop_in`): the app can ask which button of a dialog Enter is
+  for. RAW Develop's own windows (Save Options, Synchronize and Copy Edit Settings, in craft-imaging)
+  are made without `close_on_enter(true)`, so Enter ran RAW Develop's Open behind them. Not needed any
+  more once they have it: `Holder::Inner` in the app's `dialogs/list_keys.rs` goes with it.
 
 ## When the folder can go
 

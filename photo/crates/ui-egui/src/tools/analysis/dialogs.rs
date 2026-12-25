@@ -220,8 +220,8 @@ fn scale_ruler_note(ui: &mut egui::Ui, canvas: Option<egui::Id>) {
         }
         Icon::new(IconSpec::svg(IconId::new("info"))).show(ui);
         let note = tl!("The Ruler tool has been activated while this dialog is open. You may use it to measure the pixel length for use in your scale.");
-        let sample: String = note.chars().take(READOUT_CHARS).collect();
-        Text::new(note).sample(Label::from(sample)).show(ui);
+        // NTMapp: a text with a `sample` is given the height of one line, and this one wraps.
+        Text::new(note).show(ui);
     });
 }
 

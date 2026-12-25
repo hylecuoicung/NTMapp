@@ -97,6 +97,20 @@ fn empty_or_blank_brush_preset_name_does_nothing_and_keeps_the_dialog() {
     }
 }
 
+/// NTMapp: the dialog opens with a name, so OK defines the brush at once, and the next one is counted on from it.
+#[test]
+fn an_untouched_brush_preset_dialog_defines_brushes_under_counted_names() {
+    let mut app = app();
+    let mut names = Vec::new();
+    for _ in 0..2 {
+        let id = open(&mut app, "edit.defineBrushPreset");
+        crate::dialogs::testing::confirm(&mut app, id).unwrap();
+        assert!(!still_open(&app, id));
+        names.push(app.session.tools.current_preset.clone().expect("the new preset is the current brush"));
+    }
+    assert_eq!(names, ["Sampled Brush 1", "Sampled Brush 2"]);
+}
+
 #[test]
 fn named_brush_preset_defines_and_a_long_name_is_accepted() {
     let mut app = app();

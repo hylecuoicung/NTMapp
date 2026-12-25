@@ -98,6 +98,9 @@ pub fn invoke(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, params: &V
 
 // ------------------------------------------------------------------ the window
 
+/// NTMapp: what `window_fit` calls the window by.
+pub(super) const WINDOW: &str = "photocraft.preferences";
+
 /// The edits Apply or OK made, as the `values` of `prefs.set` and the paths `prefs.reset` takes.
 type Edits = (Value, Vec<String>);
 
@@ -256,6 +259,12 @@ pub fn window_open(app: &PhotocraftApp) -> bool {
     app.framework.dialogs.is_open::<PrefsDialog>()
 }
 
+/// NTMapp: whether the Preferences window is the dialog in front, with no prompt of its own over it.
+pub(crate) fn window_in_front(app: &PhotocraftApp) -> bool {
+    let dialogs = &app.framework.dialogs;
+    dialogs.get::<PrefsDialog>().is_some_and(|window| dialogs.stack().top() == Some(window.id()))
+}
+
 /// The open draft the canvas reads for grid and slice display. Guides stay tied to the saved settings.
 pub(crate) fn overlay_preview(app: &PhotocraftApp) -> Option<GuidesGridAndSlices> {
     app.framework.dialogs.get::<PrefsDialog>()?.doc.as_ref()?.draft().get("guidesGridAndSlices")
@@ -368,6 +377,9 @@ pub(crate) fn feed(app: &mut PhotocraftApp) {
 /// Carries the window's requests out after a host pass: the answer it ended with, the edits Apply filed, the colour
 /// picker its swatch asked for and the picker's answer. A window that is gone takes its picker with it.
 pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
+    // NTMapp: with its title bar the window is taller than a laptop's screen, and the end of a long page lay under the
+    // taskbar.
+    crate::dialogs::window_fit::run(ctx, WINDOW, window_open(app));
     let (mut batches, mut range_alert) = match app.framework.dialogs.take::<PrefsDialog>() {
         Some(DialogResult::Ok(PrefsAnswer(edits, range_alert))) => (edits, range_alert),
         _ => (Vec::new(), None),

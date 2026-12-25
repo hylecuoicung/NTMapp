@@ -113,9 +113,13 @@ impl PhotocraftApp {
         crate::icons::register();
         // NTMapp: the keypad's Enter commits the type being edited in a floated window too.
         crate::type_tool::keypad_enter::before_runtime(ctx);
+        // NTMapp: Escape in a dialog's list is the dialog's, in every window (`dialogs::list_keys`).
+        crate::dialogs::list_keys::before_runtime(ctx);
         theme::install_runtime(ctx, frame, settings, windows);
         egui_extras::install_image_loaders(ctx);
         theme::apply(ctx, &theme);
+        // NTMapp: Enter in a dialog's list is the dialog's (`dialogs::list_keys`).
+        crate::dialogs::list_keys::install(ctx);
         // egui's own ⌘+ / ⌘- / ⌘0 scale the whole interface; PhotoCraft zooms the canvas instead
         // (shortcuts.rs), like Photoshop.
         ctx.options_mut(|o| o.zoom_with_keyboard = false);
