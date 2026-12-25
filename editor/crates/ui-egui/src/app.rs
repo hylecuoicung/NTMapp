@@ -137,6 +137,7 @@ impl FilmcraftApp {
             #[cfg(test)]
             test_now: None,
             loudness: None,
+            loudness_of: None,
             status_seen: (String::new(), 0.0),
             monitor_inexact: false,
             monitor_asked: HashMap::new(),

@@ -420,6 +420,8 @@ pub struct FilmcraftApp {
     test_now: Option<f64>,
     /// BS.1770 loudness of the programme as it plays, and the next sample position to feed.
     pub(crate) loudness: Option<(filmcraft_audio_dsp::LoudnessMeter, i64)>,
+    /// NTMapp: the sequence that reading is of.
+    pub(crate) loudness_of: Option<filmcraft_project::ItemId>,
     /// Status message last shown and when it first appeared (messages expire after a few seconds).
     status_seen: (String, f64),
     /// A paused monitor drew a stand-in (nearest cached) picture last frame: its exact frame is

@@ -84,6 +84,11 @@ pub(crate) fn feed_loudness(app: &mut FilmcraftApp) {
         return;
     }
     app.session.previews.live.set_wants_loudness(true);
+    // NTMapp: another sequence that plays from about the same place is no pause
+    if app.loudness_of != app.session.state.active_sequence {
+        app.loudness_of = app.session.state.active_sequence;
+        app.loudness = None;
+    }
     let Some(seq) = app.session.active_sequence() else { return };
     // When desktop playback is driven by the background audio-mix thread, consume the stereo blocks
     // it already mixed instead of decoding and mixing the sequence a second time on the UI thread.
@@ -240,6 +245,14 @@ mod tests {
         assert!((meter.true_peak_dbtp() - whole.true_peak_dbtp()).abs() < 1e-6, "the loud second still counts");
 
         // playing the quiet part again after a seek reads that part alone
+        play(&mut app, 2.0, 3.0);
+        let (meter, _) = app.loudness.as_ref().expect("a reading");
+        assert!(meter.true_peak_dbtp() < whole.true_peak_dbtp() - 10.0, "{}", meter.true_peak_dbtp());
+
+        // and so does another sequence that plays from where this one was paused
+        play(&mut app, 0.0, 2.2);
+        app.session.execute("file.newSequence", json!({"name": "Other"})).unwrap();
+        app.session.prefs.timeline.return_to_beginning = false; // it is empty: its end is its start
         play(&mut app, 2.0, 3.0);
         let (meter, _) = app.loudness.as_ref().expect("a reading");
         assert!(meter.true_peak_dbtp() < whole.true_peak_dbtp() - 10.0, "{}", meter.true_peak_dbtp());
