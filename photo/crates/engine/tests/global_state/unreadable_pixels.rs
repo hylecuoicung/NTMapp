@@ -97,7 +97,7 @@ impl Spilled {
     fn mend(&mut self) {
         self.repair();
         let doc = &self.session.active().unwrap().doc;
-        for surface in doc.layers.iter().filter_map(Layer::surface).chain(&doc.selection) {
+        for surface in doc.walk().into_iter().filter_map(|(_, _, layer)| layer.surface()).chain(&doc.selection) {
             for (_, tile) in surface.tiles() {
                 tile.try_bytes().unwrap();
             }
@@ -322,6 +322,60 @@ fn a_copy_of_unreadable_pixels_keeps_the_clipboard() {
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// Copy Merged without a selection, whose own tiles would refuse the copy, and Copy of a group: both copy a flattened
+/// picture, which reads well where the layers did not.
+#[test]
+fn a_copy_of_a_flattened_picture_refuses_unreadable_pixels() {
+    let mut t = Spilled::new("copy-merged", ColorMode::Rgb);
+    t.session.execute("select.rect", json!({"x": 100, "y": 40, "width": 120, "height": 60})).unwrap();
+    t.session.execute("edit.copy", json!({})).unwrap();
+    t.session.execute("select.deselect", json!({})).unwrap();
+    let before = t.session.clipboard.as_ref().unwrap().surface.clone();
+    let mut failures = Vec::new();
+    for cmd in ["edit.copyMerged", "edit.copy"] {
+        if cmd == "edit.copy" {
+            t.session.execute("layer.groupLayers", json!({})).unwrap();
+            assert!(t.session.active().unwrap().doc.layer(t.session.active().unwrap().active_layer.unwrap()).unwrap().is_group());
+        }
+        let clip = (*t.session.clipboard).clone();
+        t.damage();
+        for _ in 0..2 {
+            if t.session.execute(cmd, json!({})).is_ok() {
+                failures.push(format!("{cmd} took unreadable pixels"));
+            }
+        }
+        t.mend();
+        if t.session.clipboard.as_ref().unwrap().surface != before {
+            failures.push(format!("{cmd} replaced the clipboard"));
+        }
+        t.session.execute(cmd, json!({})).unwrap();
+        assert!(t.session.clipboard.as_ref().unwrap().surface.pixel(400, 200)[3] > 0.9, "{cmd} works again");
+        *t.session.clipboard = clip;
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// Image > Duplicate of the merged layers makes a new document, whose own tiles read well whatever is missing in them.
+#[test]
+fn a_merged_duplicate_refuses_unreadable_pixels() {
+    let mut t = Spilled::new("duplicate", ColorMode::Rgb);
+    let original = t.pixels();
+    t.damage();
+    for _ in 0..2 {
+        let copied = t.session.execute("image.duplicate", json!({"mergedOnly": true}));
+        assert_eq!((copied.is_err(), t.session.documents().len()), (true, 1));
+    }
+    t.mend();
+    t.session.execute("image.duplicate", json!({"mergedOnly": true})).unwrap();
+    assert_eq!(t.session.documents().len(), 2);
+    let copy = t.pixels();
+    for (x, y) in [(20, 20), (100, 50), (400, 200), (590, 290)] {
+        for (got, want) in copy.pixel(x, y).iter().zip(original.pixel(x, y)) {
+            assert!((got - want).abs() < 0.01, "({x}, {y}): {got} instead of {want}");
+        }
+    }
 }
 
 /// A live stroke drawn while the layer's tiles could not be read, released once they can: the
