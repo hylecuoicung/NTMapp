@@ -13,6 +13,7 @@ use craft::ui::list::{List, ListRow};
 use craft::ui::popover::Popover;
 use craft::ui::primitives::IconSpec;
 use craft::ui::primitives::Wrap;
+use craft::ui::runtime::keys::pass_events;
 use craft::ui::runtime::overlay::CloseReason;
 use craft::ui::style::TypeRole;
 use craft::ui::text::TextField;
@@ -113,6 +114,7 @@ pub fn quick_export(app: &mut FilmcraftApp, ui: &mut egui::Ui, opener: &egui::Re
     let mut close = false;
     let mut typed = None;
     let mut chosen = None;
+    let entered = pass_events(ui.ctx()).iter().any(|(_, event)| matches!(event, egui::Event::Key { key: egui::Key::Enter, pressed: true, .. }));
     // Production's popover is one fixed width (`size.popover_max`): a long folder elides inside it.
     let popover = Popover::new(tl!("Quick Export"), Bind::bound(&mut app.ui.export.quick_open))
         .automation_key("quickExport")
@@ -168,13 +170,18 @@ pub fn quick_export(app: &mut FilmcraftApp, ui: &mut egui::Ui, opener: &egui::Re
                     _ => {}
                 },
                 CollectionEvent::Picked { key, .. } => chosen = Some(key),
+                // NTMapp: Enter on the clicked preset is its Export too; a double click only chooses
+                CollectionEvent::Activate(key) => {
+                    chosen = Some(key);
+                    go |= entered;
+                }
                 _ => {}
             }
         }
         Text::new(tlf!("Estimated file size: {size}", size = est.as_deref().unwrap_or("–"))).shade(Shade::Muted).show(ui);
         Row::new().fill_width().align(RowAlign::End).show(ui, |ui, _| {
             // Production's Export was a round-ended accent pill, 88 points across.
-            go = Button::new(tl!("Export"))
+            go |= Button::new(tl!("Export"))
                 .enabled(!busy)
                 .variant(craft::ui::buttons::PILL_ACCEPT)
                 .least_width(craft::ui::contract::LeastWidth::Points(88))

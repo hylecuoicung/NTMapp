@@ -32,6 +32,7 @@ use craft::ui::layout_components::Stack;
 use craft::ui::patterns::form_dialogs::{DialogFields, HostedParamDialog, Param, ParamDialog, ParamResult};
 use craft::ui::pickers::Select;
 use craft::ui::popover::Popover;
+use craft::ui::runtime::focus::Initial;
 use craft::ui::style::TypeRole;
 use egui::Rect;
 use filmcraft_edit::transitions::{self as trn, Alignment};
@@ -129,6 +130,8 @@ pub(super) fn popup(app: &mut FilmcraftApp, ui: &mut egui::Ui, id: TransitionId,
     let popover = Popover::new(tl!("Transition settings"), Bind::bound(&mut open))
         .automation_key("timeline.transitionSettings")
         .overlay(|overlay| overlay.anchor(anchor.clone()))
+        // NTMapp: the duration field, first in the popup, would take the focus and with it the first Escape.
+        .initial_focus(Initial::Control)
         .least_width(LeastWidth::Popover);
     let _ = popover.show(ui, |ui, _| {
         Text::new(name_of(&x)).role(TypeRole::Title).show(ui);
@@ -345,11 +348,13 @@ pub fn open_duration(app: &mut FilmcraftApp, ctx: &egui::Context, id: Transition
         let row = Param::custom("value", tl!("Duration"), move |ui, fields, cx| {
             let frames = fields.int("value").unwrap_or(1).clamp(1, max_frames);
             let mut time = rate.tick_of(frames);
-            let mut field = TimecodeField::new(tl!("Duration"), Bind::bound(&mut time), format).min(rate.tick_of(1)).max(rate.tick_of(max_frames));
+            // NTMapp: `in_dialog`, so that one Enter takes the typed time and is the dialog's OK
+            let mut field = TimecodeField::new(tl!("Duration"), Bind::bound(&mut time), format).in_dialog().min(rate.tick_of(1)).max(rate.tick_of(max_frames));
             if let Some(key) = cx.part_key("value") {
                 field = field.automation_key(key);
             }
             let shown = field.show(ui);
+            cx.unparsed(shown.error.is_some());
             fields.set("value", rate.frame_at(time).clamp(1, max_frames));
             shown.response().clone()
         });

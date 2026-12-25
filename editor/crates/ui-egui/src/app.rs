@@ -6,6 +6,7 @@ use super::*;
 
 mod clicked_keys;
 pub(crate) mod control;
+mod dialog_keys;
 mod files;
 mod frame;
 mod gpu;
@@ -549,6 +550,8 @@ impl eframe::App for FilmcraftApp {
         crate::framework::restore_dropped_paste_press(ctx, raw_input);
         // NTMapp: before anything reads the events, so nothing sees the keys a render or export holds back
         crate::job_dialog::hold_keyboard(self, ctx, raw_input);
+        // NTMapp: and before the pass gives them to a control
+        dialog_keys::release_clicked(ctx, &raw_input.events);
         crate::framework::note_press_suffix(ctx, &raw_input.events);
         crate::framework::note_escape(ctx, &raw_input.events);
     }

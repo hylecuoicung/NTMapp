@@ -429,7 +429,8 @@ impl StackDialog for MarkerDialog {
                     Field::new(words.time.clone()).show(ui, |ui, _| {
                         Row::new().wrap(true).show(ui, |ui, _| {
                             let time =
-                                keyed(TimecodeField::new(words.time.clone(), Bind::bound(&mut draft.start), format), fields.time.clone()).show(ui);
+                                keyed(TimecodeField::new(words.time.clone(), Bind::bound(&mut draft.start), format).in_dialog(), fields.time.clone())
+                                    .show(ui);
                             unparsed |= time.error.is_some();
                             Row::new().show(ui, |ui, _| {
                                 // Checking the range on a point marker makes it one frame long at the format's rate;
@@ -439,7 +440,9 @@ impl StackDialog for MarkerDialog {
                                 if range.events.committed() == Some(&true) && draft.duration <= Tick::ZERO {
                                     draft.duration = format.rate.frame_duration();
                                 }
-                                let field = TimecodeField::new(words.duration.clone(), Bind::bound(&mut draft.duration), format).enabled(draft.range);
+                                let field = TimecodeField::new(words.duration.clone(), Bind::bound(&mut draft.duration), format)
+                                    .in_dialog()
+                                    .enabled(draft.range);
                                 unparsed |= keyed(field, fields.duration.clone()).show(ui).error.is_some();
                             });
                         });
@@ -491,11 +494,13 @@ impl StackDialog for MarkerDialog {
                     });
                 } else {
                     Field::new(words.time.clone()).show(ui, |ui, _| {
-                        let time = keyed(TimecodeField::new(words.time.clone(), Bind::bound(&mut draft.start), format), fields.time.clone()).show(ui);
+                        let time =
+                            keyed(TimecodeField::new(words.time.clone(), Bind::bound(&mut draft.start), format).in_dialog(), fields.time.clone())
+                                .show(ui);
                         unparsed |= time.error.is_some();
                     });
                     Field::new(words.duration.clone()).show(ui, |ui, _| {
-                        let field = TimecodeField::new(words.duration.clone(), Bind::bound(&mut draft.duration), format);
+                        let field = TimecodeField::new(words.duration.clone(), Bind::bound(&mut draft.duration), format).in_dialog();
                         unparsed |= keyed(field, fields.duration.clone()).show(ui).error.is_some();
                     });
                     Field::new(words.comment.clone()).show(ui, |ui, _| {

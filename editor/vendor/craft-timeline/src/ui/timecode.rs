@@ -276,11 +276,20 @@ impl<'a> TimecodeField<'a> {
         self
     }
 
+    /// NTMapp: a field of a dialog. Enter commits the typed time and goes on to the dialog's default button, as it does
+    /// from a number field; a field of a panel keeps its Enter. A time that does not parse is the dialog's to hold back.
+    #[must_use]
+    pub fn in_dialog(mut self) -> Self {
+        self.options.submits = false;
+        self
+    }
+
     /// The field's text options in the app's `look`.
     fn options_in(&self, look: TimecodeLook) -> TextOptions {
         let mut options = TextOptions { inline: self.look == FieldLook::Inline, ..self.options.clone() };
         if look == TimecodeLook::Video {
-            options.enter_leaves = true;
+            // NTMapp: a dialog's default button finds the Enter through the field's focus, so the field keeps it there.
+            options.enter_leaves = self.options.submits;
             if self.large {
                 options.role = TypeRole::BodyLarge;
                 options.mono = false;

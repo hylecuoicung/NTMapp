@@ -421,6 +421,30 @@ fn quick_export_lists_a_preset_favourited_after_it_was_opened() {
     assert!(!d.has(favourite), "an unfavourited preset leaves the list");
 }
 
+/// NTMapp: Enter is Quick Export's Export from the start, in the file name and on a clicked preset.
+#[test]
+fn enter_exports_from_quick_export() {
+    let mut d = Driver::new("quick-enter");
+    d.exec("markers.markIn", json!({"seconds": 0.0}));
+    d.exec("markers.markOut", json!({"seconds": 0.2}));
+    let preset = "quickExport.preset.Match Source – Adaptive Low Bitrate";
+    for (name, clicked) in [("start", None), ("name", Some("quickExport.path")), ("preset", Some(preset))] {
+        let file = d.path(&format!("{name}.mp4"));
+        d.click("header.quickExport");
+        d.ok("ui.set", json!({"export": {"quickPath": file}}));
+        d.frames(2);
+        if let Some(id) = clicked {
+            d.click(id);
+        }
+        assert!(d.has("quickExport.path") && !Path::new(&file).exists(), "{name}: a click exports nothing");
+        d.ok("ui.key", json!({"key": "Enter"}));
+        d.frames(3);
+        assert!(!d.has("quickExport.path"), "{name}: Enter closes it");
+        d.wait_until("quick export", |d| d.app().session.jobs.iter().all(|j| j.progress.finished.load(std::sync::atomic::Ordering::Relaxed)));
+        assert!(Path::new(&file).exists(), "{name}: and exports: {}", d.app().ui.status);
+    }
+}
+
 #[test]
 fn quick_export_file_name_can_be_typed_and_the_folder_link_opens_the_save_dialog() {
     let mut d = Driver::new("quick-location");
