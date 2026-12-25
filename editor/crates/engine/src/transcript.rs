@@ -1470,9 +1470,7 @@ pub(crate) fn check_locked(s: &Session, words: &[SeqWord], from: Tick) -> Result
 fn extract_or_lift(s: &mut Session, p: &Value, extract: bool) -> Result<Value> {
     let cmd = if extract { "transcript.extract" } else { "transcript.lift" };
     let r = range_p(s, p, cmd)?;
-    if extract {
-        check_locked(s, &sequence_words(s), r.start)?;
-    }
+    let warnings = if extract { check_locked(s, &sequence_words(s), r.start)? } else { Vec::new() };
     let tg = s.targeting().targeted;
     s.edit_sequence(if extract { "Extract Text" } else { "Lift Text" }, |q, ctx, st| {
         if extract {
@@ -1489,7 +1487,11 @@ fn extract_or_lift(s: &mut Session, p: &Value, extract: bool) -> Result<Value> {
         Ok(())
     })?;
     s.set_playhead(r.start);
-    Ok(range_json(r))
+    let mut done = range_json(r);
+    if !warnings.is_empty() {
+        done["warnings"] = json!(warnings);
+    }
+    Ok(done)
 }
 
 fn rename_speaker(s: &mut Session, p: &Value) -> Result<Value> {

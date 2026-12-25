@@ -404,6 +404,34 @@ fn a_floated_viewer_stays_while_a_dialog_is_open() {
     }
 }
 
+/// NTMapp: the other pages and the full-screen Program close the floated windows. Back in Edit the
+/// monitor stands as before: an ordinary window that stays beside a dialog.
+#[test]
+fn a_floated_viewer_stands_as_before_after_another_page() {
+    for page in ["export", "import", "home", "fullScreen"] {
+        let mut d = Driver::new(5);
+        d.float("Program", [1700.0, 120.0, 640.0, 420.0]);
+        d.ok("engine.execute", json!({"command": "sequence.addTracks", "params": {}}));
+        let go = |d: &mut Driver, mode: &str| match page {
+            "fullScreen" => d.ok("ui.menu.invoke", json!({"id": "view.fullScreenProgram"})),
+            _ => d.ok("ui.set", json!({"mode": mode})),
+        };
+        let shown = || WINDOW.with(|w| w.borrow().viewport.is_some());
+        assert!(shown(), "{page}");
+        go(&mut d, page);
+        d.frames(5);
+        assert!(!shown(), "{page} closes the window");
+        go(&mut d, "edit");
+        d.frames(5);
+        assert!(shown(), "{page}: open again");
+        assert_eq!(WINDOW.with(|w| w.borrow().level), Some(egui::WindowLevel::Normal), "{page}");
+        d.main_window().events.push(egui::ViewportEvent::Close);
+        d.frames(5);
+        assert_eq!(d.ok("ui.inspect", json!({}))["dialogs"].as_array().map_or(0, Vec::len), 1, "{page}: the question of Quit");
+        assert!(!WINDOW.with(|w| w.borrow().hidden), "{page}: the monitor stays beside the dialog");
+    }
+}
+
 /// NTMapp: with the Program monitor in a window of its own the paused app rests too
 /// (storytold/filmcraft#6552).
 #[test]

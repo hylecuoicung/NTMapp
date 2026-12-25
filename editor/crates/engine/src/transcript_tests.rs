@@ -208,6 +208,11 @@ fn the_transcript_tools_do_not_cut_around_a_locked_dialogue_track() {
     s.execute("timeline.setTrack", json!({"track": "A2", "locked": true})).unwrap();
     let r = s.execute("transcript.removeFillers", json!({})).unwrap();
     assert!(r["warnings"][0].as_str().is_some_and(|w| w.contains("A2")), "{r}");
+    let r = s.execute("transcript.extract", json!({"from": 0})).unwrap();
+    assert!(r["warnings"][0].as_str().is_some_and(|w| w.contains("A2")), "{r}");
+    s.execute("timeline.setTrack", json!({"track": "A2", "locked": false})).unwrap();
+    let r = s.execute("transcript.extract", json!({"from": 0})).unwrap();
+    assert!(r.get("warnings").is_none(), "{r}");
 }
 
 #[test]
