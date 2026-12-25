@@ -237,10 +237,14 @@ fn a_job_that_fails_says_why() {
         *d.app().session.jobs.last().unwrap().result.lock().unwrap() = Some(result);
         progress.finished.store(true, Ordering::Relaxed);
         d.frames(4);
-        assert!(d.ids("jobDialog.").is_empty());
-        let shown = d.ids("export.");
-        d.key("Enter");
-        assert!(d.ids("export.failed").is_empty() && d.ids("export.notes").is_empty(), "Enter closes the message");
+        let (left, shown) = (d.ids("jobDialog."), d.ids("export."));
+        assert!(left.is_empty(), "{kind:?}: {left:?} {shown:?}");
+        if !shown.is_empty() {
+            d.key("Enter");
+            assert!(d.ids("export.failed").is_empty() && d.ids("export.notes").is_empty(), "Enter closes the message");
+            // Enter is Render Effects In to Out too
+            assert_eq!(d.app().session.jobs.last().unwrap().id, id, "{kind:?}: Enter does nothing behind the message");
+        }
         shown.into_iter().filter(|id| id.ends_with(".ok")).collect::<Vec<_>>()
     };
     for kind in [JobKind::Preview, JobKind::AudioPreview, JobKind::Media] {

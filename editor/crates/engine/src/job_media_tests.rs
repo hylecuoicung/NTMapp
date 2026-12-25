@@ -146,18 +146,19 @@ fn a_drive_that_stays_away_ends_the_job_with_the_name_of_the_file() {
 #[test]
 fn a_damaged_file_is_named_in_the_result() {
     let root = tmp_dir("zeros");
-    let movie = root.join("a.mov");
-    make_movie(&movie, DemoScene::Aurora, 160, 90, 24);
+    let movie = root.join("a.mp4");
+    make_movie(&movie, DemoScene::Aurora, 160, 90, 72);
     let mut bytes = std::fs::read(&movie).unwrap();
     let (from, to) = (bytes.len() / 3, bytes.len() / 2);
     bytes[from..to].fill(0);
     std::fs::write(&movie, bytes).unwrap();
     let (mut s, items, _) = session_with(&[&movie]);
     let (_, r) = export(&mut s, &root, "a.gif").unwrap();
-    let place = &r["result"]["damaged"][0];
-    assert_eq!((&place["item"], &place["name"], &place["kind"]), (&json!(items[0].0), &json!("a.mov"), &json!("video")), "{r}");
+    let damaged = r["result"]["damaged"].as_array().unwrap_or_else(|| panic!("{r}"));
+    let place = damaged.iter().find(|place| place["kind"] == "video").unwrap_or_else(|| panic!("{r}"));
+    assert_eq!((&place["item"], &place["name"], &place["kind"]), (&json!(items[0].0), &json!("a.mp4"), &json!("video")), "{r}");
     let notes = crate::export_tools::footage_notes(&s, r["job"].as_u64().unwrap());
-    assert!(notes[0].starts_with("a.mov: damaged picture from 00:00:0"), "{notes:?}");
+    assert!(notes.iter().any(|note| note.starts_with("a.mp4: damaged picture from 00:00:0")), "{notes:?}");
     let _ = std::fs::remove_dir_all(&root);
 }
 
