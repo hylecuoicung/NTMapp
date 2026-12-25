@@ -45,6 +45,9 @@ pub(crate) const MAPPED_RESOURCES: [u16; 19] = [
 /// `Layer::psd_blocks`.
 pub(crate) const REGENERATED: [&[u8; 4]; 9] = [b"luni", b"lyid", b"lsct", b"lsdk", b"iOpa", b"lspf", b"lclr", b"lfx2", b"lfxs"];
 
+/// NTMapp: the pixel size of a placed file, and whether the file always opens at that size.
+pub(crate) type PlacedSize = ((f64, f64), bool);
+
 pub(crate) struct Ctx<'a> {
     pub file: &'a PsdFile,
     /// Global blocks shared with the document.
@@ -76,7 +79,7 @@ pub(crate) struct Ctx<'a> {
     /// Source sizes of `PlLd`-only placed layers, by source id (read once per embedded file).
     pub plld_sizes: std::collections::HashMap<String, Option<(f64, f64)>>,
     /// NTMapp: header sizes of the files `SoLd` layers place, by source id (read once per file).
-    pub placed_sizes: std::collections::HashMap<String, Option<((f64, f64), bool)>>,
+    pub placed_sizes: std::collections::HashMap<String, Option<PlacedSize>>,
     /// Shared vector previews are hashed/parsed once, under a per-file work budget.
     pub vector_previews: crate::vector_preview::ImportCache,
     /// Cancellation and progress for background opens (checked per layer record).
