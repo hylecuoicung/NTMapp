@@ -504,7 +504,7 @@ pub fn start_save(
     // NTMapp: from upstream #12233.
     let (snapshot, doc, revision, previous) = (Arc::clone(&st.doc), st.doc.id, st.revision, st.saved_revision);
     // NTMapp: of the document as it is written.
-    let notes = crate::app::copy_notes(&snapshot, &path, &settings, copy);
+    let notes = crate::app::copy_notes(&snapshot, &path, &settings, copy, st.is_dirty());
     let label = crate::i18n::fmt(tl!("Saving {name}"), &[("name", &name)]);
     let target = path.clone();
     let result_path = path.clone();

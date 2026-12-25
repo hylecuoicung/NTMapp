@@ -59,6 +59,14 @@ fn a_save_that_loses_a_stack_mode_is_a_copy_and_says_so() {
         // A copy may hold a lost link as pixels; the document's own file may not.
         assert_eq!(*written.borrow(), [(path.to_string(), false)]);
 
+        // A document without unsaved changes isn't said to have some.
+        let st = app.session.active_mut().unwrap();
+        st.saved_revision = st.revision;
+        let told = save_to(&mut app, path, true);
+        assert!(told.contains("Stack Mode") && told.contains("is a copy") && !told.contains("unsaved"), "{path}: {told}");
+        assert_eq!(state(&app), (None, false), "{path}");
+        assert_eq!(written.borrow_mut().pop(), Some((path.to_string(), false)));
+
         let doc = app.session.active().unwrap().doc.clone();
         let told = crate::view_cmds::write_copy(&mut app, &doc, path, crate::FormatChoices::default()).unwrap()["warnings"].to_string();
         assert!(told.contains("Stack Mode") && !told.contains("unsaved"), "Save a Copy to {path}: {told}");

@@ -609,7 +609,7 @@ impl PhotocraftApp {
         let (doc, written, previous) = (st.doc.id, st.revision, st.saved_revision);
         let export = self.services.export.as_ref().ok_or("no exporter configured")?;
         let (bytes, mut warnings) = export(&st.doc, &path, settings)?;
-        warnings.extend(copy_notes(&st.doc, &path, settings, copy));
+        warnings.extend(copy_notes(&st.doc, &path, settings, copy, st.is_dirty()));
         let write = self.services.write.as_mut().ok_or("no writer configured")?;
         write(&path, &bytes)?;
         let revision = saved_revision_after_write(!self.services.write_unconfirmed, written, previous);
@@ -872,15 +872,21 @@ pub(crate) fn unsaid_losses(doc: &photocraft_doc::Document, path: &str, settings
 }
 
 /// NTMapp: what to say beside the writer's warnings when a save to `path` became a copy because a file with layers
-/// can't keep all of `doc`: what it lost, and that the document itself isn't saved, which else only its tab shows.
-pub(crate) fn copy_notes(doc: &photocraft_doc::Document, path: &str, settings: &ExportSettings, copy: bool) -> Vec<String> {
+/// can't keep all of `doc`: what it lost, and that the document itself isn't saved when it is `dirty`, which else only
+/// its tab shows.
+pub(crate) fn copy_notes(doc: &photocraft_doc::Document, path: &str, settings: &ExportSettings, copy: bool, dirty: bool) -> Vec<String> {
     let discards = !settings.tiff_layers && matches!(photocraft_engine::file_cmds::extension(path).as_deref(), Some("tif" | "tiff"));
     if !copy || discards || photocraft_engine::file_cmds::losses_at(doc, path).is_empty() {
         return Vec::new();
     }
     let mut notes: Vec<String> =
         unsaid_losses(doc, path, settings).into_iter().map(|lost| crate::i18n::fmt(tl!("not in the file: {lost}"), &[("lost", &lost)])).collect();
-    notes.push(tl!("This file is a copy, and the document itself still has unsaved changes. Save as PhotoCraft (.pcraft) to keep everything.").to_string());
+    let what_now = if dirty {
+        tl!("This file is a copy, and the document itself still has unsaved changes. Save as PhotoCraft (.pcraft) to keep everything.")
+    } else {
+        tl!("This file is a copy. Save as PhotoCraft (.pcraft) to keep everything.")
+    };
+    notes.push(what_now.to_string());
     notes
 }
 
