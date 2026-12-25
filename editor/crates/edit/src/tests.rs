@@ -1849,3 +1849,47 @@ fn ripple_delete_of_an_unknown_clip_changes_nothing() {
     assert_eq!(ripple_delete_items(&mut fx.seq, &[a, ClipId(999_999)]), Err(EditError::NoItem(ClipId(999_999))));
     assert_eq!(fx.seq, before);
 }
+
+/// NTMapp: a clip whose media became shorter than what it shows has no room to grow. A trim or a roll
+/// outward leaves it as it is, however far, and one by nothing does nothing.
+#[test]
+fn a_clip_past_its_media_does_not_grow_or_jump_back() {
+    for mode in [TrimMode::Regular, TrimMode::Ripple] {
+        for delta in [f(1), f(4), Tick::ZERO] {
+            let mut fx = Fx::new();
+            let v1 = fx.v(0);
+            let c = fx.put(v1, 0, 10, 993);
+            let mut n = fx.next;
+            assert_eq!(trim(&mut fx.seq, c, Edge::Out, mode, delta, &mut Fx::ctx(&mut n)).unwrap(), Tick::ZERO, "{mode:?} {delta:?}");
+            assert_eq!(ripple_trim_group(&mut fx.seq, &[c], Edge::Out, delta, &mut Fx::ctx(&mut n)).unwrap(), Tick::ZERO, "{delta:?}");
+            assert_eq!(fx.seq.find_item(c).unwrap().1.duration, f(10));
+        }
+    }
+    let mut fx = Fx::new();
+    let v1 = fx.v(0);
+    let (l, r) = (fx.put(v1, 0, 10, 993), fx.put(v1, 10, 10, 50));
+    let mut n = fx.next;
+    assert_eq!(roll(&mut fx.seq, l, r, Tick::ZERO, &mut Fx::ctx(&mut n)).unwrap(), Tick::ZERO);
+    assert_eq!(fx.seq.find_item(r).unwrap().1.start, f(10));
+}
+
+/// NTMapp: sound can be cut shorter than a frame. Trimming or stretching such a piece between its
+/// neighbours does nothing, where it has no room, and is no crash.
+#[test]
+fn a_sound_shorter_than_a_frame_can_be_trimmed() {
+    let half = Tick(f(1).0 / 2);
+    let mut fx = Fx::new();
+    let a1 = fx.a(0);
+    let (_, b, c) = (fx.put(a1, 0, 10, 0), fx.put(a1, 10, 1, 0), fx.put(a1, 11, 10, 50));
+    fx.seq.find_item_mut(b).unwrap().1.duration = half;
+    fx.seq.find_item_mut(c).unwrap().1.start -= half;
+    let before = fx.seq.clone();
+    let mut n = fx.next;
+    for edge in [Edge::In, Edge::Out] {
+        for delta in [f(2), -f(2)] {
+            assert_eq!(trim(&mut fx.seq, b, edge, TrimMode::Regular, delta, &mut Fx::ctx(&mut n)).unwrap(), Tick::ZERO, "{edge:?} {delta:?}");
+            rate_stretch(&mut fx.seq, b, edge, delta, &mut Fx::ctx(&mut n)).unwrap();
+        }
+    }
+    assert_eq!(fx.seq, before);
+}
