@@ -93,11 +93,84 @@ fn export_select_all_leaves_the_hidden_timeline_alone() {
     d.ok("ui.type", json!({"text":"New name"}));
     d.frames(2);
     assert_eq!(d.app().ui.export.file_name, "New name");
+    d.key("Backspace");
+    assert_eq!(d.app().ui.export.file_name, "New nam", "the field keeps its own editing keys");
     d.click("header.mode.edit");
     assert_eq!(d.app().ui.mode, Mode::Edit);
     assert_eq!(d.app().session.state.selection, vec![selected]);
     d.key("Cmd+A");
     assert_eq!(d.app().session.state.selection.len(), 3);
+}
+
+/// NTMapp: a key on the Export, Import or Home page changes neither the clips nor the selection of the Timeline that page
+/// hides, whichever panel was in focus; the menu still does, and so do the keys back on the Edit page.
+#[test]
+fn keys_on_the_other_pages_leave_the_hidden_timeline_alone() {
+    let mut d = Driver::new();
+    d.exec("file.newSequence", json!({"fps":30,"video":2,"audio":1}));
+    let item = d.exec("file.newColorMatte", json!({"seconds":1,"color":"#408080"}))["item"].clone();
+    for second in 0..3 {
+        d.exec("timeline.place", json!({"item":item,"track":"V1","seconds":second}));
+    }
+    let selected = d.app().session.active_sequence().unwrap().video_tracks[0].items[1].id;
+    d.exec("timeline.select", json!({"clips":[selected.0]}));
+    d.exec("project.select", json!({"items":[item]}));
+    d.exec("playhead.set", json!({"seconds": 1.5}));
+    d.focus("Timeline");
+    d.key("Cmd+C");
+    let shown = |d: &Driver| {
+        let session = &d.app().session;
+        (session.active_sequence().unwrap().clone(), session.state.selection.clone(), session.project.items.len(), session.project.root.clone())
+    };
+    let before = shown(&d);
+    let keys = [
+        "Delete",
+        "Backspace",
+        "Shift+Delete",
+        "Alt+Backspace",
+        "Cmd+X",
+        "Cmd+V",
+        "Cmd+Shift+V",
+        "Cmd+Right",
+        "Cmd+Shift+Left",
+        "Alt+Up",
+        "Alt+.",
+        "Cmd+K",
+        "Cmd+D",
+        "Shift+D",
+        "Q",
+        "W",
+        ";",
+        "'",
+        "Cmd+A",
+        "Cmd+Shift+A",
+        "Cmd+Shift+E",
+        "Cmd+Z",
+        "Cmd+W",
+        "Shift+B",
+        "M",
+    ];
+    for mode in ["export", "import", "home"] {
+        for panel in ["Timeline", "Program", "Project"] {
+            d.ok("ui.set", json!({"mode": mode, "focused": panel}));
+            d.frames(3);
+            assert!(d.app().ui.mode != filmcraft_ui_egui::state::Mode::Edit, "premise: the {mode} page shows");
+            for key in keys {
+                d.key(key);
+                assert!(shown(&d) == before, "{mode}, {panel}: {key} changes nothing that is hidden");
+            }
+        }
+    }
+    d.ok("ui.set", json!({"mode": "export", "focused": "Timeline"}));
+    d.frames(3);
+    d.ok("ui.menu.invoke", json!({"id": "edit.clear"}));
+    assert_eq!(d.app().session.active_sequence().unwrap().video_tracks[0].items.len(), 2, "the menu still clears");
+    d.exec("edit.undo", json!({}));
+    d.exec("timeline.select", json!({"clips":[selected.0]}));
+    d.ok("ui.set", json!({"mode": "edit", "focused": "Timeline"}));
+    d.frames(3);
+    d.key("Delete");
+    assert_eq!(d.app().session.active_sequence().unwrap().video_tracks[0].items.len(), 2, "on the Edit page Delete clears");
 }
 
 #[test]

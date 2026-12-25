@@ -32,6 +32,7 @@ use photocraft_engine::presets::PresetsExt as _;
 use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
+use crate::option_cells::left_by;
 use crate::shape_paint_ui::{ChipLibrary, decorate_chip, fill_param, solid_rgb, srgba};
 use crate::shape_stroke_ui::StrokeOptions;
 use crate::state::{TaskBarContext, Tool};
@@ -308,11 +309,15 @@ fn apply(app: &mut PhotocraftApp, ctx: &egui::Context, t: &Target, radii: [f64; 
                 (json!({"stroke": stroke}), coalesce(t, "stroke", event))
             }
             Change::Cells(event) => {
-                let Some(patch) = event.value().and_then(|c| cell_patch(c, &t.shape)) else { continue };
-                (patch, coalesce(t, "stroke-cells", event))
+                let Some(patch) = left_by(event).and_then(|c| cell_patch(c, &t.shape)) else { continue };
+                let key = coalesce(t, "stroke-cells", event);
+                if crate::history_keys::puts_back_nothing(&app.session, event, key.as_deref()) {
+                    continue;
+                }
+                (patch, key)
             }
             Change::Radius(corner, event) => {
-                let Some(r) = event.value().copied().flatten().filter(|r| r.is_finite()).map(|r| r.max(0.0)) else { continue };
+                let Some(r) = left_by(event).copied().flatten().filter(|r| r.is_finite()).map(|r| r.max(0.0)) else { continue };
                 let next = match corner {
                     None => [r; 4],
                     Some(i) => {
@@ -326,7 +331,11 @@ fn apply(app: &mut PhotocraftApp, ctx: &egui::Context, t: &Target, radii: [f64; 
                     None => "radius-all".to_owned(),
                     Some(i) => format!("radius-{i}"),
                 };
-                (json!({"radii": next}), coalesce(t, &field, event))
+                let key = coalesce(t, &field, event);
+                if crate::history_keys::puts_back_nothing(&app.session, event, key.as_deref()) {
+                    continue;
+                }
+                (json!({"radii": next}), key)
             }
         };
         patch["layer"] = json!(t.layer.0);

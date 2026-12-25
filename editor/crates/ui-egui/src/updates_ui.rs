@@ -115,7 +115,7 @@ pub(crate) fn check_status(v: &Value) -> Result<crate::control_holds::Apply, Str
             let release = craft::update::Release {
                 tag: text(available, "tag").unwrap_or_else(|| format!("v{version}")),
                 version: craft::update::parse_version(&version),
-                name: text(available, "name").unwrap_or_else(|| format!("FilmCraft {version}")),
+                name: text(available, "name").unwrap_or_else(|| format!("{} {version}", ntm_brand::editor::PRODUCT)),
                 html_url: text(available, "url").unwrap_or_default(),
                 ..Default::default()
             };
@@ -226,12 +226,13 @@ fn translate(text: &str, args: &[(&str, &str)]) -> String {
 fn update_words() -> UpdateWords {
     use craft::i18n::{WordSet, Words};
     fn own(key: &str) -> Option<&str> {
-        Some(crate::i18n::t(key)).filter(|text| *text != key)
+        // NTMapp: a text that only had the product's name put in is not a translation
+        Some(crate::i18n::t(key)).filter(|text| *text != key && *text != crate::i18n::named(key))
     }
     UpdateWords::english().localized_in(&Words::new(|word| match word.english {
         "Check for Updates" => own("Check for Updates…").map(|text| text.trim_end_matches('…').to_owned()),
         "{app} {running} is the newest version." => own("FilmCraft {version} is currently the newest version available.")
-            .map(|text| text.replace("FilmCraft", "{app}").replace("{version}", "{running}")),
+            .map(|text| text.replace(ntm_brand::upstream::EDITOR, "{app}").replace(ntm_brand::editor::PRODUCT, "{app}").replace("{version}", "{running}")),
         english => Some(crate::i18n::t(english).to_owned()),
     }))
 }
@@ -749,12 +750,9 @@ mod tests {
         assert!(update_texts().contains(&"Check for Updates…"));
     }
 
-    /// The check result dialog's title and its up-to-date message in French come from the rows the
-    /// catalog already has under other keys, with the dialog's own values filled in.
-    #[test]
+    /// The texts the check result dialog paints for an installed 1.2.3 that is up to date, in the language set.
     #[cfg(not(target_arch = "wasm32"))]
-    fn up_to_date_dialog_is_french() {
-        let _english = crate::i18n::English::hold();
+    fn up_to_date_texts() -> Vec<String> {
         fn texts(shape: &egui::Shape, out: &mut Vec<String>) {
             match shape {
                 egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| texts(shape, out)),
@@ -762,7 +760,6 @@ mod tests {
                 _ => {}
             }
         }
-        crate::i18n::set_lang(&egui::Context::default(), crate::i18n::code_lang("fr").unwrap());
         let ctx = egui::Context::default();
         let mut app = FilmcraftApp::new(filmcraft_engine::Session::default(), &ctx);
         let mut dialog = UpdateCheckDialog::new("1.2.3").words(update_words());
@@ -778,12 +775,44 @@ mod tests {
             shown = Vec::new();
             output.shapes.iter().for_each(|clipped| texts(&clipped.shape, &mut shown));
         }
+        shown
+    }
+
+    /// The check result dialog's title and its up-to-date message in French come from the rows the
+    /// catalog already has under other keys, with the dialog's own values filled in.
+    #[test]
+    #[cfg(not(target_arch = "wasm32"))]
+    fn up_to_date_dialog_is_french() {
+        let _english = crate::i18n::English::hold();
+        crate::i18n::set_lang(&egui::Context::default(), crate::i18n::code_lang("fr").unwrap());
+        let shown = up_to_date_texts();
         assert!(shown.iter().any(|text| text == "Rechercher les mises à jour"), "title in French: {shown:?}");
         assert!(
             shown.iter().any(|text| text.contains("est actuellement la version la plus récente disponible") && text.contains("1.2.3")),
             "message in French: {shown:?}"
         );
         assert!(!shown.iter().any(|text| text.contains("is the newest version")), "no English left: {shown:?}");
+    }
+
+    /// NTMapp: with this build's product names on, as in the running app, the English message keeps the dialog's own
+    /// wording (a row that only had the name put in is no translation), and the French one names the product too.
+    #[test]
+    #[cfg(not(target_arch = "wasm32"))]
+    fn up_to_date_dialog_names_the_product() {
+        // the switch holds for the whole process, which this test has to itself under cargo nextest
+        if std::env::var_os("NEXTEST").is_none() {
+            eprintln!("skipped: run with cargo nextest");
+            return;
+        }
+        crate::i18n::show_product_names();
+        let _english = crate::i18n::English::hold();
+        let product = ntm_brand::editor::PRODUCT;
+        let english = up_to_date_texts();
+        assert!(english.iter().any(|text| *text == format!("{product} 1.2.3 is the newest version.")), "{english:?}");
+        crate::i18n::set_lang(&egui::Context::default(), crate::i18n::code_lang("fr").unwrap());
+        let french = up_to_date_texts();
+        assert!(french.iter().any(|text| text.contains(product) && text.contains("la plus récente") && text.contains("1.2.3")), "{french:?}");
+        assert!(!english.iter().chain(&french).any(|text| text.contains(ntm_brand::upstream::EDITOR)), "{english:?} {french:?}");
     }
 
     /// A language change while the check dialog is open gives it the new language's words and keeps its status.

@@ -233,6 +233,74 @@ fn cancel_stops_the_queued_exports_too() {
     assert_eq!(q.items.iter().map(|i| i.status).collect::<Vec<_>>(), [QueueStatus::Encoding, QueueStatus::Cancelled, QueueStatus::Cancelled]);
 }
 
+/// NTMapp: a preview render or a proxy that failed closed its dialog as a finished one does. A job the
+/// user cancelled needs no message, and one whose footage was damaged lists the places.
+#[test]
+fn a_job_that_fails_says_why() {
+    let mut d = Driver::new();
+    let mut id = 909;
+    let mut end = |kind: JobKind, result: Result<filmcraft_export::Report, String>| {
+        id += 1;
+        let progress = d.start_job(id, "Rendering 1 preview segment", 60, kind);
+        *d.app().session.jobs.last().unwrap().result.lock().unwrap() = Some(result);
+        progress.finished.store(true, Ordering::Relaxed);
+        d.frames(4);
+        let (left, shown) = (d.ids("jobDialog."), d.ids("export."));
+        assert!(left.is_empty(), "{kind:?}: {left:?} {shown:?}");
+        if !shown.is_empty() {
+            d.key("Enter");
+            assert!(d.ids("export.failed").is_empty() && d.ids("export.notes").is_empty(), "Enter closes the message");
+            // Enter is Render Effects In to Out too
+            assert_eq!(d.app().session.jobs.last().unwrap().id, id, "{kind:?}: Enter does nothing behind the message");
+        }
+        shown.into_iter().filter(|id| id.ends_with(".ok")).collect::<Vec<_>>()
+    };
+    for kind in [JobKind::Preview, JobKind::AudioPreview, JobKind::Media] {
+        assert_eq!(end(kind, Err("a.mov could not be read at 00:00:02:00".into())), ["export.failed.ok"], "{kind:?}");
+        assert!(end(kind, Err("cancelled".into())).is_empty(), "{kind:?}");
+        assert!(end(kind, Ok(Default::default())).is_empty(), "{kind:?}");
+        let place = filmcraft_export::Damage {
+            item: 1,
+            name: "a.mov".into(),
+            path: "/a.mov".into(),
+            kind: "video",
+            start: "00:00:01:00".into(),
+            end: "00:00:01:12".into(),
+            start_seconds: 1.0,
+            end_seconds: 1.5,
+        };
+        let report = filmcraft_export::Report { damaged: vec![place], ..Default::default() };
+        assert_eq!(end(kind, Ok(report)), ["export.notes.ok"], "{kind:?}");
+    }
+}
+
+/// NTMapp: a queue left to run by itself tells of all that failed in one message, at its end.
+#[test]
+fn a_queue_tells_of_its_failed_exports_once() {
+    let mut d = Driver::new();
+    let s = &mut d.app_mut().session;
+    let (sequence, project) = (s.state.active_sequence.unwrap(), s.project.clone());
+    let item = |id, status| QueueItem {
+        id,
+        sequence,
+        sequence_name: "Main".into(),
+        preset: String::new(),
+        settings: filmcraft_export::ExportSettings { path: format!("/{id}.mp4"), ..Default::default() },
+        status,
+        job: None,
+        error: (status == QueueStatus::Failed).then(|| "disk full".into()),
+        reached: None,
+        project: project.clone(),
+    };
+    s.export_queue.items = vec![item(1, QueueStatus::Failed), item(2, QueueStatus::Cancelled), item(3, QueueStatus::Failed)];
+    d.frames(4);
+    assert_eq!(d.ids("export.failed.ok"), ["export.failed.ok"]);
+    d.snapshot("failed");
+    d.key("Enter");
+    d.frames(4);
+    assert!(d.ids("export.failed").is_empty(), "one message for both");
+}
+
 #[test]
 fn other_jobs_keep_to_the_status_bar() {
     let mut d = Driver::new();

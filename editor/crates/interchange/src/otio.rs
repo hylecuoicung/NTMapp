@@ -671,7 +671,7 @@ impl Imp<'_, '_> {
             ti.label = l;
         }
         if let Some(effects) = effects_from(m.get("effects")) {
-            ti.effects = effects;
+            ti.effects = effects.into();
         }
         if let Some(l) = m.get("link").and_then(Value::as_u64) {
             let next = self.b.link_id();

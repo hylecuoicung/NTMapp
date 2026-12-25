@@ -4,7 +4,7 @@ use super::audio::{AUDIO_RETRY_S, AUDIO_STALL_S, AUDIO_WAKES};
 use super::gpu::{gpu_compositor_unsupported, plan_side};
 use super::*;
 
-mod clicked_keys;
+pub(crate) mod clicked_keys;
 pub(crate) mod control;
 mod files;
 mod frame;
@@ -78,6 +78,7 @@ impl FilmcraftApp {
             save_prompt: None,
             history_prompt: None,
             forms: Default::default(),
+            arrow_controls: Default::default(),
             mask_pen: None,
             eyedropper: Default::default(),
             graphics_tools: Default::default(),

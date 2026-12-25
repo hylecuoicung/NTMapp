@@ -853,6 +853,8 @@ pub struct LiveStroke {
     points: Vec<StrokePoint>,
     /// The document and revision the stroke started on.
     base: (photocraft_doc::DocId, u64),
+    /// See [`LiveCommit::reads`].
+    reads: u64,
 }
 
 pub use photocraft_engine_core::LiveCommit;
@@ -866,6 +868,7 @@ impl LiveStroke {
     /// Start a live stroke of `cmd`: `paint.stroke` (the Brush and Eraser) or `paint.pencil`.
     /// Committing `cmd` with the same params and `"seed": live.seed` gives the same pixels.
     pub fn begin_with(s: &Session, cmd: &str, p: &Value) -> Result<Self> {
+        let reads = photocraft_raster::spill::read_error_generation();
         let captured = crate::channel_cmds::inject_target(s, cmd, p.clone());
         let p = &captured;
         has_paintable(s).map_err(EngineError::Other)?;
@@ -942,6 +945,7 @@ impl LiveStroke {
             cmyk: doc_cmyk_space(s),
             points: Vec::new(),
             base,
+            reads,
         };
         live.push(&pts)?;
         Ok(live)
@@ -960,6 +964,7 @@ impl LiveStroke {
             points: self.points,
             surface: surf.clone(),
             bounds,
+            reads: self.reads,
         })
     }
 
@@ -1200,7 +1205,14 @@ fn color_replacement_setup(s: &Session, p: &Value) -> Result<(Stroke, ReplaceSet
         background: s.tools.background,
     };
     let id = layer_id(s, p)?;
-    Ok((Stroke { brush, points: pts }, rs, id))
+    let stroke = Stroke { brush, points: pts };
+    // NTMapp: from upstream #9644, with a budget that knows the picture's size.
+    // The working copy is dense over the stroke's bounds (#8666).
+    let max = crate::retouch_cmds::stroke_budget(s.active().ok_or(EngineError::NoDocument)?.doc.bounds(), &stroke.brush);
+    crate::retouch_cmds::reject_huge_stroke_within(cmd, &stroke, max)?;
+    // `apply_dab_stroke` reads the full rendered dab rectangle, which the point estimate undercounts.
+    crate::retouch_cmds::reject_huge_extent(cmd, &stroke, 0, max)?;
+    Ok((stroke, rs, id))
 }
 
 /// The History state (and recorded step) name of a Color Replacement edit.

@@ -74,7 +74,8 @@ fn native_options(doc: &Document, opts: &ExportOptions) -> Result<SaveOptions, A
     if opts.strip_exif {
         return Err(photocraft_io::IoError::Unsupported("EXIF removal requires a flat raster output format".into()).into());
     }
-    doc.scratch_health().map_err(AutomationError::Io)?;
+    // NTMapp: a read that failed before may work now, and then the save goes ahead.
+    doc.reread_unreadable().map_err(AutomationError::Io)?;
     let generation = photocraft_raster::spill::read_error_generation();
     let mut out = previews(doc);
     if opts.pcraft_full_composite {

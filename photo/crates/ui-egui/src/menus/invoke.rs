@@ -86,6 +86,10 @@ pub fn invoke(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, params: Va
     {
         authorize(id, &params)?;
     }
+    // NTMapp: an open Puppet or Perspective Warp steps for Undo and Redo, and what changes the document waits for it.
+    if let Some(result) = crate::distort_ui::open_warp::intercept_menu(app, id, &params) {
+        return result;
+    }
     // Ask before committing a pending Type box so cancelling the warning cannot add a history step.
     if matches!(id, "image.mode.grayscale" | "image.mode.bits32")
         && (params.is_null() || params.as_object().is_some_and(|object| object.is_empty()))
@@ -503,6 +507,10 @@ pub(crate) fn invoke_unguarded(app: &mut PhotocraftApp, ctx: &egui::Context, id:
     crate::panels::apply_data_set_ui::end_preview(app);
     // NTMapp: from upstream #13499.
     if let Some(result) = crate::transform_tool::before_save(app, id, &params) {
+        return result;
+    }
+    // NTMapp: a save never leaves out an open Puppet or Perspective Warp.
+    if let Some(result) = crate::distort_ui::open_warp::before_save(app, id) {
         return result;
     }
     if let Some(result) = crate::smart_svg_ui::intercept(app, id, &params) {

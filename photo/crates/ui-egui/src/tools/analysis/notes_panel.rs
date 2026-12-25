@@ -35,8 +35,9 @@ pub(crate) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         .doc_key(NOTE_TEXT)
         .enabled(current.is_some());
     let events = field.show(ui).events;
-    if current.is_some() && std::mem::take(&mut app.ui.analysis.focus_note_text) {
-        let _ = focus::request(ui.ctx(), FocusTarget::Doc(NOTE_TEXT));
+    // NTMapp: a measuring run moves no focus, so the request stays for the run that shows the panel.
+    if current.is_some() && app.ui.analysis.focus_note_text && focus::request(ui.ctx(), FocusTarget::Doc(NOTE_TEXT)) {
+        app.ui.analysis.focus_note_text = false;
     }
     if let Some((i, ..)) = current {
         for event in events.iter() {

@@ -679,6 +679,7 @@ impl MediaSource for Mp4Source {
             }
             let pk = self.audio_packet(a, ainfo, &mut st, i)?;
             if pk.failed {
+                filmcraft_media::damage::mark(); // NTMapp: an export lists the place
                 let range = failed_audio_span(pk_start, s0, sample.duration, src.first().map_or(0, Vec::len));
                 for dst in &mut src {
                     if let Some(span) = dst.get_mut(range.clone()) {

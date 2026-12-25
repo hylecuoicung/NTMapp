@@ -597,7 +597,7 @@ fn copy_mask(s: &mut Session, filter: bool) -> Result<Value> {
         .checked_div(n)
         .and_then(|pixels| pixels.checked_mul(2))
         .ok_or_else(|| EngineError::Other("not enough memory for copying the mask (requested size overflowed); the document was not changed".into()))?;
-    let cover = sel.map(|m| (m.read_region(area), m.format().channels().max(1)));
+    let cover = sel.map(|m| crate::allocation::read_region(m, area, "copying the mask").map(|v| (v, m.format().channels().max(1)))).transpose()?;
     let mut px = crate::allocation::filled(len, 0.0, "copying the mask")?;
     for (i, p) in values.chunks_exact(n).enumerate() {
         px[i * 2] = p.first().copied().unwrap_or(0.0);

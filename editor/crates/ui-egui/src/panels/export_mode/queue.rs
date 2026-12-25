@@ -49,7 +49,13 @@ pub(super) fn queue_column(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
             };
             let file = std::path::Path::new(it["path"].as_str().unwrap_or("")).file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
             let preset = it["preset"].as_str().filter(|s| !s.is_empty()).unwrap_or(CUSTOM);
-            RenderQueueItem::new(RenderItemId::new(id), it["sequenceName"].as_str().unwrap_or(""), file, crate::i18n::t(preset), status)
+            // NTMapp: a row has no text beside "Done", so the preset's says that footage was offline or damaged
+            let notes = [&it["offlineMedia"], &it["result"]["damaged"]].into_iter().filter_map(Value::as_array).map(Vec::len).sum::<usize>();
+            let mut about = crate::i18n::t(preset).to_string();
+            if notes > 0 {
+                about = format!("{about} · {}", tlf!("{n} × footage offline or damaged", n = notes));
+            }
+            RenderQueueItem::new(RenderItemId::new(id), it["sequenceName"].as_str().unwrap_or(""), file, about, status)
         })
         .collect();
     let n = items.len();
@@ -76,10 +82,13 @@ pub(super) fn queue_column(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
             RenderQueueEvent::ClearFinished => Some(("export.queue.clear", json!({}))),
             _ => None,
         };
-        if let Some((command, params)) = action
-            && let Err(e) = app.session.execute(command, params)
-        {
-            app.ui.status = e.to_string();
+        if let Some((command, params)) = action {
+            // NTMapp: one tried again may be refused again as it starts
+            let retried = params["id"].as_u64().filter(|_| command == "export.queue.retry");
+            match app.session.execute(command, params) {
+                Ok(_) => retried.into_iter().for_each(|id| app.ui.export.started.retried(id)),
+                Err(e) => app.ui.status = e.to_string(),
+            }
         }
     }
 }

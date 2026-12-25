@@ -35,7 +35,7 @@
 //! - Paths that came from a document (the project file, a template, an interchange file) are
 //!   opened through [`crate::doc_path`] ([`MediaPool::follow`]); a refused one renders as missing.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -51,6 +51,7 @@ use filmcraft_project::{FileRecord, FileStamp, ItemId, MediaClip, MediaRef, Proj
 use filmcraft_render::offline::OfflineReason;
 
 use crate::Services;
+use crate::job_media::{Patience, Waiting, offline_now};
 
 /// Why an item renders the offline slate, as last seen by the pool.
 #[derive(Clone, Debug, PartialEq)]
@@ -69,6 +70,18 @@ pub struct OfflineMedia {
     pub path: String,
     pub status: &'static str,
     pub error: String,
+}
+
+impl OfflineMedia {
+    pub(crate) fn new(p: &Project, id: ItemId, st: OfflineStatus) -> Self {
+        let status = match st.reason {
+            OfflineReason::Missing => "missing",
+            OfflineReason::MadeOffline => "offline",
+            OfflineReason::Unreadable => "unreadable",
+        };
+        let name = p.item(id).map(|i| i.name.clone()).unwrap_or_default();
+        Self { item: id.0, name, path: st.path, status, error: st.error }
+    }
 }
 
 struct CachedSource {
@@ -1056,6 +1069,66 @@ impl MediaPool {
         Some(OwnCopy { source, state })
     }
 
+    /// NTMapp: whether the host put `item`'s source in by hand ([`Self::insert`]), whatever its file.
+    pub(crate) fn inserted(&self, item: ItemId) -> bool {
+        self.sources.read().unwrap_or_else(PoisonError::into_inner).cached.get(&item).is_some_and(|c| c.key.is_empty())
+    }
+
+    /// NTMapp: the source the pool holds of `item`'s file as its clip names it, unless that is a slate.
+    fn held(&self, item: ItemId, m: &MediaClip) -> Option<SharedSource> {
+        let sources = self.sources.read().unwrap_or_else(PoisonError::into_inner);
+        sources.cached.get(&item).filter(|c| c.key == media_key(m) && !c.source.is_offline_slate()).map(|c| c.source.clone())
+    }
+
+    /// NTMapp: [`Self::own_source`] for a job that waits for its files, which `services` does
+    /// ([`crate::job_media::Waiting`]). What the monitors saw of the file meanwhile does not count.
+    /// `Err`: the file does not open, though it did for the pool before the job.
+    fn waited_source(&self, p: &Project, item: ItemId, services: &dyn Services, as_of: u64) -> Result<Option<OwnCopy>, MediaError> {
+        let Some((item, m, _)) = p.resolve_media(item) else { return Ok(None) };
+        let MediaRef::File { path } = &m.media else { return Ok(None) };
+        let seen = self.generation_as_of(item, as_of);
+        let Ok(file) = self.follow_media(path) else { return Ok(None) };
+        let opened = if m.info.kind == filmcraft_media::MediaKind::ImageSequence {
+            // (a host that keeps no files reads the frames whole: the pool has them)
+            if services.file_loader().is_none() {
+                return Ok(None);
+            }
+            open_image_sequence_with_rate(&file, services, sequence_rate(m), &file_name(path))
+        } else {
+            let Some(reader) = services.reader(&file) else { return Ok(None) };
+            let openers = self.openers.read().unwrap_or_else(PoisonError::into_inner).clone();
+            let open = |r| filmcraft_media::reader::open_reader_within(&file_name(&file), r, &filmcraft_codecs::reader_openers(), &openers, 0);
+            reader.map_err(io_error).and_then(open)
+        };
+        let src = match opened {
+            Ok(src) => src,
+            // no streaming reader for this format: the pool reads it whole
+            Err(MediaError::Unsupported(_)) => return Ok(None),
+            Err(e) if self.held(item, m).is_some() => return Err(e),
+            Err(_) => return Ok(None),
+        };
+        let (source, state, _) = self.unsupported_as_slate(item, path, with_item_raw_settings(src, m, path));
+        state.bound.store(seen, Ordering::Relaxed);
+        Ok(Some(OwnCopy { source, state }))
+    }
+
+    /// NTMapp: what a job reads of `item`, whose file was not there before it began (`gone`), when the
+    /// pool still holds a source of it: that file may read on (one deleted while it is open does), or
+    /// show the slate for a drive that is gone.
+    fn gone_source(&self, p: &Project, item: ItemId, gone: OfflineStatus) -> Option<OwnCopy> {
+        let (item, m, _) = p.resolve_media(item)?;
+        if gone.reason != OfflineReason::Missing {
+            return None;
+        }
+        let held = self.held(item, m)?;
+        let state = Arc::new(SourceState::default());
+        let sources = Arc::downgrade(&self.sources);
+        let mut source = UnsupportedAsSlate::new(held, item, &gone.path, self.offline.clone(), sources, state.clone());
+        source.slate = SlateSource::new(source.inner.info().clone(), &file_name(&gone.path), OfflineReason::Missing);
+        source.gone = Some(gone);
+        Some(OwnCopy { source: Arc::new(source), state })
+    }
+
     fn proxy_source(&self, item: ItemId, path: &str, m: &MediaClip, services: &dyn Services) -> Option<SharedSource> {
         let key = format!("proxy:{path}");
         if let Some((k, s, _)) = self.proxies.read().unwrap_or_else(PoisonError::into_inner).get(&item)
@@ -1100,12 +1173,12 @@ impl MediaPool {
 
     /// A render-side provider bound to a project snapshot (proxies when enabled).
     pub fn provider(self: &Arc<Self>, project: Arc<Project>, services: Arc<dyn Services>) -> PoolProvider {
-        PoolProvider { pool: self.clone(), as_of: self.last_change(), project, services, full_res: false, used: None, own: None }
+        PoolProvider { pool: self.clone(), as_of: self.last_change(), project, services, full_res: false, used: None, own: None, waits: None }
     }
 
     /// A provider that always reads full-resolution media (export).
     pub fn full_res_provider(self: &Arc<Self>, project: Arc<Project>, services: Arc<dyn Services>) -> PoolProvider {
-        PoolProvider { pool: self.clone(), as_of: self.last_change(), project, services, full_res: true, used: None, own: None }
+        PoolProvider { pool: self.clone(), as_of: self.last_change(), project, services, full_res: true, used: None, own: None, waits: None }
     }
 }
 
@@ -1135,6 +1208,23 @@ pub struct PoolProvider {
     used: Option<Mutex<BTreeMap<ItemId, Option<OfflineStatus>>>>,
     /// Per media item, its own copy or None to share the pool's source ([`PoolProvider::own_sources`]).
     own: Option<Mutex<HashMap<ItemId, Option<OwnCopy>>>>,
+    /// NTMapp: for a job that waits for its files ([`PoolProvider::waiting`]).
+    waits: Option<Waits>,
+}
+
+/// NTMapp: what a job that waits for its files knows of them.
+struct Waits {
+    patience: Arc<Patience>,
+    /// Per media item, why it was offline before the job began, if it was: such a file is not waited for.
+    before: Mutex<HashMap<ItemId, Option<OfflineStatus>>>,
+    /// The media opened anew, once each, since the pool held a slate from a look while the file was away.
+    anew: Mutex<HashSet<ItemId>>,
+}
+
+impl Drop for Waits {
+    fn drop(&mut self) {
+        self.patience.end();
+    }
 }
 
 impl PoolProvider {
@@ -1144,6 +1234,64 @@ impl PoolProvider {
     pub fn own_sources(mut self) -> Self {
         self.own = self.full_res.then(Mutex::default);
         self
+    }
+
+    /// NTMapp: this provider of own sources for the job of `progress`, waiting for files that can't be
+    /// read ([`crate::job_media`]). `used`: the media the job reads; what is offline by now stays so.
+    pub(crate) fn waiting(mut self, progress: Arc<filmcraft_export::Progress>, used: impl IntoIterator<Item = ItemId>) -> Self {
+        let before: HashMap<_, _> = used.into_iter().map(|id| (id, offline_now(&self.pool, &self.project, id, &*self.services))).collect();
+        let sequences: Vec<ItemId> = before.iter().filter(|(id, offline)| offline.is_none() && self.is_sequence(**id)).map(|(id, _)| *id).collect();
+        self.waits = Some(Waits { patience: Patience::new(self.services.read_patience(), progress), before: Mutex::new(before), anew: Mutex::default() });
+        for id in sequences {
+            let copy = self.waited_copy(id);
+            if let Some(own) = &mut self.own {
+                own.get_mut().unwrap_or_else(PoisonError::into_inner).insert(id, copy);
+            }
+        }
+        self
+    }
+
+    /// NTMapp: the first file given up on, by its item's name, and why it can't be read.
+    pub(crate) fn lost(&self) -> Option<String> {
+        let (item, why) = self.waits.as_ref()?.patience.first_lost()?;
+        let name = self.project.item(item).map(|i| i.name.clone()).unwrap_or_default();
+        Some(format!("{name} could not be read: {why}"))
+    }
+
+    fn is_sequence(&self, media: ItemId) -> bool {
+        self.project.item(media).and_then(|i| i.as_media()).is_some_and(|m| m.info.kind == filmcraft_media::MediaKind::ImageSequence)
+    }
+
+    /// NTMapp: `services` waiting for the file of `media`, for a job that does.
+    fn services_for(&self, media: Option<ItemId>) -> Arc<dyn Services> {
+        match (&self.waits, media) {
+            (Some(w), Some(item)) => Arc::new(Waiting { services: self.services.clone(), patience: w.patience.clone(), item }),
+            _ => self.services.clone(),
+        }
+    }
+
+    /// NTMapp: this provider's own copy of `media` for a job that waits for its files.
+    fn waited_copy(&self, media: ItemId) -> Option<OwnCopy> {
+        let w = self.waits.as_ref()?;
+        let before = {
+            let mut before = w.before.lock().unwrap_or_else(PoisonError::into_inner);
+            before.entry(media).or_insert_with(|| offline_now(&self.pool, &self.project, media, &*self.services)).clone()
+        };
+        if let Some(gone) = before {
+            return self.pool.gone_source(&self.project, media, gone);
+        }
+        match self.pool.waited_source(&self.project, media, &*self.services_for(Some(media)), self.as_of) {
+            Ok(copy) => copy,
+            Err(e) => {
+                w.patience.give_up(media, e.to_string());
+                None
+            }
+        }
+    }
+
+    /// NTMapp: whether `media` was offline before a job that waits for its files began.
+    fn offline_before(&self, media: ItemId) -> bool {
+        self.waits.as_ref().is_some_and(|w| matches!(w.before.lock().unwrap_or_else(PoisonError::into_inner).get(&media), Some(Some(_))))
     }
 
     /// This provider, remembering the items it is asked for so [`PoolProvider::offline_used`] can
@@ -1170,7 +1318,12 @@ impl PoolProvider {
         if let Some(copy) = own.get(&media) {
             return copy.clone();
         }
-        let copy = self.pool.own_source(&self.project, media, &*self.services, self.as_of);
+        let copy = match &self.waits {
+            // opened as the job began, or shared: one opens by decoding a frame, not to be done under the lock
+            Some(_) if self.is_sequence(media) => None,
+            Some(_) => self.waited_copy(media),
+            None => self.pool.own_source(&self.project, media, &*self.services, self.as_of),
+        };
         // the host is still fetching the file's bytes (the browser): try again next time
         if copy.is_some() || !filmcraft_media::pending::is_set() {
             own.insert(media, copy.clone());
@@ -1193,13 +1346,7 @@ impl PoolProvider {
                     Some(Some(copy)) => copy.state.shown.get().cloned(),
                     _ => self.pool.offline_status(id),
                 })?;
-                let status = match st.reason {
-                    OfflineReason::Missing => "missing",
-                    OfflineReason::MadeOffline => "offline",
-                    OfflineReason::Unreadable => "unreadable",
-                };
-                let name = self.project.item(id).map(|i| i.name.clone()).unwrap_or_default();
-                Some(OfflineMedia { item: id.0, name, path: st.path, status, error: st.error })
+                Some(OfflineMedia::new(&self.project, id, st))
             })
             .collect()
     }
@@ -1212,7 +1359,21 @@ impl filmcraft_render::SourceProvider for PoolProvider {
         let shared = own.is_none();
         let src = match own {
             Some(copy) => Some(copy.source),
-            None if self.full_res => self.pool.full_res_source(&self.project, item, &*self.services),
+            // NTMapp: a file given up on ends the job: no slate for it
+            None if self.read_failure(item).is_some() => None,
+            None if self.full_res => {
+                let waits = media.filter(|media| !self.offline_before(*media));
+                let services = self.services_for(waits);
+                let src = self.pool.full_res_source(&self.project, item, &*services);
+                let away = src.as_ref().is_some_and(|s| s.is_offline_slate()) && self.read_failure(item).is_none();
+                match (&self.waits, waits) {
+                    (Some(w), Some(media)) if away && w.anew.lock().unwrap_or_else(PoisonError::into_inner).insert(media) => {
+                        self.pool.remove(media);
+                        self.pool.full_res_source(&self.project, item, &*services)
+                    }
+                    _ => src,
+                }
+            }
             None => self.pool.source_for(&self.project, item, &*self.services),
         };
         if let (Some(used), Some(media)) = (&self.used, media) {
@@ -1223,6 +1384,10 @@ impl filmcraft_render::SourceProvider for PoolProvider {
             }
         }
         src
+    }
+    fn read_failure(&self, item: ItemId) -> Option<String> {
+        let w = self.waits.as_ref()?;
+        w.patience.lost(self.project.resolve_media(item)?.0)
     }
 }
 
@@ -1296,6 +1461,9 @@ struct UnsupportedAsSlate {
     path: String,
     /// Why no frame of the picture shows, when FilmCraft can't show it at all.
     refused: Option<String>,
+    /// NTMapp: the file was gone before the job that reads this source began ([`MediaPool::gone_source`]):
+    /// what does not read shows the slate, and is silent.
+    gone: Option<OfflineStatus>,
     offline: Arc<RwLock<HashMap<ItemId, Option<OfflineStatus>>>>,
     /// The pool's cached sources, weak so that this wrapper — which that table owns when the pool
     /// cached it — doesn't keep the table alive with its own entry ([`MediaPool::sources`]).
@@ -1344,7 +1512,7 @@ impl UnsupportedAsSlate {
     ) -> Self {
         let slate = SlateSource::new(inner.info().clone(), &file_name(path), OfflineReason::Unreadable);
         let refused = crate::dolby_vision::refusal(inner.info());
-        Self { inner, slate, item, path: path.to_string(), refused, offline, sources, state }
+        Self { inner, slate, item, path: path.to_string(), refused, gone: None, offline, sources, state }
     }
 
     /// The item's record for a picture that doesn't show, for the reason `why`.
@@ -1379,6 +1547,13 @@ impl UnsupportedAsSlate {
         });
     }
 
+    /// NTMapp: whether what does not read shows the slate since the file is gone; its user is told so.
+    fn show_gone(&self) -> bool {
+        let Some(gone) = &self.gone else { return false };
+        self.state.shown.get_or_init(|| gone.clone());
+        true
+    }
+
     /// A frame `decode` gives, or for a picture FilmCraft can't show, why: unsupported, as a frame
     /// its decoder can't decode is.
     fn decode<T>(&self, decode: impl FnOnce() -> filmcraft_media::Result<T>) -> filmcraft_media::Result<T> {
@@ -1399,6 +1574,7 @@ impl MediaSource for UnsupportedAsSlate {
                 self.record_unreadable(why);
                 self.slate.video_frame(req)
             }
+            Err(MediaError::Decode(_) | MediaError::Io(_)) if self.show_gone() => self.slate.video_frame(req),
             r => r,
         }
     }
@@ -1407,11 +1583,15 @@ impl MediaSource for UnsupportedAsSlate {
     fn video_frame_unturned(&self, req: FrameRequest) -> filmcraft_media::Result<(Arc<VideoFrame>, u8)> {
         match self.decode(|| self.inner.video_frame_unturned(req)) {
             Err(MediaError::Unsupported(_)) => self.video_frame(req).map(|f| (f, 0)),
+            Err(MediaError::Decode(_) | MediaError::Io(_)) if self.show_gone() => self.slate.video_frame(req).map(|f| (f, 0)),
             r => r,
         }
     }
     fn audio(&self, start: i64, frames: usize, sample_rate: u32) -> filmcraft_media::Result<AudioBuffer> {
-        self.inner.audio(start, frames, sample_rate)
+        match self.inner.audio(start, frames, sample_rate) {
+            Err(MediaError::Decode(_) | MediaError::Io(_)) if self.show_gone() => self.slate.audio(start, frames, sample_rate),
+            r => r,
+        }
     }
     /// The inner source's orientation: the wrapper only changes what a failed frame
     /// shows, never the picture's own geometry.
@@ -1422,7 +1602,10 @@ impl MediaSource for UnsupportedAsSlate {
         self.inner.cut_short()
     }
     fn audio_stream(&self, stream: usize, start: i64, frames: usize, sample_rate: u32) -> filmcraft_media::Result<AudioBuffer> {
-        self.inner.audio_stream(stream, start, frames, sample_rate)
+        match self.inner.audio_stream(stream, start, frames, sample_rate) {
+            Err(MediaError::Decode(_) | MediaError::Io(_)) if self.show_gone() => self.slate.audio(start, frames, sample_rate),
+            r => r,
+        }
     }
     fn raw_info(&self) -> Option<filmcraft_media::raw::RawInfo> {
         self.inner.raw_info()

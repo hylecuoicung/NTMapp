@@ -71,11 +71,16 @@ fn discarded(app: &PhotocraftApp, id: &str, params: &Value) -> (Option<DocId>, V
     let docs = app.session.documents();
     let target = params.get("document").and_then(Value::as_u64).map(|i| i as usize).or(app.session.active_index());
     // NTMapp: from upstream #13499.
-    let transform = crate::transform_tool::unsaved_transform(app);
+    let transform = open_change(app);
     let mut dirty: Vec<_> =
         affected(app, id, target).into_iter().filter_map(|i| docs.get(i)).filter(|d| d.is_dirty() || Some(d.doc.id) == transform).map(|d| d.doc.id).collect();
     dirty.sort_by_key(|id| Some(*id) != transform);
     (target.and_then(|i| docs.get(i)).map(|d| d.doc.id), dirty)
+}
+
+/// NTMapp: the document whose open Free Transform, Puppet Warp or Perspective Warp a close would lose.
+fn open_change(app: &PhotocraftApp) -> Option<DocId> {
+    crate::transform_tool::unsaved_transform(app).or_else(|| crate::distort_ui::open_warp::unsaved(app))
 }
 
 // NTMapp: from upstream #15287.
@@ -211,7 +216,7 @@ impl PhotocraftApp {
     /// confirmed. The web build has the browser ask before leaving the page while this holds (#1380).
     pub fn has_unsaved_work(&self) -> bool {
         // NTMapp: from upstream #13499.
-        !self.allow_close && (self.session.documents().iter().any(|d| d.is_dirty()) || crate::transform_tool::unsaved_transform(self).is_some())
+        !self.allow_close && (self.session.documents().iter().any(|d| d.is_dirty()) || open_change(self).is_some())
     }
 }
 

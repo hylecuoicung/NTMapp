@@ -492,7 +492,9 @@ impl PhotocraftApp {
             return;
         }
         let id = crate::jobs_ui::open_failure_id(self);
-        self.framework.dialogs.open(OpenFailureAlert { id, alert: HostedAlert::new(Alert::new("PhotoCraft", failures.join("\n"))) });
+        self.framework
+            .dialogs
+            .open(OpenFailureAlert { id, alert: HostedAlert::new(Alert::new(tl!("PhotoCraft"), crate::i18n::named(&failures.join("\n")).into_owned())) });
     }
 
     /// Start queued opens while job slots are free, in the order given: a refusal at the

@@ -24,7 +24,8 @@
 //!
 //! An app is connected only when its settings folder exists: it is installed and was opened once.
 //! Connecting keeps everything else in each file (the app's own preferences, other MCP servers,
-//! the comments and layout of a TOML file) and copies the file to `<file>.bak` before changing it.
+//! the comments and layout of a TOML file) and copies the file to `<file>.bak` before changing it
+//! (`.bak2`, `.bak3`, … when there is one: a copy is never overwritten).
 //! It also drops the entries an uninstalled copy of this image editor left behind (their program is
 //! gone, so the app would only report a failed server) and other entries that run this same program
 //! under another name. Only this image editor's command-line tool counts for that
@@ -416,7 +417,7 @@ pub fn snippet(server: &str, cli: &str, args: &[String]) -> String {
 
 /// Register this app, working in `folder`, in the settings file of each of `targets`. A file that
 /// cannot be read is left alone and listed in [`Report::broken`], unless `replace_broken`: then it
-/// is copied to `.bak` and started afresh with this app's entry.
+/// is copied to `.bak` (`back_up`) and started afresh with this app's entry.
 pub fn connect(targets: &[Target], cli: Option<&Path>, folder: &str, replace_broken: bool) -> Report {
     let mut report = Report {
         server: server_name().to_string(),
@@ -481,6 +482,28 @@ enum FileError {
     Io(String),
 }
 
+/// NTMapp: copies the file `path`, which holds `old`, beside it: to `.bak`, or to the first of `.bak2`, `.bak3`, …
+/// that is free. A copy is never overwritten: it may be all that is left of a damaged file, and the video editor of
+/// the same brand keeps its copies of the same files under the same names.
+fn back_up(path: &Path, old: &str) -> std::io::Result<()> {
+    let mut number = 1u32;
+    loop {
+        let mut copy = path.as_os_str().to_owned();
+        copy.push(".bak");
+        if number > 1 {
+            copy.push(number.to_string());
+        }
+        let copy = PathBuf::from(copy);
+        if !copy.try_exists()? {
+            return std::fs::copy(path, copy).map(drop);
+        }
+        if std::fs::read(&copy).is_ok_and(|kept| kept == old.as_bytes()) {
+            return Ok(());
+        }
+        number += 1;
+    }
+}
+
 /// Register this app in one settings file; returns the entries taken out.
 fn connect_file(path: &Path, app: AiApp, cli: &str, args: &[String], replace_broken: bool) -> Result<Vec<String>, FileError> {
     let old = match std::fs::read_to_string(path) {
@@ -500,10 +523,8 @@ fn connect_file(path: &Path, app: AiApp, cli: &str, args: &[String], replace_bro
         Err(_) => register("", server, cli, args, &exists).map_err(FileError::Broken)?,
     };
     let Some(new) = new else { return Ok(removed) };
-    if old.is_some() {
-        let mut backup = path.as_os_str().to_owned();
-        backup.push(".bak");
-        std::fs::copy(path, PathBuf::from(backup)).map_err(|e| FileError::Io(e.to_string()))?;
+    if let Some(old) = &old {
+        back_up(path, old).map_err(|e| FileError::Io(e.to_string()))?;
     }
     // write beside it, then swap it in: a failed write never leaves the app a half-written file
     let mut temp = path.as_os_str().to_owned();

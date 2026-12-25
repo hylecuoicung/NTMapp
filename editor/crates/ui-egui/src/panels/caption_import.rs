@@ -34,7 +34,7 @@ pub fn show_warnings(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     let name = std::path::Path::new(&shown.path).file_name().map_or_else(|| shown.path.clone(), |n| n.to_string_lossy().into_owned());
     let mut still_open = true;
     let prompt = Prompt::new(tl!("Part of the file was not imported as it is"), tlf!("{name} was imported with these changes:", name))
-        .lines(shown.warnings.iter().map(|w| w.clone().into()))
+        .lines(shown.warnings.iter().map(|w| crate::i18n::named(w).into_owned().into()))
         .automation_key("captionImport.warnings")
         .opened(craft::ui::contract::Bind::bound(&mut still_open))
         // NTMapp: the default answer, so Enter closes the window as Escape does.

@@ -137,7 +137,7 @@ pub(crate) fn bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
                     .unit("%")
                     .scrub_by_label()
                     .codec(codec);
-                if let Some(next) = field.show(ui).value().copied().flatten() {
+                if let Some(next) = crate::option_cells::left(&field.show(ui).events).copied().flatten() {
                     app.ui.tool_options.fill_opacity = next as f32;
                 }
             });

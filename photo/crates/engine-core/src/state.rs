@@ -327,6 +327,9 @@ pub struct LiveCommit {
     pub points: Vec<StrokePoint>,
     pub surface: Surface,
     pub bounds: Rect,
+    // NTMapp: see `matches`.
+    /// [`photocraft_raster::spill::read_error_generation`] when the stroke began.
+    pub reads: u64,
 }
 
 impl LiveCommit {
@@ -341,9 +344,13 @@ impl LiveCommit {
     }
 
     /// Whether a commit of `cmd` with `p` and `pts` on the session's active document takes these pixels.
+    /// Not when a tile failed to read from the scratch disk, or read again, since the stroke began: the
+    /// preview may have painted on the zeros such a tile reads as, which the edit's own check, begun
+    /// after it, can't see. The command then renders the stroke from the document's pixels.
     pub fn matches(&self, s: &Session, cmd: &str, p: &Value, pts: &[StrokePoint]) -> bool {
         let base = s.active().map(|st| (st.doc.id, st.revision));
         self.cmd == cmd
+            && photocraft_raster::spill::check_since(self.reads).is_ok()
             && base == Some(self.base)
             && p.get("seed").and_then(Value::as_u64) == self.seed
             && self.points == pts

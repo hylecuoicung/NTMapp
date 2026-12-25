@@ -25,6 +25,7 @@ pub mod export_tools;
 pub mod graphic_templates;
 pub mod graphics;
 pub mod interchange;
+mod job_media;
 pub mod keyboard;
 mod keyframe_move;
 pub mod marker_color_commands;
@@ -254,6 +255,11 @@ pub trait Services: Send + Sync {
     /// `None`: the frames are read when the sequence is opened.
     fn file_loader(&self) -> Option<filmcraft_media::sequence::FrameLoader> {
         None
+    }
+    /// NTMapp: how long an export, a preview render or a proxy waits for a file it can't read (a drive
+    /// or the network that dropped out) before it stops. Monitors don't wait.
+    fn read_patience(&self) -> std::time::Duration {
+        std::time::Duration::from_secs(10)
     }
     /// Exports are encoded in memory and handed to [`Services::write_file`] (hosts without a
     /// filesystem, e.g. the web: the file is then offered as a download). Otherwise they stream
@@ -755,6 +761,9 @@ pub enum JobKind {
     Preview,
     /// An audio preview render.
     AudioPreview,
+    /// NTMapp: copies made of the project's media: proxies, transcodes, the Project Manager's. Listed as
+    /// "other", as before.
+    Media,
     /// Any other job.
     #[default]
     Other,
@@ -789,7 +798,7 @@ impl Job {
                 JobKind::Queue => "queue",
                 JobKind::Preview => "preview",
                 JobKind::AudioPreview => "audioPreview",
-                JobKind::Other => "other",
+                JobKind::Media | JobKind::Other => "other",
             },
             "progress": self.progress.fraction(),
             // seconds left at the job's recent speed; null until it can tell
@@ -1881,6 +1890,9 @@ mod masks_tests;
 mod media_browser_tests;
 #[cfg(test)]
 mod media_test_util;
+
+#[cfg(test)]
+mod job_media_tests;
 #[cfg(test)]
 mod media_watch_tests;
 #[cfg(test)]

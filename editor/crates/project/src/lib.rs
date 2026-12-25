@@ -64,6 +64,7 @@ mod item;
 mod label;
 mod sequence;
 mod settings;
+mod shared;
 mod source;
 mod track;
 mod view;
@@ -79,6 +80,7 @@ pub use sequence::{
     validate_frame_size,
 };
 pub use settings::{IngestAction, IngestSettings, ProjectSettings, ScratchDisks};
+pub use shared::SharedVec;
 pub use source::resolve_auto_points;
 pub use track::{
     AudioChannels, FieldOptions, FieldProcessing, Marker, MarkerKind, TimeInterpolation, Track, TrackItem, TrackKind, Transition, TransitionAlign,
@@ -537,7 +539,7 @@ impl Project {
             enabled: true,
             link: None,
             group: None,
-            effects,
+            effects: effects.into(),
             markers: Vec::new(),
             gain_db: 0.0,
             frame_hold: None,

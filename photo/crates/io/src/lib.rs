@@ -1231,7 +1231,8 @@ fn checked_stages(
 ) -> Result<EncodedExport, IoError> {
     ctl.check().map_err(|_| IoError::Cancelled)?;
     photocraft_compose::discard_unreadable_pixel_caches();
-    doc.scratch_health().map_err(IoError::Unsupported)?;
+    // NTMapp: a read that failed before may work now, and then the save goes ahead.
+    doc.reread_unreadable().map_err(IoError::Unsupported)?;
     let scratch_generation = photocraft_raster::spill::read_error_generation();
     let mut renderer = renderer;
     // `as_deref_mut` would tie the trait object's lifetime to this function's; the closure shortens it.
