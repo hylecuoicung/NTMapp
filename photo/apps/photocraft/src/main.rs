@@ -511,6 +511,8 @@ fn reserve_ui_threads() {
 }
 
 fn main() -> eframe::Result {
+    // NTMapp: every text says this build's product name, not the original project's.
+    photocraft_ui_egui::i18n::show_product_names();
     let Some(arguments) = prepare_launch() else { return Ok(()) };
 
     // Before anything starts a thread: may re-execute this process with glibc tuned to return
@@ -753,8 +755,11 @@ fn main() -> eframe::Result {
             #[cfg(not(target_os = "linux"))]
             let session = Session::new();
             // Before the first pass: the one install of the craft runtime must see every pass from
-            // the first (R71); the app then runs on that context.
-            PhotocraftApp::setup_window(&cc.egui_ctx, Default::default(), decision, services::config_dir().as_deref());
+            // the first (R71); the app then runs on that context. NTMapp: from upstream #24954. Its window system lists
+            // the connected monitors through winit, so menus and dialogs stay on the monitor that shows the window, and
+            // a window left on a monitor that is gone opens on one that is there.
+            let windows = craft::ui::shell::embed::listed_monitors(cc);
+            PhotocraftApp::setup_window_on(&cc.egui_ctx, Default::default(), decision, services::config_dir().as_deref(), windows);
             let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), session, services);
             app.open_suite(&cc.egui_ctx);
             app.min_frame_ms = uncapped.then_some(1000.0 / 240.0);
@@ -907,6 +912,7 @@ fn main() -> eframe::Result {
             let mut pen = tablet::start(cc, &app.stylus.feed, wintab);
             app.services.tablet_poll = Some(Box::new(move |ctx, raw_input| pen.raw_input_hook(ctx, raw_input)));
             app.services.right_button_down = tablet::right_button_service();
+            app.services.pen_barrel = tablet::pen_barrel_service(&app.stylus.feed);
             app.services.pen_end = tablet::pen_end_service();
             // Paths on the command line (Linux/Windows file associations, `photocraft a.psd`).
             app.open_paths(&files);

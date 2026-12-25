@@ -75,8 +75,8 @@ use crate::mxf_out::{MxfMux, MxfSetup};
 use crate::pipeline::Pipeline;
 use crate::settings::{AudioCodec, BitrateMode, HardwareEncoding};
 use crate::{
-    AudioEncoder, ColorSignal, EncodedPacket, EncoderFactory, EncoderFrame, ExportError, ExportSettings, Format, H264Pass, Out, PrepareAhead, Progress, Report,
-    Result, Stage, VideoEncoder, audio_factories, export_range, frame_span, note_stage, take_hw_encode_decline, timed, video_factories,
+    AudioEncoder, ColorSignal, Damage, EncodedPacket, EncoderFactory, EncoderFrame, ExportError, ExportSettings, Format, H264Pass, Out, PrepareAhead, Progress,
+    Report, Result, Stage, VideoEncoder, audio_factories, export_range, frame_span, note_stage, take_hw_encode_decline, timed, video_factories,
 };
 
 /// Output frames per interleaved group: the video packets of these frames, then the audio up to
@@ -581,6 +581,7 @@ impl Exporter {
             self.ahead = None;
             return Err(ExportError::Cancelled);
         }
+        self.check_footage()?;
         let _ = filmcraft_media::pending::take();
         if !self.measured {
             if !self.settings.part_of_batch {
@@ -620,6 +621,7 @@ impl Exporter {
         if filmcraft_media::pending::take() {
             return Ok(Step::Pending);
         }
+        self.check_footage()?;
         if self.mux.is_none() && self.mxf.is_none() && self.mkv.is_none() {
             self.open_mux()?;
         }
@@ -679,7 +681,22 @@ impl Exporter {
             encoder: Some(self.venc.hardware().unwrap_or("software").to_string()),
             encoder_id: self.venc.id().to_string(),
             warnings: std::mem::take(&mut self.warnings),
+            damaged: self.damage(),
         }))
+    }
+
+    /// NTMapp: an error once footage was given up on.
+    fn check_footage(&self) -> Result<()> {
+        self.pipe.watch.check()?;
+        self.audio.as_ref().map_or(Ok(()), |a| a.watch.check())
+    }
+
+    /// NTMapp: the damaged footage met, in film order.
+    fn damage(&self) -> Vec<Damage> {
+        let mut damage = self.pipe.watch.damage();
+        damage.extend(self.audio.iter().flat_map(|a| a.watch.damage()));
+        damage.sort_by(|a, b| a.start_seconds.total_cmp(&b.start_seconds));
+        damage
     }
 
     /// Encode (and mux) the batch starting at `self.next`, rendering the one after it meanwhile.

@@ -583,6 +583,9 @@ async fn cli_export(a: &Args) {
             for warning in export_warnings(&v) {
                 diag(format_args!("filmcraft-cli: warning: {warning}"));
             }
+            for place in damaged_footage(&v) {
+                diag(format_args!("filmcraft-cli: warning: {place}"));
+            }
             // what the caption sidecar could not hold as it is (STL, SCC and MCC character sets and rows)
             let sidecar = &v["captionSidecar"];
             for warning in sidecar["warnings"].as_array().into_iter().flatten().filter_map(Value::as_str) {
@@ -717,6 +720,16 @@ fn offline_media(result: &Value) -> Vec<Value> {
 fn export_warnings(result: &Value) -> Vec<&str> {
     let reports = std::iter::once(result).chain(added_items(result)).filter_map(|r| r.get("result"));
     reports.filter_map(|r| r.get("warnings").and_then(Value::as_array)).flatten().filter_map(Value::as_str).collect()
+}
+
+/// NTMapp: the places where the footage of the exports in a result is damaged, from the reports
+/// [`export_warnings`] reads, one line each.
+fn damaged_footage(result: &Value) -> Vec<String> {
+    let reports = std::iter::once(result).chain(added_items(result)).filter_map(|r| r.get("result"));
+    let places = reports.filter_map(|r| r.get("damaged").and_then(Value::as_array)).flatten();
+    let s = |o: &Value, k: &str| o.get(k).and_then(Value::as_str).unwrap_or("").to_string();
+    let line = |d: &Value| format!("damaged {} in {} from {} to {}: {}", s(d, "kind"), s(d, "name"), s(d, "start"), s(d, "end"), s(d, "path"));
+    places.map(line).collect()
 }
 
 /// One stderr line per offline item that rendered as placeholder frames (#1054).
@@ -874,6 +887,17 @@ mod format_tests {
         for (name, result, want) in cases {
             assert_eq!(super::export_warnings(&result), want, "{name}");
         }
+    }
+
+    #[test]
+    fn damaged_footage_is_listed_from_direct_and_queued_results() {
+        use serde_json::json;
+        let place = json!({"item": 8, "name": "a.mp4", "path": "/m/a.mp4", "kind": "video", "start": "00:00:01:00", "end": "00:00:01:12"});
+        let line = "damaged video in a.mp4 from 00:00:01:00 to 00:00:01:12: /m/a.mp4";
+        assert_eq!(super::damaged_footage(&json!({"path": "x.mp4", "result": {"damaged": [place]}})), [line]);
+        let queued = json!({"added": [2], "items": [{"id": 1, "result": {"damaged": [place, place]}}, {"id": 2, "result": {"damaged": [place]}}]});
+        assert_eq!(super::damaged_footage(&queued), [line]);
+        assert!(super::damaged_footage(&json!({"path": "x.mp4", "result": {}})).is_empty());
     }
 
     #[test]

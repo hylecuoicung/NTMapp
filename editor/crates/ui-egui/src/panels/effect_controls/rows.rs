@@ -366,7 +366,7 @@ mod tests {
         let mut item = session.active_sequence().unwrap().video_tracks[0].items[0].clone();
         let mut app = FilmcraftApp::new(session, &egui::Context::default());
         for def in filmcraft_project::effect_defs().iter().filter(|d| d.params.iter().any(|p| p.group.is_some())) {
-            item.effects = vec![def.instance()];
+            item.effects = vec![def.instance()].into();
             let build = |app: &mut FilmcraftApp| {
                 let mut rows = RowsBuild::default();
                 effect_rows(app, &mut rows, item.id, &item, Tick::ZERO);

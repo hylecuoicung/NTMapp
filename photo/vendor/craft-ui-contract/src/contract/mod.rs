@@ -391,7 +391,14 @@ pub trait Component: Meta + Sized {
         Self::FOCUS_SCOPE
     }
     /// Keys the focused component keeps from egui and the shortcut dispatcher.
-    const KEYS: crate::runtime::focus::KeyUse = crate::runtime::focus::KeyUse::of(Self::INPUT);
+    // NTMapp: a check box and a radio button take Space alone, so Enter presses the dialog's default button (craft-libs
+    // #10619, which says it in the two components).
+    const KEYS: crate::runtime::focus::KeyUse = match Self::ROLE {
+        Role::CHECK_BOX | Role::RADIO_BUTTON => {
+            crate::runtime::focus::KeyUse::of(Self::INPUT).with_activate(crate::runtime::focus::ActivateKeys::Space)
+        }
+        _ => crate::runtime::focus::KeyUse::of(Self::INPUT),
+    };
     /// The keys this instance keeps in its current state. The default is `KEYS`; a component whose key use depends
     /// on its state (a field that records chords while recording) overrides it, so one component serves every state.
     fn keys(&self) -> crate::runtime::focus::KeyUse {

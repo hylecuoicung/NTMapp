@@ -126,8 +126,8 @@ pub fn status_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let item = chrome_ui::status_item(&app.ui.chrome);
     let document = app.session.active().map(|st| Size::new(st.doc.size.width as f64, st.doc.size.height as f64));
     let zoom = crate::canvas::active_view(app).map(|view| view.zoom);
-    let message =
-        (!app.ui.status.is_empty()).then(|| StatusMessage::new(app.ui.status.clone()).tone(if app.ui.status_error { Tone::Warn } else { Tone::Neutral }));
+    let message = (!app.ui.status.is_empty())
+        .then(|| StatusMessage::new(crate::i18n::named(&app.ui.status).into_owned()).tone(if app.ui.status_error { Tone::Warn } else { Tone::Neutral }));
     let render_path = chrome_ui::render_path_label(app)
         .map(|(label, tip, command)| StatusMessage::new(label).tone(Tone::Warn).command(CommandRef::new(command)).tooltip(tip));
     let redraw = crate::background_redraw::progress(app);
@@ -205,7 +205,7 @@ fn body_members(props: &mut StatusProps<'_>, ui: &mut egui::Ui) {
             if let Some(picked) = out.item {
                 props.out.send(StatusEvent::Item(picked));
             }
-            if let Some(zoom) = out.zoom_edits.value() {
+            if let Some(zoom) = crate::option_cells::left(&out.zoom_edits) {
                 props.out.send(StatusEvent::Zoom(*zoom));
             }
             if let Some(invalid) = out.invalid_zoom {
@@ -236,7 +236,7 @@ pub(crate) fn document_window_status(app: &mut PhotocraftApp, ui: &mut egui::Ui,
         if let (Some(size), Some(view)) = (size, view) {
             let out = StatusReadout::new(Bind::given(view.zoom), size, item, &values).clamp_out_of_range(true).colon_ratio(true).show(ui);
             picked = out.item;
-            edited = out.zoom_edits.value().map(|zoom| {
+            edited = crate::option_cells::left(&out.zoom_edits).map(|zoom| {
                 let mut zoomed = view;
                 zoomed.zoom = *zoom;
                 zoomed

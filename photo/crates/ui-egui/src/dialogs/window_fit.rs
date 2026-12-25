@@ -272,6 +272,41 @@ mod tests {
         assert!(work.contains_rect(now), "{command}: the window, footer and scroll bar included, lies on the screen: opened at {opened:?}, now {now:?}");
     }
 
+    /// NTMapp: the report (photocraft#23489): Preferences left on a second screen that is gone since then opened there
+    /// again, out of sight, with the main window waiting for it.
+    #[test]
+    fn preferences_left_on_a_screen_that_is_gone_open_on_the_one_that_is_there() {
+        let work = laptop();
+        let folder = tempfile::tempdir().expect("a settings folder");
+        let mut store = craft::window::restore::Store::at(&folder.path().join(craft::window::restore::FILE_NAME));
+        let mut left = craft::behavior::placement::Placement::new([900.0, 600.0], 1.0);
+        left.normal.pos = [2400.0, 300.0];
+        left.position_px = Some([2400, 300]);
+        left.monitor = Some(MonitorKey::new("Second", [1920, 1080]));
+        store.set("photocraft.preferences", &left);
+        let ctx = Context::default();
+        let system = FakeSystem::new();
+        system.set_monitors(vec![Monitor::new(MonitorKey::new("laptop", [1366, 768]), [0, 0], [1366, 768], 1.0).with_work_px([0, 0], [1366, 728])]);
+        let spec = craft::ui::runtime::InstallSpec::new(craft::host::target::ShellInfo::default(), Arc::new(system));
+        craft::ui::runtime::install(&ctx, spec.placement(Arc::new(std::sync::Mutex::new(store)))).expect("a fresh context takes the runtime");
+        PhotocraftApp::setup_context(&ctx, Default::default());
+        ctx.set_embed_viewports(false);
+        let mut app = PhotocraftApp::with_context(ctx.clone(), photocraft_engine::Session::new(), Default::default());
+        let windows = framed_windows();
+        for _ in 0..3 {
+            pass(&mut app, &ctx, &windows, work);
+        }
+        crate::menus::invoke(&mut app, &ctx, "edit.preferences.general", json!({})).unwrap();
+        for _ in 0..6 {
+            pass(&mut app, &ctx, &windows, work);
+        }
+        let window = *windows.borrow().values().next().expect("Preferences opened a window of its own");
+        let now = window.outer();
+        // The title bar, to drag it by, and OK and Cancel at the right are on the screen.
+        assert!(work.contains(now.min + vec2(BORDER, BORDER)) && work.contains(now.right_top() + vec2(-2.0 * BORDER, BORDER)), "{now:?} lies on {work:?}");
+        assert!(work.contains(now.center()), "{now:?} lies on {work:?}");
+    }
+
     /// A 1366 × 768 screen whose taskbar takes the bottom 40 pixels.
     fn laptop() -> Rect {
         Rect::from_min_size(pos2(0.0, 0.0), vec2(1366.0, 728.0))

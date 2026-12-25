@@ -565,3 +565,6 @@ mod options_bar_workspace_switcher_tests;
 #[cfg(test)]
 #[path = "options_bar/history_brush_indexed_mode_menu_tests.rs"]
 mod history_brush_indexed_mode_menu_tests;
+
+#[cfg(test)]
+mod session_ends_tests;

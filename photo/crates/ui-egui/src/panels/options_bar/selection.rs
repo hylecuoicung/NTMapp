@@ -11,7 +11,7 @@ use craft::ui::bars::ConstraintFields;
 use craft::ui::buttons::{Button, IconButton, ToggleButton};
 use craft::ui::choice::{Checkbox, Segmented};
 use craft::ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _, SideLabel, Sizing};
-use craft::ui::display::{Divider, Shade, Text};
+use craft::ui::display::{Divider, Elide, Shade, Text};
 use craft::ui::form::Field;
 use craft::ui::layout_components::Row;
 use craft::ui::pickers::Select;
@@ -101,7 +101,7 @@ fn number(
         if let Some(tip) = tip.clone() {
             field = field.tooltip(tip);
         }
-        if let Some(next) = field.show(ui).value().copied().flatten() {
+        if let Some(next) = crate::option_cells::left(&field.show(ui).events).copied().flatten() {
             edited = Some(next);
         }
     });
@@ -209,8 +209,20 @@ fn feather(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     }
     // An emptied field commits no number; the reference application reads it as 0. A value outside 0 to 1000 is
     // clamped without an alert, as in the reference application (#19768).
-    if let Some(next) = shown.value().copied() {
+    if let Some(next) = crate::option_cells::left(&shown.events).copied() {
         app.ui.tool_options.feather = next.unwrap_or(0.0) as f32;
+    }
+    // NTMapp: Escape puts back the value the field had when it took the keyboard, arrow steps too, and asks nothing
+    // about the text it drops. Enter ends the edit, so a later Escape goes back to what it entered.
+    if shown.edit.escaped
+        && let Some(start) = start
+    {
+        app.ui.tool_options.feather = start;
+        ui.data_mut(|data| data.insert_temp(invalid_id, false));
+        return;
+    }
+    if shown.edit.submitted {
+        ui.data_mut(|data| data.insert_temp(start_id, app.ui.tool_options.feather));
     }
     let was_unparsed = ui.data(|data| data.get_temp::<bool>(invalid_id)).unwrap_or(false);
     ui.data_mut(|data| data.insert_temp(invalid_id, shown.edit.unparsed));
@@ -486,9 +498,11 @@ fn marquee(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool) {
     select_and_mask(app, ui);
 }
 
-/// A faint hint after the members.
+/// A faint hint after the members. It stays one line, cut at the end when the bar runs out of room: a wrapped hint
+/// makes the bar's line taller than the shell's options slot (#21965).
+/// NTMapp: from upstream #22165.
 fn hint(ui: &mut egui::Ui, text: String) {
-    Text::new(text).shade(Shade::Faint).show(ui);
+    Text::new(text).shade(Shade::Faint).elide(Elide::End).show(ui);
 }
 
 /// The lassos: operations, Feather, Anti-alias, the Magnetic Lasso's settings, Select and Mask and

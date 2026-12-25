@@ -476,22 +476,48 @@ pub fn tr_ctx<'a>(lang: Lang, context: &str, s: &'a str) -> &'a str {
     branded(lang.i18n().tc(lang.lang, context, s))
 }
 
+/// NTMapp: whether the original projects' app names show as this build's products
+/// ([`show_product_names`]).
+static PRODUCT_NAMES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// NTMapp: from here on what the interface shows names this build's product where the sources, the
+/// catalogs and the engine's messages say "PhotoCraft" ([`ntm_brand::product_names`]). The desktop
+/// app calls it as it starts. Tests read the original words unless they call it.
+pub fn show_product_names() {
+    PRODUCT_NAMES.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn product_names() -> bool {
+    PRODUCT_NAMES.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// NTMapp: a message that reaches the interface as it is (an engine error, what a file could not
+/// keep) as people should read it: with this build's product names ([`show_product_names`]).
+/// Text from [`tr`] and its siblings has them already.
+pub fn named(text: &str) -> std::borrow::Cow<'_, str> {
+    if product_names() { ntm_brand::product_names(text) } else { ntm_brand::rebrand(text) }
+}
+
 /// `text` as this build's brand shows it: the sources spell the default brand's product names, so
-/// under another brand a string naming the product is swapped for its own ([`ntm_brand::rebrand`]).
+/// under another brand a string naming the product is swapped for its own ([`ntm_brand::rebrand`]),
+/// and in the running app the original projects' names are too ([`show_product_names`]).
 /// Each distinct string is rebranded once and kept for the life of the process (a few at most), so
 /// the result borrows for as long as `text` does.
 fn branded(text: &str) -> &str {
-    if ntm_brand::IS_DEFAULT
-        || !(text.contains(ntm_brand::source::PHOTO_PRODUCT) || text.contains(ntm_brand::source::EDITOR_PRODUCT) || text.contains(ntm_brand::source::COMPANY))
-    {
+    let product_names = product_names();
+    let original = product_names && (text.contains(ntm_brand::upstream::PHOTO) || text.contains(ntm_brand::upstream::EDITOR));
+    let default_brand = !ntm_brand::IS_DEFAULT
+        && (text.contains(ntm_brand::source::PHOTO_PRODUCT) || text.contains(ntm_brand::source::EDITOR_PRODUCT) || text.contains(ntm_brand::source::COMPANY));
+    if !original && !default_brand {
         return text;
     }
-    static SEEN: OnceLock<std::sync::Mutex<HashMap<String, &'static str>>> = OnceLock::new();
-    let mut seen = SEEN.get_or_init(Default::default).lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    type Seen = std::sync::Mutex<HashMap<String, &'static str>>;
+    static SEEN: OnceLock<[Seen; 2]> = OnceLock::new();
+    let mut seen = SEEN.get_or_init(Default::default)[usize::from(product_names)].lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     if let Some(done) = seen.get(text) {
         return done;
     }
-    let done: &'static str = Box::leak(ntm_brand::rebrand(text).into_owned().into_boxed_str());
+    let done: &'static str = Box::leak(named(text).into_owned().into_boxed_str());
     seen.insert(text.to_string(), done);
     done
 }
@@ -538,7 +564,7 @@ pub fn fmt(template: &str, args: &[(&str, &str)]) -> String {
 /// The form is the language's CLDR category; `{n}` is written in `0`–`9` without grouping or
 /// isolate marks, as PhotoCraft always has.
 pub fn trn(lang: Lang, n: u64, one: &str, other: &str) -> String {
-    lang.i18n().trn_plain(lang.lang, n, one, other)
+    named(&lang.i18n().trn_plain(lang.lang, n, one, other)).into_owned()
 }
 
 /// A test language whose PhotoCraft catalog is `source` (catalog format), so tests of lookup code
