@@ -29,6 +29,9 @@ const TURNS: usize = 12;
 /// The least height of a list that a person can choose from, in points: two rows.
 const LIST: f32 = 36.0;
 
+/// Points the ink of a text may be higher than its place: accents and tails.
+const TALLER: f32 = 4.0;
+
 /// Points a window of its own may reach over the screen's free area: `window_fit` leaves one alone that hangs over by no
 /// more, since a window's borders are empty space.
 const OVERHANG: f32 = 10.0;
@@ -95,7 +98,13 @@ fn out_of_reach(desk: &mut Desk, viewport: ViewportId, front: Front, first: &Loo
     lost
 }
 
-/// Tells the texts on `panel` that are cut off, shortened or written over one another.
+/// The part `text` is all the words of.
+fn holder<'a>(look: &'a Look, top: usize, text: &Text) -> Option<&'a Part> {
+    let holds = |part: &&Part| part.name.trim() == text.words && part.laid.expand(CLOSE).contains(text.laid.min);
+    look.below(top).iter().filter(holds).min_by(|a, b| a.laid.area().total_cmp(&b.laid.area()))
+}
+
+/// Tells the texts on `panel` that have too little room, are cut off, shortened or written over one another.
 pub(super) fn texts(desk: &Desk, viewport: ViewportId, subject: &str, look: &Look, top: usize, panel: Rect, report: &mut Report) {
     let texts = desk.texts(viewport, panel);
     let in_field = |text: &Text| look.under(top, text.shown.center()).is_some_and(Part::is_field);
@@ -103,6 +112,14 @@ pub(super) fn texts(desk: &Desk, viewport: ViewportId, subject: &str, look: &Loo
     let shortened = |text: &Text| text.words.ends_with('…') && !look.parts.iter().any(|part| part.name.trim() == text.words);
     for (at, text) in texts.iter().enumerate() {
         let words: String = text.words.chars().take(60).collect();
+        if let Some(part) = holder(look, top, text).filter(|part| text.laid.height() > part.laid.height() + TALLER) {
+            let (needs, has) = (text.laid.height(), part.laid.height());
+            report.fault(
+                subject,
+                &desk.screen,
+                &format!("the text \"{words}\" needs a height of {needs:.0} points, its place at {} has {has:.0}", place(part.laid)),
+            );
+        }
         if text.cut() && !in_field(text) {
             report.note(subject, &desk.screen, &format!("the text \"{words}\" is cut off: written at {}, in view {}", place(text.laid), place(text.shown)));
         } else if shortened(text) && !in_field(text) {

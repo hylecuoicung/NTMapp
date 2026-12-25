@@ -191,6 +191,10 @@ fn enter(desk: &mut Desk, begun: &Begun, touch: Touch, stop: &Stop<'_>, report: 
     let (closed, before, handed) = (desk.look(begun.viewport), told(desk, begun.viewport), desk.handed_over());
     press(desk, begun.viewport, Key::Enter);
     if desk.front() != Some(begun.front) || desk.handed_over() > handed {
+        let ui = &desk.state().ui;
+        if touch == Touch::Nothing && ui.status_error {
+            report.note(subject, &screen, &format!("Enter runs it as it opened, and the app says: {}", ui.status));
+        }
         return;
     }
     let look = desk.look(begun.viewport);
