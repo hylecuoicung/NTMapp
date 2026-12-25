@@ -195,6 +195,11 @@ pub(crate) fn save_for_recovery(app: &mut PhotocraftApp) -> Result<(), String> {
         None => return Err("crash-recovery autosaves can't be waited for".into()),
     };
     let confirm = app.services.flush_autosaves.is_some();
+    // NTMapp: the flush took the outcomes from the autosave timer, which would wait for them for ever and never save
+    // that document again.
+    for (id, written, outcome) in &outcomes {
+        let _ = app.autosave.finished(*id, *written, outcome.clone());
+    }
     for (doc, revision, _) in &jobs {
         if failed.iter().any(|(id, _)| *id == doc.id.0) {
             continue;
@@ -207,6 +212,9 @@ pub(crate) fn save_for_recovery(app: &mut PhotocraftApp) -> Result<(), String> {
             failed.push((doc.id.0, format!("{}: the write wasn't confirmed", doc.name)));
         } else {
             log::info!("{} (revision {revision}) saved for recovery", doc.name);
+            // NTMapp: the timer discards only the copies it knows of. One it didn't would come back at the next start
+            // although the document was saved, or closed without saving, since.
+            app.autosave.mark_autosaved(doc.id.0, *revision);
         }
     }
     let failed: Vec<_> = failed.into_iter().map(|(_, why)| why).collect();
