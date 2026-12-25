@@ -32,6 +32,23 @@ fn report_json(r: &filmcraft_interchange::Report) -> Vec<String> {
     r.entries.iter().map(|e| if e.count > 1 { format!("{} (×{})", e.message, e.count) } else { e.message.clone() }).collect()
 }
 
+/// NTMapp: tells the user what `report` says of the document `path`: each note in the Events panel, and a
+/// message that they are there. Only the command's answer had them, which the menus do not show.
+fn tell(s: &mut Session, path: &str, report: &filmcraft_interchange::Report) {
+    let notes = report_json(report);
+    let file = std::path::Path::new(path).file_name().map_or_else(|| path.into(), |n| n.to_string_lossy());
+    match notes.as_slice() {
+        [] => {}
+        [note] => s.toast(format!("{file}: {note}")),
+        _ => {
+            for note in &notes {
+                s.log.push(crate::panels::Level::Info, "app", format!("{file}: {note}"));
+            }
+            s.toast(format!("{file}: {} notes on what is not the same in this file; read them in Window > Events", notes.len()));
+        }
+    }
+}
+
 fn is_file_media(item: &filmcraft_project::ProjectItem) -> bool {
     matches!(&item.kind, ItemKind::Media(m) if matches!(m.media, MediaRef::File { .. }))
 }
@@ -249,6 +266,7 @@ pub(crate) fn place(s: &mut Session, document: Document, bin: Option<BinId>) -> 
             s.state.open_sequences.push(first);
         }
     }
+    tell(s, path, &report);
     Ok(json!({
         "format": format.name(),
         "sequences": seqs.iter().map(|i| i.0).collect::<Vec<_>>(),
@@ -301,6 +319,7 @@ fn export_as(s: &mut Session, p: &Value, premiere: bool) -> Result<Value> {
     let (bytes, mut report) = written.map_err(|e| EngineError::Other(e.to_string()))?;
     s.services.write_file(&path, &bytes).map_err(|e| EngineError::Other(e.to_string()))?;
     let captions = if premiere { write_captions(s, seq, &path, &mut report) } else { Vec::new() };
+    tell(s, &path, &report);
     let mut out = json!({"path": path, "bytes": bytes.len(), "report": report_json(&report)});
     if !captions.is_empty() {
         out["captions"] = json!(captions);
