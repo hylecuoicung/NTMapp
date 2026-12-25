@@ -349,11 +349,18 @@ type App = Harness<'static, Box<PhotocraftApp>>;
 
 /// The whole app with one document, in a window whose title bar the app draws, as it is on Windows.
 fn app() -> App {
-    let mut h = Harness::builder().with_size(egui::vec2(1500.0, 950.0)).with_step_dt(1.0 / 60.0).build_eframe(|cc| {
+    app_on(Arc::new(FakeSystem::new()))
+}
+
+/// [`app`] on the desktop `system`. The platform's own has no place in a test: Windows tells which mouse buttons are
+/// down, a scripted press is none of them, and the library ends such a press at its first move, as one whose release
+/// the window never received.
+fn app_on(system: Arc<FakeSystem>) -> App {
+    let mut h = Harness::builder().with_size(egui::vec2(1500.0, 950.0)).with_step_dt(1.0 / 60.0).build_eframe(move |cc| {
         use craft::window::policy::{CaptionFamily, Captions, Decision, Desktop, DesktopKind, Frame};
         let desktop = Desktop { kind: DesktopKind::Other, ssd: None, gtk_theme: None, icon_theme: None };
         let frame = Frame::Integrated(Captions { family: CaptionFamily::Windows, layout: craft::window::Layout::default() });
-        PhotocraftApp::setup_window(&cc.egui_ctx, Default::default(), Decision { frame, overridden: None, desktop }, None);
+        PhotocraftApp::setup_window_on(&cc.egui_ctx, Default::default(), Decision { frame, overridden: None, desktop }, None, system);
         let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), Default::default());
         app.session.prefs.edit(|p| p.interface.language = "en".into());
         app.run("file.new", json!({"width": 1200, "height": 900})).unwrap();
@@ -429,7 +436,8 @@ fn picker(h: &App) -> Option<Rect> {
 /// bar, whose row has no end the picker could be fitted to.
 #[test]
 fn the_brush_picker_opens_from_the_options_bar_at_the_size_it_was_given() {
-    let mut h = app();
+    let system = Arc::new(FakeSystem::new());
+    let mut h = app_on(Arc::clone(&system));
     h.state_mut().ui.tool = photocraft_ui_egui::state::Tool::Brush;
     h.run_steps(4);
     let field = h.get_by_role_and_label(egui::accesskit::Role::ComboBox, "Brush Preset picker").rect().center();
@@ -445,16 +453,19 @@ fn the_brush_picker_opens_from_the_options_bar_at_the_size_it_was_given() {
     let corner = first.right_bottom() - Vec2::splat(1.0);
     h.event(Event::PointerMoved(corner));
     h.step();
+    // The system tells the button is down for as long as the drag lasts, as Windows does.
+    system.set_buttons_held(Some(HeldButtons::PRIMARY));
     primary(&h, corner, true);
     h.step();
     for part in [0.5, 1.0] {
         h.event(Event::PointerMoved(corner + Vec2::new(60.0, 40.0) * part));
         h.step();
     }
+    system.set_buttons_held(Some(HeldButtons::NONE));
     primary(&h, corner + Vec2::new(60.0, 40.0), false);
     h.run_steps(4);
     let resized = picker(&h).expect("the picker stays open");
-    assert!(resized.width() > first.width() + 30.0, "the corner resizes it: {first:?} -> {resized:?}");
+    assert!(resized.width() > first.width() + 50.0, "the corner follows the whole drag: {first:?} -> {resized:?}");
     h.key_press(Key::Escape);
     h.run_steps(20);
     assert!(picker(&h).is_none(), "Escape closes it");
