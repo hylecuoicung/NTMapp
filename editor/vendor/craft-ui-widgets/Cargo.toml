@@ -1,0 +1,54 @@
+# NTMapp: the manifest of craft-libs' crates/ui-widgets with the keys it inherits from its workspace
+# written out, and every other craft-libs crate at the revision the editor's workspace pins. See
+# README.md for the patch this copy carries.
+[package]
+name = "craft-ui-widgets"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/storytold/craft-libs"
+rust-version = "1.95"
+description = "Components of the craft UI library: buttons, choices, fields, lists, menus, pickers, tabs, tables and bars"
+publish = false
+autotests = false
+autoexamples = false
+
+[lib]
+# The crate's own tests are not here (they need craft-libs' development crates).
+test = false
+doctest = false
+
+[lints.rust]
+unsafe_code = "forbid"
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(craft_pdf_unicode_fixtures)"] }
+
+[lints.clippy]
+cognitive_complexity = "deny"
+too_many_arguments = "deny"
+wildcard_imports = "deny"
+dbg_macro = "warn"
+todo = "warn"
+
+[features]
+suite = ["testing", "craft-ui-contract/suite"]
+default = []
+# `craft_ui::testing` with the story helpers that show components.
+testing = ["craft-ui-contract/testing"]
+
+[dependencies]
+craft-ui-contract = { git = "https://github.com/storytold/craft-libs", rev = "96d844229469f2d40ee567162f3179991e3bcd5c" }
+craft-behavior = { git = "https://github.com/storytold/craft-libs", rev = "96d844229469f2d40ee567162f3179991e3bcd5c" }
+craft-keymap = { git = "https://github.com/storytold/craft-libs", rev = "96d844229469f2d40ee567162f3179991e3bcd5c", features = ["egui"] }
+craft-theme = { git = "https://github.com/storytold/craft-libs", rev = "96d844229469f2d40ee567162f3179991e3bcd5c" }
+craft-ui-macros = { git = "https://github.com/storytold/craft-libs", rev = "96d844229469f2d40ee567162f3179991e3bcd5c" }
+egui = { version = "0.37", default-features = false }
+craft-host = { git = "https://github.com/storytold/craft-libs", rev = "96d844229469f2d40ee567162f3179991e3bcd5c" }
+craft-i18n = { git = "https://github.com/storytold/craft-libs", rev = "96d844229469f2d40ee567162f3179991e3bcd5c", features = ["collate"] }
+smallvec = "1"
+serde = { version = "1", features = ["derive"] }
+# Picture rasterising: the bounded usvg/resvg stack every Craft app shares, without text or raster images.
+craft-svg = { git = "https://github.com/storytold/craft-libs", rev = "96d844229469f2d40ee567162f3179991e3bcd5c", features = ["draw"] }
+# A picture whose SVG is refused says why once, as the icon set does.
+log = "0.4"
+# A radial menu item without an icon shows the first grapheme of its label.
+unicode-segmentation = "1.13"
