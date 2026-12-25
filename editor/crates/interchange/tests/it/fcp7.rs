@@ -704,6 +704,18 @@ fn centred_mono_breakout_round_trips_centred() {
     assert_eq!(balances(&imp), vec![0.0, 0.0], "{xml}");
 }
 
+/// NTMapp: a value that is no number is left out: kept, the project was saved but could not be opened again.
+#[test]
+fn values_that_are_no_numbers_leave_a_project_that_opens_again() {
+    let doc = premiere_style_doc();
+    let odd = doc.replace("<value>-12.5</value>", "<value>NaN</value>").replace("<vert>-0.1</vert>", "<vert>-inf</vert>");
+    assert_eq!((odd.matches("NaN").count(), odd.matches("-inf").count()), (1, 1));
+    let (imp, _) = import(odd.as_bytes(), Format::Fcp7Xml, None).unwrap();
+    let saved = serde_json::to_string(&imp.project).unwrap();
+    let opened: Project = serde_json::from_str(&saved).unwrap();
+    assert_eq!(opened.items.len(), imp.project.items.len());
+}
+
 /// A `timebase` near `i64::MAX` made a rate of ~9e18 per second: with `ntsc` the importer multiplied it by
 /// 1000 (overflow), without it the export overflowed adding 1 to a clamped frame index. The timebase is
 /// limited instead, and the document imports and exports.

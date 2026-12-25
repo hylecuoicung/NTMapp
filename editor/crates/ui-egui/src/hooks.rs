@@ -1,6 +1,8 @@
 /// Audio output provided by the platform layer (cpal on desktop, WebAudio on web).
 pub trait AudioOut {
     /// Start output; `fill(buffer, channels)` is called on the audio thread with interleaved f32.
+    /// NTMapp: an output that no longer runs at the [`Self::sample_rate`] and [`Self::channels`]
+    /// told before refuses `fill`, which was mixed for them, and tells the new ones from then on.
     fn start(&mut self, fill: Box<dyn FnMut(&mut [f32], usize) + Send>) -> Result<u32, String>;
     fn stop(&mut self);
     /// Device sample rate.

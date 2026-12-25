@@ -509,3 +509,111 @@ fn playback_gives_the_scrub_device_back_before_it_opens_its_stream() {
     assert!(!app.scrub.is_open(), "the scrub stream counts as closed");
     app.stop();
 }
+
+/// An output that opens and plays nothing at first, or that runs at another rate than it told.
+struct Moody {
+    starts: Arc<AtomicUsize>,
+    played: Arc<std::sync::atomic::AtomicU64>,
+    stops: Arc<AtomicUsize>,
+    /// The rate told, and the one the device has by now.
+    rates: (u32, u32),
+}
+
+impl AudioOut for Moody {
+    fn start(&mut self, _: Box<dyn FnMut(&mut [f32], usize) + Send>) -> Result<u32, String> {
+        self.starts.fetch_add(1, Ordering::Relaxed);
+        if self.rates.0 != self.rates.1 {
+            self.rates.0 = self.rates.1;
+            return Err("the output device now runs at another rate".into());
+        }
+        self.played.store(0, Ordering::Relaxed);
+        Ok(self.rates.0)
+    }
+    fn stop(&mut self) {
+        self.stops.fetch_add(1, Ordering::Relaxed);
+    }
+    fn sample_rate(&self) -> u32 {
+        self.rates.0
+    }
+    fn played_frames(&self) -> Option<u64> {
+        Some(self.played.load(Ordering::Relaxed))
+    }
+}
+
+fn advance_at(app: &mut FilmcraftApp, ctx: &egui::Context, now: f64) {
+    app.set_now_for_test(now);
+    let mut output = ctx.run_ui(egui::RawInput { time: Some(now), ..Default::default() }, |ui| app.advance_playback(ui.ctx()));
+    output.textures_delta.clear();
+}
+
+/// storytold/filmcraft#5288: a device that needs longer than the stall limit to wake (Windows starts
+/// its audio engine, a headset connects) sounds once it does, from where the picture is by then. One that
+/// never plays is not opened again and again: each try would hold the picture for a second.
+#[test]
+fn an_output_that_wakes_late_sounds_from_where_the_picture_is() {
+    let mut session = Session::default();
+    session.execute("file.openDemoProject", json!({})).unwrap();
+    let ctx = egui::Context::default();
+    let mut app = FilmcraftApp::new(session, &egui::Context::default());
+    let (starts, played, stops) = (Arc::new(AtomicUsize::new(0)), Arc::new(std::sync::atomic::AtomicU64::new(0)), Arc::new(AtomicUsize::new(0)));
+    app.audio = Some(Box::new(Moody { starts: starts.clone(), played: played.clone(), stops, rates: (48_000, 48_000) }));
+    app.play(1.0);
+    app.end_preroll(0.0);
+    assert!(app.playback.audio_clock);
+    advance_at(&mut app, &ctx, 1.5);
+    assert!(!app.playback.audio_clock, "stalled: the wall clock goes on");
+    advance_at(&mut app, &ctx, 2.5);
+    advance_at(&mut app, &ctx, 4.5);
+    assert_eq!(starts.load(Ordering::Relaxed), 1, "a silent device is left alone");
+    let before = app.session.playhead();
+    assert!(before.seconds() > 2.5, "the picture plays on: {}", before.seconds());
+    // it wakes
+    played.store(480, Ordering::Relaxed);
+    advance_at(&mut app, &ctx, 4.6);
+    assert_eq!(starts.load(Ordering::Relaxed), 2);
+    assert!(app.playback.audio_clock, "the sound is back");
+    assert!(app.session.playhead() >= before, "without going back");
+    played.store(4_800, Ordering::Relaxed);
+    advance_at(&mut app, &ctx, 4.7);
+    let moved = app.session.playhead().seconds() - before.seconds();
+    assert!((0.05..0.15).contains(&moved), "the sound is the clock again, from there: {moved}");
+    app.stop();
+}
+
+/// A device that stalls again after each return is given up on after a few.
+#[test]
+fn an_output_that_only_stutters_is_given_up_on() {
+    let mut session = Session::default();
+    session.execute("file.openDemoProject", json!({})).unwrap();
+    let ctx = egui::Context::default();
+    let mut app = FilmcraftApp::new(session, &egui::Context::default());
+    let (starts, played, stops) = (Arc::new(AtomicUsize::new(0)), Arc::new(std::sync::atomic::AtomicU64::new(0)), Arc::new(AtomicUsize::new(0)));
+    app.audio = Some(Box::new(Moody { starts: starts.clone(), played: played.clone(), stops: stops.clone(), rates: (48_000, 48_000) }));
+    app.play(1.0);
+    app.end_preroll(0.0);
+    for i in 0..8 {
+        let at = f64::from(i) * 1.3;
+        advance_at(&mut app, &ctx, at + 1.2);
+        played.store(480, Ordering::Relaxed);
+        advance_at(&mut app, &ctx, at + 1.25);
+    }
+    assert_eq!(starts.load(Ordering::Relaxed), 1 + AUDIO_WAKES as usize);
+    assert!(!app.playback.audio_clock && app.playback.audio_late.is_none() && app.playback.playing);
+    app.stop();
+}
+
+/// Headphones of another rate put in between two plays: the sound is mixed again for them at once, not
+/// played at the wrong speed and pitch, and not after a silence.
+#[test]
+fn an_output_that_changed_its_rate_gets_a_new_mix_at_once() {
+    let mut session = Session::default();
+    session.execute("file.openDemoProject", json!({})).unwrap();
+    let mut app = FilmcraftApp::new(session, &egui::Context::default());
+    let starts = Arc::new(AtomicUsize::new(0));
+    app.audio = Some(Box::new(Moody { starts: starts.clone(), played: Default::default(), stops: Default::default(), rates: (48_000, 44_100) }));
+    app.play(1.0);
+    app.end_preroll(0.0);
+    assert_eq!(starts.load(Ordering::Relaxed), 2);
+    assert!(app.playback.audio_clock);
+    app.stop();
+}

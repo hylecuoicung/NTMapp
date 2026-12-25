@@ -45,6 +45,7 @@ use filmcraft_frame::{AudioBuffer, VideoFrame};
 use filmcraft_media::generators::GeneratorSource;
 use filmcraft_media::raw::RawSettings;
 use filmcraft_media::sequence::ImageSequenceRate;
+use filmcraft_media::turns::{Turn, Turns};
 use filmcraft_media::{FrameRequest, MediaError, MediaInfo, MediaSource, Opener, SharedReader, SharedSource};
 use filmcraft_project::{FileRecord, FileStamp, ItemId, MediaClip, MediaRef, Project};
 use filmcraft_render::offline::OfflineReason;
@@ -283,6 +284,8 @@ pub struct MediaPool {
     /// [`Self::follow`]).
     stored: RwLock<HashMap<String, Option<PathBuf>>>,
     picture_content: Mutex<PictureContent>,
+    /// NTMapp: the photos being opened, which decodes them.
+    opening: Turns<ItemId>,
 }
 
 impl Default for MediaPool {
@@ -297,6 +300,7 @@ impl Default for MediaPool {
             openers: RwLock::new(filmcraft_codecs::openers()),
             stored: RwLock::default(),
             picture_content: Mutex::default(),
+            opening: Turns::default(),
         }
     }
 }
@@ -874,6 +878,13 @@ impl MediaPool {
             return Some(s);
         }
         let key = media_key(m);
+        // NTMapp: the frames of an export ask for a photo several at once. One of them opens it for
+        // all: to open a photo is to decode it.
+        let photo = matches!(m.media, MediaRef::File { .. })
+            && !m.offline
+            && m.info.kind == filmcraft_media::MediaKind::Still
+            && m.info.video.as_ref().is_some_and(|v| filmcraft_media::still::decodes_on_one_thread(&v.codec));
+        let mut turn = None;
         // An open that lost to a change of the item is dropped, and the item resolved again from
         // what is cached now. An open's own commit keeps the generation, so opens of the item that
         // overlap each other are all cached in turn, and this ends once the changes stop.
@@ -894,6 +905,14 @@ impl MediaPool {
                 };
                 (sources.generation(item), reopened_file)
             };
+            if photo && turn.is_none() {
+                turn = match self.opening.take(item) {
+                    Turn::Done => None,
+                    mine_or_late => Some(mine_or_late),
+                };
+                // it may be there by now
+                continue;
+            }
             let (src, offline): (SharedSource, OfflineChange) = match &m.media {
                 MediaRef::Generator(g) => {
                     let v = m.info.video.as_ref();
@@ -1401,16 +1420,20 @@ impl MediaSource for SlateSource {
         let v = self.info.video.as_ref().ok_or(MediaError::NoStream("video"))?;
         let s = req.scale.clamp(1.0 / 64.0, 1.0);
         let (w, h) = (((v.width as f32 * s).round() as u32).max(2), ((v.height as f32 * s).round() as u32).max(2));
-        let mut last = self.last.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(f) = last.as_ref()
-            && f.width == w
-            && f.height == h
-        {
-            return Ok(Arc::new((**f).clone().with_pts(req.time)));
-        }
-        let px = filmcraft_render::offline::slate_rgba8(w as usize, h as usize, &self.name, self.reason);
-        let f = Arc::new(VideoFrame::rgba8(w, h, px));
-        *last = Some(f.clone());
+        let last = self.last.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        let f = match last.filter(|f| f.width == w && f.height == h) {
+            Some(f) => f,
+            None => {
+                // NTMapp: drawn with the lock free. The drawing runs on the pool that renders the
+                // frames, and a thread that waits for a part of it can take the next frame of this
+                // very clip meanwhile: with the lock held it waited for itself, and an export of a
+                // sequence with offline media stopped for good.
+                let px = filmcraft_render::offline::slate_rgba8(w as usize, h as usize, &self.name, self.reason);
+                let f = Arc::new(VideoFrame::rgba8(w, h, px));
+                *self.last.lock().unwrap_or_else(PoisonError::into_inner) = Some(f.clone());
+                f
+            }
+        };
         Ok(Arc::new((*f).clone().with_pts(req.time)))
     }
     fn audio(&self, _start: i64, frames: usize, sample_rate: u32) -> filmcraft_media::Result<AudioBuffer> {
@@ -1575,6 +1598,9 @@ impl MediaSource for UnsupportedAsSlate {
     fn still_orientation(&self) -> image::metadata::Orientation {
         self.inner.still_orientation()
     }
+    fn cut_short(&self) -> Option<filmcraft_time::Tick> {
+        self.inner.cut_short()
+    }
     fn audio_stream(&self, stream: usize, start: i64, frames: usize, sample_rate: u32) -> filmcraft_media::Result<AudioBuffer> {
         match self.inner.audio_stream(stream, start, frames, sample_rate) {
             Err(MediaError::Decode(_) | MediaError::Io(_)) if self.show_gone() => self.slate.audio(start, frames, sample_rate),
@@ -1651,6 +1677,9 @@ impl MediaSource for DamagedAsSlate {
     /// shows, never the picture's own geometry.
     fn still_orientation(&self) -> image::metadata::Orientation {
         self.inner.still_orientation()
+    }
+    fn cut_short(&self) -> Option<filmcraft_time::Tick> {
+        self.inner.cut_short()
     }
     fn audio_stream(&self, stream: usize, start: i64, frames: usize, sample_rate: u32) -> filmcraft_media::Result<AudioBuffer> {
         self.inner.audio_stream(stream, start, frames, sample_rate)
@@ -1924,6 +1953,29 @@ mod tests {
         // linking the item to another file forgets the reason
         pool.insert_file(item, "/media/cam/b.mov", src.clone());
         assert!(pool.offline_status(item).is_none());
+    }
+
+    /// Many frames of one offline clip rendered at once, as an export renders a batch. The slate is
+    /// drawn on the same threads, so one that waits for a part of it can take the next frame of the
+    /// clip meanwhile, which must not wait for the first.
+    #[test]
+    fn frames_of_an_offline_clip_render_at_once() {
+        use rayon::prelude::*;
+        filmcraft_testkit::with_deadline(120, || {
+            let matte = filmcraft_media::Generator::ColorMatte { color: [0.0; 4] };
+            let info = GeneratorSource::new(matte, 320, 180, Default::default(), filmcraft_time::Tick(100)).info().clone();
+            let slate = SlateSource::new(info, "gone.mov", OfflineReason::Missing);
+            // two sizes in turn, so that most frames have the slate drawn again
+            let frame = |i: i64| slate.video_frame(FrameRequest { time: filmcraft_time::Tick(i), scale: if i % 2 == 0 { 1.0 } else { 0.5 } });
+            // between them frames without the clip, whose threads are free to take a part of the drawing
+            let other = || (0..2_000).fold(0u32, |a, i| std::hint::black_box(a.wrapping_add(i)));
+            let pool = rayon::ThreadPoolBuilder::new().num_threads(4).build().unwrap();
+            let widths: Vec<u32> = pool.install(|| {
+                let one = |i: i64| if i % 8 == 0 { frame(i / 8).unwrap().width } else { other().min(1) };
+                (0..1_600).into_par_iter().map(one).collect()
+            });
+            assert!(widths.chunks(16).all(|w| (w[0], w[8]) == (320, 160)), "{widths:?}");
+        });
     }
 
     /// A source whose video decodes (`OK`) or fails as its mode says, switchable at run time.
