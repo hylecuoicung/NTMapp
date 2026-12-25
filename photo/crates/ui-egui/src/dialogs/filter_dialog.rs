@@ -612,6 +612,10 @@ fn command_defaults(app: &PhotocraftApp, command: &str, params: &[Param]) -> Map
     if command == "edit.definePattern" {
         map.insert("name".into(), json!(photocraft_engine::pattern_cmds::default_name(&app.session)));
     }
+    // NTMapp: and its Brush Name dialog the same. With an empty name OK and Enter did nothing, without a word.
+    if command == "edit.defineBrushPreset" {
+        map.insert("name".into(), json!(photocraft_engine::edit_menu_cmds::default_brush_name(&app.session)));
+    }
     // The reference application's Artboard from Layers opens at the next Artboard N and the
     // selected layers' size every time, never a remembered size; past the field's 32000 px
     // range, 0 keeps the bounds.
