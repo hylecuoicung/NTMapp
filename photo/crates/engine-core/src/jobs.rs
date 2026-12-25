@@ -815,7 +815,8 @@ fn run_reading<T: Send + 'static>(
     let work = move |ctx: &JobCtx| -> Result<T> {
         photocraft_compose::discard_unreadable_pixel_caches();
         let health = || source.as_deref().map_or(Ok(()), photocraft_doc::Document::scratch_health).map_err(EngineError::Other);
-        health()?;
+        // NTMapp: a read that failed before may work now. The app's Save starts here, not in `dispatch`.
+        source.as_deref().map_or(Ok(()), photocraft_doc::Document::reread_unreadable).map_err(EngineError::Other)?;
         let generation = photocraft_raster::spill::read_error_generation();
         let value = work(ctx)?;
         if !ctx.shared.item_checks.load(Ordering::Relaxed) {

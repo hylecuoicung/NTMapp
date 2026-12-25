@@ -212,6 +212,17 @@ fn a_document_that_reads_again_is_saved_and_edited_again() {
         t.session.execute("file.saveACopy", json!({"path": path})).unwrap_or_else(|e| panic!("{ext} once the disk reads again: {e}"));
         assert!(std::fs::metadata(&path).unwrap().len() > 0);
     }
+    // File > Save of the app is a job of its own, not a command.
+    t.damage();
+    let _ = photocraft_compose::render(&doc, doc.bounds());
+    assert!(doc.scratch_health().is_err());
+    t.repair();
+    let started = t.session.start_job("file.save", json!({}), "Saving", true, |_| Ok(()), |_, ()| Ok(json!(null))).unwrap();
+    if let photocraft_engine::jobs::Started::Job(id) = started {
+        t.session.wait_job(id).unwrap();
+    }
+    assert!(doc.scratch_health().is_ok());
+
     let stroke = json!({"points": [[300, 60, 1], [345, 120, 1]], "size": 24, "color": "#ff0000", "seed": 5});
     t.session.execute("paint.stroke", stroke.clone()).unwrap();
     let want = t.pixels();
