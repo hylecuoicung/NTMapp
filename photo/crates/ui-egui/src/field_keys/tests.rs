@@ -270,7 +270,7 @@ fn enter_in_the_bars_brush_picker_closes_it_and_the_keys_are_the_pictures() {
 /// Every number field in the options bar of the tools takes a typed number back on Escape, and gives the keyboard up.
 #[test]
 fn escape_puts_the_old_value_back_in_every_number_field_of_the_bars() {
-    let mut wrong = Vec::new();
+    let (mut tried, mut wrong) = (0, Vec::new());
     for tool in [
         Tool::Move,
         Tool::EllipseMarquee,
@@ -307,6 +307,7 @@ fn escape_puts_the_old_value_back_in_every_number_field_of_the_bars() {
             if !h.ctx.text_edit_focused() {
                 continue; // Scrolled out of the bar.
             }
+            tried += 1;
             h.key_press_modifiers(Modifiers::COMMAND, Key::A);
             h.run_steps(2);
             h.event(Event::Text("7".into()));
@@ -322,5 +323,6 @@ fn escape_puts_the_old_value_back_in_every_number_field_of_the_bars() {
             }
         }
     }
+    assert!(tried >= 15, "only {tried} fields took the keyboard");
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
