@@ -107,7 +107,7 @@ mod tests {
         app.run("file.new", serde_json::json!({"width": 8, "height": 8})).unwrap();
         timer(&mut app);
         let first = edit(&mut app);
-        assert_eq!(timer(&mut app), [first.clone()], "being written");
+        assert_eq!(timer(&mut app), std::slice::from_ref(&first), "being written");
 
         assert!(closes(&mut app));
         assert_eq!(timer(&mut app), [first], "written once more for the end of the session, and not again");
