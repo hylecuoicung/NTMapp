@@ -186,6 +186,7 @@ fn a_stand_in_answers_at_once_unless_the_spooler_is_held() {
 /// the window with it.
 #[test]
 fn print_one_copy_does_not_wait_for_a_held_spooler() {
+    crate::install().unwrap();
     let mut s = Session::new();
     s.execute("file.new", json!({"width": 60, "height": 40, "name": "One copy"})).unwrap();
     *s.printer_source_mut() =

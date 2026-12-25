@@ -188,7 +188,7 @@ fn decorate(row: &mut Row) {
         "image.mode.bits8" | "image.mode.bits16" => row.tooltip = Some("Integer".into()),
         "image.mode.bits32" => row.tooltip = Some("Floating point".into()),
         // NTMapp: what the item works on (it is greyed when there is nothing).
-        "filter.localAdjustments" => row.tooltip = Some("Linear and Radial Gradient masks for a Camera Raw Smart Filter, or for the active layer".into()),
+        "filter.localAdjustments" => row.tooltip = Some("Linear and Radial Gradient masks for a RAW Develop Smart Filter, or for the active layer".into()),
         _ => {}
     }
     // ⌥ while choosing an Image › Adjustments item opens it at its last settings (#8900).
