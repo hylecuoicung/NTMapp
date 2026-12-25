@@ -436,12 +436,12 @@ pub(crate) fn find_target(app: &PhotocraftApp, layer: Option<LayerId>, index: Op
         return Ok(Target::Smart { layer, index, snapshot });
     }
     if index.is_some() {
-        return Err("the smart filter is not a Camera Raw filter".into());
+        return Err("the smart filter is not a RAW Develop filter".into());
     }
     if st.active_layer == Some(layer) && app.session.is_enabled(RAW) {
         return Ok(Target::Layer(layer));
     }
-    Err(tl!("Local Adjustments works on a Camera Raw Smart Filter, or on a layer Camera Raw can change: select one first.").into())
+    Err(tl!("Local Adjustments works on a RAW Develop Smart Filter, or on a layer RAW Develop can change: select one first.").into())
 }
 
 /// Whether Filter ▸ Local Adjustments… can open now.
@@ -462,8 +462,8 @@ fn status(app: &PhotocraftApp, target: &Target) -> String {
     let name = app.session.active().and_then(|st| st.doc.layer(target.layer())).map(|l| l.name.clone()).unwrap_or_default();
     let smart = app.session.active().and_then(|st| st.doc.layer(target.layer())).is_some_and(|l| matches!(l.content, LayerContent::Smart(_)));
     let template = match target {
-        Target::Smart { .. } => tl!("The masks of the Camera Raw Smart Filter on “{layer}”. OK replaces them in one step, which Edit ▸ Undo takes back."),
-        Target::Layer(_) if smart => tl!("OK adds a Camera Raw Smart Filter with these masks to “{layer}”."),
+        Target::Smart { .. } => tl!("The masks of the RAW Develop Smart Filter on “{layer}”. OK replaces them in one step, which Edit ▸ Undo takes back."),
+        Target::Layer(_) if smart => tl!("OK adds a RAW Develop Smart Filter with these masks to “{layer}”."),
         Target::Layer(_) => tl!("OK applies these masks to the pixels of “{layer}”."),
     };
     crate::i18n::fmt(template, &[("layer", &name)])

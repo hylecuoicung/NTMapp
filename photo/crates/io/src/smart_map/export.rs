@@ -360,19 +360,25 @@ fn named_value(v: Value) -> Value {
     }
 }
 
+/// NTMapp: what the item [`item_for_filter`] writes for `f` leaves out of it, by name: a blend mode PSD has no form for
+/// (upstream #22567) or a Camera Raw filter's masks. `own_filters` keeps it, as it does a filter without an item.
+pub(crate) fn unsaid(f: &SmartFilter) -> Option<String> {
+    if !f.blend.has_psd_equivalent() {
+        return Some(format!("the {} blend mode", f.blend.label()));
+    }
+    (f.command == camera_raw::COMMAND && camera_raw::has_masks(&f.params)).then(|| "the masks".to_string())
+}
+
 /// Builds a `filterFX` object; filters that can't be written are left out, with a message each.
 pub fn filter_fx(stack: &FilterStack, layer: &str, warnings: &mut Vec<String>) -> Descriptor {
     let mut list = Vec::new();
     for f in &stack.filters {
         match item_for_filter(f) {
             Ok(d) => {
-                // NTMapp: said for a layer's and an effect's blend mode, not for a filter's (upstream #22567).
-                if !f.blend.has_psd_equivalent() {
-                    warnings.push(format!(
-                        "layer \"{layer}\", smart filter {}: {} has no PSD equivalent and was written as Normal; save as .pcraft to preserve it",
-                        f.command,
-                        f.blend.label()
-                    ));
+                // NTMapp: a layer's and an effect's blend mode are named when PSD lacks them, a filter's was not
+                // (upstream #22567).
+                if let Some(part) = unsaid(f) {
+                    warnings.push(format!("layer \"{layer}\": {part} of smart filter {} can't be written to PSD; save as .pcraft to preserve it", f.command));
                 }
                 list.push(Value::Descriptor(d));
             }

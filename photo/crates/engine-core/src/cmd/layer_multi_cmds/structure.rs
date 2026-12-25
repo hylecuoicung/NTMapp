@@ -341,6 +341,53 @@ pub fn merges_clipping_mask(doc: &Document, id: LayerId) -> bool {
         && !crate::clip_group::clipped_to(doc, id).is_empty()
 }
 
+/// Where Merge Down puts the layer `id`: the path of the layer directly below it. An error when the merge would lose
+/// something. The merged pixels take the place of both layers, so one with its eye off would be thrown away unseen, an
+/// adjustment layer below would stop adjusting the picture, and locked pixels would be overwritten.
+// NTMapp: the merge used to run in all of these cases. Stamp Down refuses the same ones.
+pub(crate) fn merge_down_target(doc: &Document, id: LayerId) -> std::result::Result<Vec<usize>, &'static str> {
+    let below = doc.path_of(id).and_then(|path| {
+        let (&idx, parent) = path.split_last()?;
+        Some([parent, &[idx.checked_sub(1)?]].concat())
+    });
+    let Some(below) = below else { return Err("no layer below to merge into") };
+    let (Some(upper), Some(lower)) = (doc.layer(id), doc.layer_at(&below)) else { return Err("no layer below to merge into") };
+    let locks = doc.effective_locks(lower.id);
+    // What merges into a clipped layer is clipped with it: under a hidden base it would vanish from the picture.
+    let base_hidden = lower.clipped && !upper.clipped && crate::clip_group::base_of(doc, lower.id).and_then(|b| doc.layer(b)).is_some_and(|b| !b.visible);
+    if !upper.visible {
+        Err("the layer is hidden")
+    } else if !lower.visible || base_hidden {
+        Err("the layer below is hidden")
+    } else if matches!(lower.content, LayerContent::Adjustment(_)) {
+        Err("the layer below is an adjustment layer")
+    } else if locks.all || locks.pixels {
+        Err("the layer below is locked")
+    } else {
+        Ok(below)
+    }
+}
+
+/// Merge Down needs a layer below the active one that it can merge into.
+pub(crate) fn can_merge_down(s: &Session) -> std::result::Result<(), String> {
+    let d = s.active().ok_or("no document open")?;
+    let id = d.active_layer.ok_or("no active layer")?;
+    merge_down_target(&d.doc, id)?;
+    Ok(())
+}
+
+/// Merge Layers takes several selected layers as they are. One alone is a clipping mask or a group that merges in its
+/// own place, or goes down as Merge Down does ([`merge_layers`]).
+pub(super) fn can_merge_layers(s: &Session) -> std::result::Result<(), String> {
+    let d = s.active().ok_or("no document open")?;
+    match d.selected_layers() {
+        [] => Err("no layer selected".into()),
+        [id] if merges_clipping_mask(&d.doc, *id) || d.doc.layer(*id).is_some_and(Layer::is_group) => Ok(()),
+        [_] => can_merge_down(s),
+        _ => Ok(()),
+    }
+}
+
 /// Merge Clipping Mask: the base and the layers clipped to it become one layer with the base's id, name, place, blend mode,
 /// opacity, locks, colour label and link. Clipped pixels are blended inside the base's pixels and dropped outside it, so
 /// the composite does not change; hidden clipped layers are discarded, as Merge Layers does.

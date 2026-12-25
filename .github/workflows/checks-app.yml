@@ -17,6 +17,10 @@ on:
         description: 'Also build and run the tests on Windows.'
         type: boolean
         default: false
+      quiet:
+        description: 'A job that fails does not make the run fail (GitHub mails about failed runs).'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -36,12 +40,16 @@ env:
     pkg-config libxkbcommon-dev libwayland-dev libx11-dev libxcb1-dev libxcursor-dev libxrandr-dev
     libxi-dev libgl1-mesa-dev libgtk-3-dev libfontconfig1-dev libfreetype-dev libasound2-dev
     libvulkan1 mesa-vulkan-drivers
+  # the fonts upstream's own tests are built with (craft-fonts-ref in <app>/.github/workflows/ci.yml): the
+  # test machines have none for Japanese, and an app that finds no letter for a sign ends its test
+  FONTS_REF: ${{ inputs.app == 'editor' && 'b076417b5880bd4154bd22f00695b1d28c6bea83' || 'cc9269cd8d8258785dac603fba3122e5d2556795' }}
 
 jobs:
   lint:
     name: lint
     runs-on: ubuntu-24.04
     timeout-minutes: 90
+    continue-on-error: ${{ inputs.quiet }}
     defaults:
       run:
         working-directory: ${{ inputs.app }}
@@ -50,7 +58,7 @@ jobs:
       - name: Install Linux packages
         run: sudo apt-get update -q && sudo apt-get install -qy --no-install-recommends $LINUX_PACKAGES
       - name: Install Rust
-        run: rustup toolchain install stable --profile minimal -c clippy -c rustfmt && rustup show active-toolchain
+        run: rustup toolchain install && rustup show active-toolchain
       - run: cargo fmt --check
       - run: cargo clippy --locked --workspace --all-targets --keep-going -- -D warnings
       - name: Layers and assets
@@ -61,11 +69,27 @@ jobs:
     name: build the tests
     runs-on: ubuntu-24.04
     timeout-minutes: 120
+    continue-on-error: ${{ inputs.quiet }}
     defaults:
       run:
         working-directory: ${{ inputs.app }}
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: storytold/craft-fonts
+          ref: ${{ env.FONTS_REF }}
+          path: craft-fonts
+      # the interface in other languages: only the Photo app has it, and some of its tests need it
+      - id: words
+        shell: bash
+        run: if [ -f craft-i18n.rev ]; then echo "rev=$(tr -d '[:space:]' < craft-i18n.rev)" >> "$GITHUB_OUTPUT"; echo "CRAFT_I18N_DIR=$GITHUB_WORKSPACE/craft-i18n" >> "$GITHUB_ENV"; fi
+      - uses: actions/checkout@v4
+        if: ${{ steps.words.outputs.rev != '' }}
+        with:
+          repository: storytold/craft-i18n
+          ref: ${{ steps.words.outputs.rev }}
+          path: craft-i18n
       - name: Install Linux packages
         run: sudo apt-get update -q && sudo apt-get install -qy --no-install-recommends $LINUX_PACKAGES
       - name: More swap for the big test programs
@@ -73,7 +97,7 @@ jobs:
           sudo fallocate -l 10G /mnt/checks-swap && sudo chmod 600 /mnt/checks-swap
           sudo mkswap -q /mnt/checks-swap && sudo swapon /mnt/checks-swap; free -g; df -h / /mnt
       - name: Install Rust
-        run: rustup toolchain install stable --profile minimal -c clippy -c rustfmt && rustup show active-toolchain
+        run: rustup toolchain install && rustup show active-toolchain
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest@0.9.150
@@ -84,6 +108,8 @@ jobs:
           ls -l "$RUNNER_TEMP/tests.tar.zst"; df -h /
         env:
           APP: ${{ inputs.app }}
+          CRAFT_FONTS_DIR: ${{ github.workspace }}/craft-fonts
+          CRAFT_FONTS_REQUIRED: "1"
       - uses: actions/upload-artifact@v4
         with:
           name: tests-${{ inputs.app }}
@@ -100,6 +126,7 @@ jobs:
     name: test ${{ matrix.shard }}
     runs-on: ubuntu-24.04
     timeout-minutes: 90
+    continue-on-error: ${{ inputs.quiet }}
     defaults:
       run:
         working-directory: ${{ inputs.app }}
@@ -108,7 +135,7 @@ jobs:
       - name: Install Linux packages
         run: sudo apt-get update -q && sudo apt-get install -qy --no-install-recommends $LINUX_PACKAGES
       - name: Install Rust
-        run: rustup toolchain install stable --profile minimal && rustup show active-toolchain
+        run: rustup toolchain install && rustup show active-toolchain
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest@0.9.150
@@ -129,6 +156,7 @@ jobs:
     name: windows
     runs-on: windows-latest
     timeout-minutes: 240
+    continue-on-error: ${{ inputs.quiet }}
     defaults:
       run:
         working-directory: ${{ inputs.app }}
@@ -138,15 +166,37 @@ jobs:
       CARGO_TARGET_DIR: 'D:\t'
       CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER: rust-lld
       CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: -Clink-arg=/OPT:NOICF -Clink-arg=/DEBUG:NONE
+      CRAFT_FONTS_DIR: ${{ github.workspace }}/craft-fonts
+      CRAFT_FONTS_REQUIRED: "1"
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: storytold/craft-fonts
+          ref: ${{ env.FONTS_REF }}
+          path: craft-fonts
+      # the interface in other languages: only the Photo app has it, and some of its tests need it
+      - id: words
+        shell: bash
+        run: if [ -f craft-i18n.rev ]; then echo "rev=$(tr -d '[:space:]' < craft-i18n.rev)" >> "$GITHUB_OUTPUT"; echo "CRAFT_I18N_DIR=$GITHUB_WORKSPACE/craft-i18n" >> "$GITHUB_ENV"; fi
+      - uses: actions/checkout@v4
+        if: ${{ steps.words.outputs.rev != '' }}
+        with:
+          repository: storytold/craft-i18n
+          ref: ${{ steps.words.outputs.rev }}
+          path: craft-i18n
       - name: Install Rust
-        run: rustup toolchain install stable --profile minimal -c clippy -c rustfmt && rustup show active-toolchain
+        run: rustup toolchain install && rustup show active-toolchain
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest@0.9.150
       - name: Test
+        env:
+          # on the drive of the repository, as on a PC: a path without a drive means that of its document
+          TEMP: 'D:\tmp'
+          TMP: 'D:\tmp'
         run: |
+          mkdir -p /d/tmp
           skip=(--exclude filmcraft-gpu); [ "${{ inputs.app }}" = photo ] && skip=(--exclude photocraft-web --exclude photocraft-web-boot --exclude photocraft-gpu)
           printf '[profile.default]\nslow-timeout = { period = "60s", terminate-after = 10 }\n' > "$RUNNER_TEMP/limits.toml"
           cargo nextest run --locked --workspace "${skip[@]}" --lib --bins --tests \

@@ -701,6 +701,18 @@ fn a_disabled_shortcut_says_why() {
     let log = take_log(&h.ctx);
     assert!(matches!(log.as_slice(), [(id, Outcome::Disabled(_) | Outcome::Failed(_))] if id == "layer.mergeLayers"), "{log:?}");
     assert!(!h.state().ui.status.is_empty() && h.state().ui.status_error, "the status bar says why");
+    // NTMapp: nor into a layer whose eye is off, here the type layer, which the merge would throw away unseen.
+    let layers: Vec<_> = h.state().session.active().unwrap().doc.layers.iter().map(|l| l.id).collect();
+    let [.., below, top] = layers.as_slice() else { panic!("{layers:?}") };
+    h.state_mut().session.execute("layer.setProps", json!({"layer": below.0, "visible": false})).unwrap();
+    h.state_mut().session.select_layer(*top).unwrap();
+    h.run_steps(2);
+    press(&mut h, "Cmd+E");
+    let log = take_log(&h.ctx);
+    assert!(matches!(log.as_slice(), [(id, Outcome::Disabled(_))] if id == "layer.mergeLayers"), "{log:?}");
+    assert!(h.state().ui.status_error && h.state().ui.status.contains("the layer below is hidden"), "{}", h.state().ui.status);
+    let below = h.state().session.active().unwrap().doc.layer(*below).cloned();
+    assert!(below.is_some_and(|l| !l.visible && matches!(l.content, LayerContent::Text(_))), "the type layer is untouched");
 }
 
 /// The catalog's chords reach PhotoCraft's commands through `run_fired`, whichever of a command's keys is pressed.
