@@ -3,7 +3,8 @@ name: "Pictures: both apps at laptop sizes"
 # Opens every dialog and tool of an app at laptop screen sizes, checks that its buttons are on the
 # screen and that Enter and Esc answer it, and saves pictures to look at before a release.
 # It starts by hand, or when a branch named pictures/<anything> is pushed ("editor" or "photo" in the
-# name leaves the other app out). Nothing is published; the pictures are artifacts of the run.
+# name leaves the other app out; "quiet" in it lets the run end without a failure, so GitHub mails
+# nobody: then read each job). Nothing is published; the pictures are artifacts of the run.
 on:
   push:
     branches: ['pictures/**']
@@ -45,6 +46,7 @@ jobs:
     name: pictures (${{ matrix.app }})
     runs-on: ubuntu-24.04
     timeout-minutes: 120
+    continue-on-error: ${{ contains(github.ref_name, 'quiet') }}
     defaults:
       run:
         working-directory: ${{ matrix.app }}

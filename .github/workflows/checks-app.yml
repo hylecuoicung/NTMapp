@@ -17,6 +17,10 @@ on:
         description: 'Also build and run the tests on Windows.'
         type: boolean
         default: false
+      quiet:
+        description: 'A job that fails does not make the run fail (GitHub mails about failed runs).'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -45,6 +49,7 @@ jobs:
     name: lint
     runs-on: ubuntu-24.04
     timeout-minutes: 90
+    continue-on-error: ${{ inputs.quiet }}
     defaults:
       run:
         working-directory: ${{ inputs.app }}
@@ -64,6 +69,7 @@ jobs:
     name: build the tests
     runs-on: ubuntu-24.04
     timeout-minutes: 120
+    continue-on-error: ${{ inputs.quiet }}
     defaults:
       run:
         working-directory: ${{ inputs.app }}
@@ -120,6 +126,7 @@ jobs:
     name: test ${{ matrix.shard }}
     runs-on: ubuntu-24.04
     timeout-minutes: 90
+    continue-on-error: ${{ inputs.quiet }}
     defaults:
       run:
         working-directory: ${{ inputs.app }}
@@ -149,6 +156,7 @@ jobs:
     name: windows
     runs-on: windows-latest
     timeout-minutes: 240
+    continue-on-error: ${{ inputs.quiet }}
     defaults:
       run:
         working-directory: ${{ inputs.app }}

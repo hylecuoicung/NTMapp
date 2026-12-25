@@ -103,7 +103,8 @@ fn stepping_over_a_recorded_visibility_change_restores_it() {
     // Non-linear Delete of a past state: the step after it now starts from the state before
     // it, so undoing that step also gives back the visibility the deleted step changed.
     s.execute("layerComp.apply", json!({"comp": "Hidden"})).unwrap();
-    s.execute("edit.fill", json!({"color": "#0000ff"})).unwrap();
+    // NTMapp: a hidden layer can't be filled, so the step after the comp changes its opacity.
+    s.execute("layer.setProps", json!({"layer": id, "opacity": 0.5})).unwrap();
     let comp = entries(&s).len() - 2;
     s.execute("history.deleteState", json!({"state": comp})).unwrap();
     assert!(!visible(&s, id));

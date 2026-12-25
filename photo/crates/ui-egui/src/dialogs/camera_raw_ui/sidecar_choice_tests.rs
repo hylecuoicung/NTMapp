@@ -198,6 +198,22 @@ fn ignore_sidecar_done_closes_an_untouched_filmstrip() {
     }
 }
 
+/// NTMapp: with sidecars ignored a rating has nowhere to go: Done says so instead of "nothing to save".
+#[test]
+fn ignore_sidecar_done_says_that_a_rating_is_not_kept() {
+    let (mut app, dng, dir, raw_path, written) = raw_with_sidecar("ignored-done-rating", None);
+    let ctx = app.ctx().clone();
+    app.run("prefs.set", json!({"path": "rawDefaults.ignoreXmpSidecars", "value": true})).unwrap();
+    open_dialog_at(&mut app, &ctx, &dng, &raw_path);
+    menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"rating": 4}}})).unwrap().unwrap();
+    let reply = done(&mut app, &ctx).unwrap();
+    assert_eq!(reply["saved"], json!([]), "{reply}");
+    assert_eq!(app.ui.status, tl!("No settings saved: these raws can't keep a sidecar here"));
+    assert!(app.ui.status_error);
+    assert!(written.lock().unwrap().is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn ignore_sidecar_done_keeps_mixed_edited_and_default_raws_open() {
     for (tag, edit_held, auto_tone) in
