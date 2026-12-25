@@ -29,6 +29,10 @@ pub fn select(app: &mut PhotocraftApp, comp: Option<u32>) {
 }
 
 fn run(app: &mut PhotocraftApp, id: &str, p: Value) {
+    // NTMapp: an open Puppet or Perspective Warp holds it back.
+    if crate::distort_ui::open_warp::holds_panel(app, id) {
+        return;
+    }
     if let Err(e) = app.run(id, p) {
         app.ui.status = e;
         app.ui.status_error = true;

@@ -44,6 +44,8 @@ pub struct Distort {
     pub perspective: Option<crate::perspective_ui::PerspSession>,
     /// The document the open sessions belong to, noted by [`drop_foreign`] on the first frame they are open.
     owner: Option<photocraft_doc::DocId>,
+    /// NTMapp: the committed warps whose jobs still run.
+    applying: Vec<open_warp::Applying>,
 }
 
 impl Distort {
