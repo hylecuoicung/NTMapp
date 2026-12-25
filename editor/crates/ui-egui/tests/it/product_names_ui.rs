@@ -2,7 +2,7 @@
 //! messages keep the original project's name, which the other tests read; `show_product_names` is the switch the
 //! desktop app turns on as it starts.
 
-use crate::support::{Drive, driver};
+use crate::support::{Drive, Launch, driver};
 use egui_kittest::kittest::Queryable;
 use filmcraft_ui_egui::i18n::show_product_names;
 
