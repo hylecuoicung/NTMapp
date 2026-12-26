@@ -1,0 +1,48 @@
+# NTMapp: the manifest of craft-libs' crates/menu with the keys it inherits from its workspace written
+# out, and every other craft-libs crate at the revision editor's workspace pins. See README.md for the
+# patch this copy carries.
+[package]
+name = "craft-menu"
+description = "A Craft app's menus: layouts for macOS, Windows, Linux and the web, shortcuts from craft-keymap, a macOS backend (in craft-window), and key equivalents fed back to egui."
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+rust-version = "1.95"
+repository = "https://github.com/storytold/craft-libs"
+publish = false
+autotests = false
+
+[lib]
+# The crate's own tests are not here (they need craft-libs' development crates); the app's tests
+# cover the patch.
+test = false
+doctest = false
+
+[lints.rust]
+unsafe_code = "forbid"
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(craft_pdf_unicode_fixtures)"] }
+
+[lints.clippy]
+cognitive_complexity = "deny"
+too_many_arguments = "deny"
+wildcard_imports = "deny"
+dbg_macro = "warn"
+todo = "warn"
+
+[features]
+default = []
+suite = ["screen-testing", "craft-ui/suite"]
+screen-testing = ["craft-ui/testing"]
+
+[dependencies]
+craft-behavior = { git = "https://github.com/storytold/craft-libs", rev = "96d844229469f2d40ee567162f3179991e3bcd5c" }
+craft-host = { git = "https://github.com/storytold/craft-libs", rev = "96d844229469f2d40ee567162f3179991e3bcd5c" }
+craft-i18n = { git = "https://github.com/storytold/craft-libs", rev = "96d844229469f2d40ee567162f3179991e3bcd5c", features = ["collate"] }
+craft-keymap = { git = "https://github.com/storytold/craft-libs", rev = "96d844229469f2d40ee567162f3179991e3bcd5c", features = ["egui"] }
+craft-quit = { git = "https://github.com/storytold/craft-libs", rev = "96d844229469f2d40ee567162f3179991e3bcd5c", features = ["ui"] }
+craft-theme = { git = "https://github.com/storytold/craft-libs", rev = "96d844229469f2d40ee567162f3179991e3bcd5c" }
+craft-ui = { git = "https://github.com/storytold/craft-libs", rev = "96d844229469f2d40ee567162f3179991e3bcd5c" }
+craft-window = { git = "https://github.com/storytold/craft-libs", rev = "96d844229469f2d40ee567162f3179991e3bcd5c", features = ["appkit"] }
+egui = { version = "0.37", default-features = false }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

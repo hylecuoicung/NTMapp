@@ -234,6 +234,54 @@ fn importing_an_old_preset_and_a_premiere_file_through_the_dialog() {
     assert_eq!(d.app().session.shortcuts.revision(), before, "a file that is no shortcut set changes nothing");
 }
 
+/// NTMapp: while Keyboard Shortcuts waits for a key (Search by key, a shortcut's cell) a click on a list opens the list
+/// and a click in the search lets it be typed in, and either ends the wait. The field that waited took the keyboard back
+/// in every frame: a list closed again as it opened.
+#[test]
+fn a_list_opens_and_the_search_is_typed_in_while_a_key_is_waited_for() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::{By, NodeT as _, Queryable as _};
+
+    const WAITS: &str = "press keys";
+    let options = |d: &Driver| d.harness.query_all_by_role(Role::ListBoxOption).count();
+    let query = |d: &Driver| d.harness.query(By::new().predicate(|n| n.author_id() == Some("shortcuts.search"))).and_then(|n| n.accesskit_node().value());
+
+    for cell in [true, false] {
+        let mut d = Driver::new();
+        d.menu("help.shortcuts");
+        d.frames(3);
+        d.click("shortcuts.search");
+        d.ok("ui.type", json!({"text": "Close Gap"}));
+        d.frames(2);
+        for list in [true, false] {
+            assert!(!d.shows(WAITS), "cell {cell}: no key is waited for");
+            if cell {
+                d.click("shortcuts.cell.sequence.closeGap");
+            } else {
+                d.harness.query_all_by_label("Search by key").next().expect("the button").click();
+            }
+            d.frames(3);
+            assert!(d.shows(WAITS), "cell {cell}: a key is waited for");
+            if list {
+                let closed = options(&d);
+                d.click("shortcuts.context");
+                d.frames(3);
+                assert!(options(&d) > closed, "cell {cell}: the list is open");
+                d.key("Escape");
+                assert_eq!(options(&d), closed, "cell {cell}: Escape closes the list alone");
+                assert!(d.has("shortcuts.ok"), "cell {cell}: the dialog stays");
+            } else {
+                d.click("shortcuts.search");
+                d.key("Cmd+A");
+                d.ok("ui.type", json!({"text": "Razor"}));
+                d.frames(2);
+                assert_eq!(query(&d).as_deref(), Some("Razor"), "cell {cell}: the search is typed in");
+                assert!(!d.shows(WAITS), "cell {cell}: typing ends the wait");
+            }
+        }
+    }
+}
+
 /// The demo with the shortcuts as on Windows, whichever system the tests run on, and its data in `dir`.
 fn windows_session(dir: &std::path::Path) -> Session {
     let mut s = demo_session();

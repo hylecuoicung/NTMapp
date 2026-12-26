@@ -222,6 +222,7 @@ epaint = { path = "../vendor/epaint" }
 # NTMapp: single craft-libs crates with fixes from newer revisions; the README.md of each folder lists them and
 # says when it goes.
 [patch."https://github.com/storytold/craft-libs"]
+craft-menu = { path = "vendor/craft-menu" }
 craft-timeline = { path = "vendor/craft-timeline" }
 craft-ui-contract = { path = "vendor/craft-ui-contract" }
 craft-ui-widgets = { path = "vendor/craft-ui-widgets" }

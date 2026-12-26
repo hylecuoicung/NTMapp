@@ -398,6 +398,7 @@ epaint = { path = "../vendor/epaint" }
 # says when it goes.
 [patch."https://github.com/storytold/craft-libs"]
 craft-layers = { path = "vendor/craft-layers" }
+craft-menu = { path = "vendor/craft-menu" }
 craft-ui-contract = { path = "vendor/craft-ui-contract" }
 craft-ui-panels = { path = "vendor/craft-ui-panels" }
 craft-ui-patterns = { path = "vendor/craft-ui-patterns" }

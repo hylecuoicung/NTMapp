@@ -253,6 +253,72 @@ fn enter_is_ok_after_a_click_on_a_tab() {
     assert!(!crate::prefs_ui::shortcuts_open(h.state()), "one Enter closes the dialog");
 }
 
+/// NTMapp: while a key is waited for (Search by key, a shortcut's cell, the New shortcut field) the key pressed next is
+/// the one, a click on a list opens the list and a click in the search lets it be typed in, and each of them ends the
+/// wait. The field that waited took the keyboard back in every frame: a list closed again as it opened.
+#[test]
+fn a_list_opens_and_the_search_is_typed_in_while_a_key_is_waited_for() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::By;
+
+    /// Clicks the first control of a role in `roles` whose name starts with `name`.
+    fn click(h: &mut Harness<'_, Box<PhotocraftApp>>, roles: &[Role], name: &str) {
+        let named = By::new().predicate(|node| roles.contains(&node.role()) && node.label().is_some_and(|label| label.starts_with(name)));
+        h.query_all(named).next().unwrap_or_else(|| panic!("no {name}")).click();
+        h.run_steps(3);
+    }
+    let options = |h: &Harness<'_, Box<PhotocraftApp>>| h.query_all_by_role(Role::ListBoxOption).count();
+    // The controls that show the key, which is no command's.
+    let shown = |h: &Harness<'_, Box<PhotocraftApp>>| {
+        let f11 = |text: Option<String>| text.is_some_and(|text| text.contains("F11"));
+        h.query_all(By::new().predicate(move |node| f11(node.label()) || f11(node.value()))).count()
+    };
+
+    for wait in ["Search by key", "New…: ", "New shortcut: "] {
+        let waiting = || {
+            let mut h = harness();
+            crate::prefs_ui::open_shortcuts(h.state_mut(), 0);
+            h.state_mut().prefs_rt.shortcuts.as_mut().unwrap().state.select(&CommandRef::new("file.new"));
+            h.run_steps(5);
+            // Few enough rows that the command's own is in view.
+            click(&mut h, &[Role::SearchInput, Role::TextInput], "Search");
+            h.event(Event::Text("file.new".to_owned()));
+            h.run_steps(3);
+            click(&mut h, &[Role::Button], wait);
+            assert!(crate::prefs_ui::recording(h.state()), "{wait}: a key is waited for");
+            h
+        };
+
+        let mut h = waiting();
+        assert_eq!(shown(&h), 0, "premise: nothing shows the key yet");
+        tap(&mut h, Key::F11, Modifiers::NONE);
+        assert!(shown(&h) > 0, "{wait}: the key pressed is the one");
+
+        let mut h = waiting();
+        let closed = options(&h);
+        click(&mut h, &[Role::ComboBox], "Show");
+        assert!(options(&h) > closed, "{wait}: the list is open");
+        assert!(!crate::prefs_ui::recording(h.state()), "{wait}: opening it ends the wait");
+
+        let mut h = waiting();
+        click(&mut h, &[Role::SearchInput, Role::TextInput], "Search");
+        tap(&mut h, Key::A, Modifiers::COMMAND);
+        h.event(Event::Text("fill".to_owned()));
+        h.run_steps(2);
+        let session = h.state().prefs_rt.shortcuts.as_ref().unwrap();
+        assert_eq!(session.state.snapshot(&session.keymap).unwrap().query, "fill", "{wait}: the search is typed in");
+        assert!(!crate::prefs_ui::recording(h.state()), "{wait}: typing ends the wait");
+    }
+
+    let mut h = harness();
+    crate::prefs_ui::open_shortcuts(h.state_mut(), 0);
+    h.run_steps(5);
+    for waits in [true, false] {
+        click(&mut h, &[Role::Button], "Search by key");
+        assert_eq!(crate::prefs_ui::recording(h.state()), waits, "a second click on Search by key ends the wait");
+    }
+}
+
 /// NTMapp: the Menus tab scrolls to the last menu item, and only the rows in view are drawn: with all of them in every
 /// frame the dialog crept.
 #[test]
