@@ -177,6 +177,89 @@ fn list_view_columns_sort_resize_and_rename() {
     assert_ne!(d.app().session.project.item(ItemId(items[0])).unwrap().name, "Hero shot");
 }
 
+/// NTMapp: a click on another item ends a rename and picks the item it is on, also where the list is sorted by the names:
+/// the renamed one then stands past it.
+#[test]
+fn a_click_that_ends_a_rename_picks_the_item_it_is_on() {
+    let mut wrong = Vec::new();
+    for (view, sorted) in [("list", false), ("icon", true)] {
+        let mut d = project_driver();
+        if sorted {
+            d.exec("project.view.set", json!({"view": view}));
+            d.click("project.sortIcons");
+            d.click("project.sortIcons.name");
+        }
+        let shown = footage_in(&mut d, view);
+        assert!(shown.len() > 3, "premise: items before and after the clicked one: {shown:?}");
+        let (renamed, clicked) = (shown[0].0, shown[2].0);
+        d.exec("project.select", json!({"items": [renamed]}));
+        d.ok("ui.menu.invoke", json!({"id": "projectPanel.rename"}));
+        d.frames(3);
+        d.ok("ui.type", json!({"text": "zzz"}));
+        d.frames(2);
+        // The press of the pointer there: a click on the item alone goes to it wherever it stands.
+        d.ok("ui.click", json!({"id": format!("project.item.{clicked}"), "fx": 0.5, "fy": 0.5}));
+        d.frames(4);
+        let name = d.app().session.project.item(ItemId(renamed)).unwrap().name.clone();
+        assert_eq!(name, "zzz", "premise, {view}: the click enters the name");
+        assert_ne!(footage_in(&mut d, view)[0].0, renamed, "premise, {view}: the items are sorted by the names");
+        let picked = d.app().session.state.project_selection.clone();
+        if picked != [ItemId(clicked)] {
+            wrong.push(format!("{view}: the click on {clicked} picked {picked:?} of {shown:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// NTMapp: so do the gestures that begin with such a click: a drag, a double click and the menu of a right click.
+#[test]
+fn a_gesture_that_ends_a_rename_is_about_the_item_it_began_on() {
+    let mut wrong = Vec::new();
+    for gesture in ["drag", "double click", "right click"] {
+        // frames as short as a double click needs
+        let mut d = Driver::open(demo_session(), builder().with_step_dt(1.0 / 60.0));
+        d.exec("file.newSequence", json!({"name": "Drop", "video": 2, "audio": 2}));
+        d.ok("ui.panel.show", json!({"panel": "Project"}));
+        d.ok("ui.set", json!({"focused": "Project"}));
+        let shown = footage_in(&mut d, "list");
+        assert!(shown.len() > 3, "premise: items before and after the one that is meant: {shown:?}");
+        let (renamed, meant) = (shown[0].0, shown[2].0);
+        d.exec("project.select", json!({"items": [renamed]}));
+        d.ok("ui.menu.invoke", json!({"id": "projectPanel.rename"}));
+        d.frames(3);
+        d.ok("ui.type", json!({"text": "zzz"}));
+        d.frames(2);
+        let id = format!("project.item.{meant}");
+        let taken = match gesture {
+            "drag" => {
+                d.ok("ui.drag", json!({"from": {"id": id}, "to": {"id": "timeline.tracks", "fx": 0.3, "fy": 0.1}, "steps": 16}));
+                d.frames(4);
+                let sequence = d.app().session.active_sequence().unwrap();
+                sequence.video_tracks.iter().chain(&sequence.audio_tracks).flat_map(|track| &track.items).map(|clip| clip.item).next()
+            }
+            "double click" => {
+                d.ok("ui.click", json!({"id": id, "count": 2}));
+                d.frames(4);
+                d.app().session.state.source_item
+            }
+            _ => {
+                d.ok("ui.click", json!({"id": id, "button": "right", "fx": 0.5, "fy": 0.5}));
+                d.frames(4);
+                d.click("project.itemMenu.openInSource");
+                d.frames(2);
+                d.app().session.state.source_item
+            }
+        };
+        let name = d.app().session.project.item(ItemId(renamed)).unwrap().name.clone();
+        assert_eq!(name, "zzz", "premise, {gesture}: it enters the name");
+        assert_ne!(footage_in(&mut d, "list")[0].0, renamed, "premise, {gesture}: the items are sorted by the names");
+        if taken != Some(ItemId(meant)) {
+            wrong.push(format!("the {gesture} on {meant} took {taken:?} of {shown:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 #[test]
 fn icon_view_hover_scrub_sets_in_and_out() {
     let mut d = project_driver();

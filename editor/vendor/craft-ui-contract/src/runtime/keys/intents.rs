@@ -3,6 +3,7 @@
 use super::route::push;
 use super::{Nudge, Source, Stage, current, with};
 use crate::runtime::focus::{self};
+use crate::runtime::overlay;
 use craft_behavior::focus::{EscapeFacts, EscapeStep, escape_step};
 use craft_behavior::{AccessAction, AccessRequest, CancelRule, EditCommand, EditorInput, Intent, MoveMods, NavMove, OwnerClass, PartRef};
 use craft_keymap::{Chord, Key, Mods};
@@ -459,9 +460,21 @@ pub fn with_window_intents(ctx: &Context, rtl: bool, take: impl FnOnce(&mut Inte
     offer_window_intents(ctx, rtl, take)
 }
 
+/// NTMapp: Whether an open modal layer stands over what is drawn now: the running body is not the top modal's own.
+/// With nothing in the modal focused, the window's Enter and Escape are the modal's. A canvas under it is drawn before
+/// it and would take them first.
+fn under_modal(ctx: &Context) -> bool {
+    overlay::any_open(ctx, overlay::OpenFilter::Modal) && !overlay::drawing_top_modal(ctx)
+}
+
 /// Offers window intents to a canvas while the canvas or one of its controls has focus, or nothing has focus.
 /// Other focused controls get the opportunity to use their Escape before the window reads it.
+/// A canvas under an open modal layer is offered nothing.
 pub fn with_canvas_window_intents(ctx: &Context, rtl: bool, take: impl FnOnce(&mut Intents) -> bool) -> bool {
+    // NTMapp: a dialog over the canvas has the window's keys.
+    if under_modal(ctx) {
+        return false;
+    }
     if focus::focused_rec(ctx).is_some_and(|rec| !rec.stop.keys.chrome_key && !focus::is_canvas_member(ctx, &rec)) {
         return false;
     }
@@ -527,14 +540,16 @@ pub(crate) struct Lent {
 }
 
 /// Lends `to`, an arena member that holds the arena's session, the Submit, Cancel and nudge routed to its arena root
-/// `arena` and, while nothing in the window has focus, the window's. The member reads them through `intents_of`;
-/// `give_back` returns what it leaves, so the arena's tool and the scopes around it still see those keys.
+/// `arena` and, while nothing in the window has focus and no modal layer stands over the arena, the window's. The member
+/// reads them through `intents_of`; `give_back` returns what it leaves, so the arena's tool and the scopes around it
+/// still see those keys.
 pub(crate) fn lend(ctx: &Context, arena: Id, to: Id) -> Lent {
     let mut lent = Lent::default();
     if crate::runtime::measure::active(ctx) {
         return lent;
     }
-    let window = focus::focused_rec(ctx).is_none();
+    // NTMapp: a dialog over the canvas has the window's keys.
+    let window = focus::focused_rec(ctx).is_none() && !under_modal(ctx);
     current(ctx, |stage| {
         let sources = [Some(Some(arena)), window.then_some(None)];
         let (mut moved, mut nudge) = (Vec::new(), None);

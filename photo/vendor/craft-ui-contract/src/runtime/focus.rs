@@ -278,6 +278,8 @@ pub(crate) struct State {
     drafts: Vec<Id>,
     /// `drafts` of the pass before the running one, which an ask inside a pass reads.
     last_drafts: Vec<Id>,
+    /// NTMapp: the rename fields the running pass shows, each with the collection its item stands in.
+    renames: Vec<(Id, Id)>,
     /// This viewport's `begin` ran and its `end` has not: a commit asked for now applies to the running pass.
     in_pass: bool,
 }
@@ -1367,6 +1369,12 @@ pub(crate) fn note_draft(ctx: &Context, id: Id) {
     crate::runtime::replay::journal(ctx, || id, |ctx, &id| note_draft(ctx, id));
 }
 
+/// NTMapp: notes that `field` renames an item of the collection `collection`, for [`press_ends_typing`] until the next pass.
+pub(crate) fn note_rename(ctx: &Context, field: Id, collection: Id) {
+    with(ctx, |state| state.renames.push((field, collection)));
+    crate::runtime::replay::journal(ctx, || (field, collection), |ctx, &(field, collection)| note_rename(ctx, field, collection));
+}
+
 /// Whether a text part in the focus of `viewport` held typed text not yet committed at the end of the last pass, with
 /// the focus or under its open edit menu.
 pub(crate) fn draft_held_in(ctx: &Context, viewport: ViewportId) -> bool {
@@ -1474,6 +1482,7 @@ pub(crate) fn begin(ctx: &Context, tab_all_controls: bool, dialog_tab: TabReach,
         state.own_arrival = None;
         state.awaited = None;
         state.last_drafts = std::mem::take(&mut state.drafts);
+        state.renames.clear();
         let host_focus = state.record.host_focus;
         let (acts, announcements) = nav::begin(state, input);
         state.in_pass = true;

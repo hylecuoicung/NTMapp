@@ -22,6 +22,9 @@ use egui::{Context, Id, Rect};
 /// vertical intent only while armed. In a `WheelScope::Bar` scope a value control without a text part is free as in
 /// `Free`, and a field waits for focus and then takes the wheel only with the pointer inside `area`, the scope's. In a
 /// `WheelScope::Scroll` scope a value control takes no wheel at all.
+///
+/// NTMapp: a field stands for the wheel in its part inside `clip` alone. One that a list had scrolled out of view was
+/// stepped by a wheel over the place where it would stand, which shows something else.
 pub(crate) fn register_wheel(
     ctx: &Context,
     sensed: Option<craft_behavior::WheelTaker<Id>>,
@@ -29,12 +32,16 @@ pub(crate) fn register_wheel(
     text: bool,
     scope: WheelScope,
     area: Option<Rect>,
+    clip: Rect,
 ) {
-    let Some(taker) = sensed else { return };
+    let Some(mut taker) = sensed else { return };
     if value_control && scope == WheelScope::Scroll {
         return;
     }
     let field = value_control && text;
+    if field {
+        taker.rect = taker.rect.intersect(clip);
+    }
     let free = !taker.gated && (scope == WheelScope::Free || (scope == WheelScope::Bar && !field));
     let directional = value_control && scope == WheelScope::Directional;
     let zone = taker.zooms_view && !(taker.horizontal || taker.vertical || taker.zoom);

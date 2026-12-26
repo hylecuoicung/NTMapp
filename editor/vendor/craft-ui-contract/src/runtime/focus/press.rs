@@ -47,7 +47,9 @@ pub(crate) fn press_at(ctx: &Context) -> Option<PressAt> {
 /// NTMapp: whether a press at `pos` in `viewport` ends the typing in the field that has the keyboard there. Asked before
 /// the pass the press comes in, on what the last pass showed. A press on the field is its own. `classify_press` alone
 /// judges, in the press's own pass, one that may be on the field's open list, one that ends a composition, one in a
-/// dialog, which keeps what was typed where the press lands on nothing, and one that leaves a field that holds drafts.
+/// dialog, which keeps what was typed where the press lands on nothing, one that leaves a field that holds drafts, and
+/// one that leaves a rename for another item of the same collection: the collection takes the item the user saw there,
+/// and a list sorted by name stands otherwise once the name is entered.
 pub(crate) fn press_ends_typing(ctx: &Context, viewport: ViewportId, pos: Pos2) -> bool {
     if !super::draft_held_in(ctx, viewport) || ime::composing_in(ctx, viewport) {
         return false;
@@ -58,7 +60,9 @@ pub(crate) fn press_ends_typing(ctx: &Context, viewport: ViewportId, pos: Pos2) 
     });
     field.is_some_and(|field| {
         let layer = pointer::layer_showing(ctx, viewport, field);
-        !pointer::owners_at(ctx, viewport, pos).contains(&field) && !overlay::popup_open_over(ctx, viewport, layer)
+        let list = super::with_viewport(ctx, viewport, |state| state.renames.iter().find(|(renames, _)| *renames == field).map(|(_, list)| *list));
+        let pressed = pointer::owners_at(ctx, viewport, pos);
+        !pressed.contains(&field) && list.is_none_or(|list| !pressed.contains(&list)) && !overlay::popup_open_over(ctx, viewport, layer)
     })
 }
 

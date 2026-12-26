@@ -310,9 +310,26 @@ pub(super) struct Drags<K> {
     pub(super) label_rename: Option<LabelPress<K>>,
     /// The row a press an item part won landed on, and whether the row held the lead when the press began.
     pub(super) part_press: Option<(K, bool)>,
+    /// NTMapp: the row under a press that left the renaming of another row. The press comes before the name is entered, and
+    /// the rows can stand otherwise once it is (a list sorted or filtered by name): the rest of the press, and the second
+    /// one of a double click, go by the row and not by the place.
+    pub(super) left_rename: Option<LeftRename<K>>,
     /// The request the collection last made for a row's menu: the row shows as the menu's row, and the response
     /// reports the request (`CollectionResponse::menu`), while a menu hung from the collection is open.
     pub(super) menu: Option<ContextMenuRequest<K>>,
+}
+
+/// NTMapp: what a press that left the renaming of another row was on.
+#[derive(Clone)]
+pub(super) struct LeftRename<K> {
+    pub(super) key: K,
+    /// Where the row stood at that press, in the rows' layer space.
+    pub(super) place: Pos2,
+    /// Whether a part of the row took the press, its thumbnail for one.
+    pub(super) on_part: bool,
+    /// The second press of a double click came with the row standing elsewhere: a part that is under it now belongs to
+    /// another row, and does nothing.
+    pub(super) astray: bool,
 }
 
 /// The second press of a double click that renames when it landed on the item's label.
@@ -357,6 +374,7 @@ impl<K> Default for Drags<K> {
             slow: None,
             label_rename: None,
             part_press: None,
+            left_rename: None,
             menu: None,
         }
     }
@@ -846,10 +864,13 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                 let origin = layer(start.origin);
                 // The header lies above the rows on screen; under a body transform an item's layer point can lie above
                 // the rows' rect.
-                let hit = (start.origin.y >= rect.min.y)
-                    .then(|| layout.hit(Self::logical(layout, rect, rtl, origin), offset))
-                    .flatten()
-                    .filter(|&at| self.source.enabled(at) && !self.source.section_stop(at) && comp.can_drag(&self.source.key(at)));
+                // NTMapp: `Drags::left_rename`.
+                let hit = if let Some(left) = &self.drags.left_rename {
+                    self.index_of(&left.key)
+                } else {
+                    (start.origin.y >= rect.min.y).then(|| layout.hit(Self::logical(layout, rect, rtl, origin), offset)).flatten()
+                };
+                let hit = hit.filter(|&at| self.source.enabled(at) && !self.source.section_stop(at) && comp.can_drag(&self.source.key(at)));
                 if self.drags.sweep.is_none()
                     && let Some(at) = hit
                 {

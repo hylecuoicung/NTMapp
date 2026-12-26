@@ -110,15 +110,26 @@ fn escape_drops_a_drawn_frame_while_a_bar_control_has_the_keyboard() {
 /// that was clicked, Enter is still its own: OK.
 #[test]
 fn enter_in_keyboard_shortcuts_crops_nothing_behind_it() {
-    let mut h = app();
-    draw(&mut h);
-    crate::prefs_ui::open_shortcuts(h.state_mut(), 0);
-    h.run_steps(4);
-    h.get_by_role_and_label(egui::accesskit::Role::Tab, "Menus").click();
-    h.run_steps(4);
-    press(&mut h, Key::Enter);
-    assert_eq!(size(&h), CANVAS, "Enter cropped the picture behind the dialog");
-    assert!(!crate::prefs_ui::shortcuts_open(h.state()), "Enter is OK");
+    for drawn in [true, false] {
+        let mut h = app();
+        if drawn {
+            draw(&mut h);
+        } else {
+            // The tool frames what is selected, and the menu still has the command.
+            h.state_mut().ui.tool = Tool::Move;
+            h.state_mut().run("select.rect", json!({"x": 200, "y": 200, "width": 400, "height": 300})).expect("a selection");
+            h.run_steps(4);
+            h.state_mut().ui.tool = Tool::Crop;
+            h.run_steps(4);
+        }
+        crate::prefs_ui::open_shortcuts(h.state_mut(), 0);
+        h.run_steps(4);
+        h.get_by_role_and_label(egui::accesskit::Role::Tab, "Menus").click();
+        h.run_steps(4);
+        press(&mut h, Key::Enter);
+        assert_eq!(size(&h), CANVAS, "drawn {drawn}: Enter cropped the picture behind the dialog");
+        assert!(!crate::prefs_ui::shortcuts_open(h.state()), "drawn {drawn}: Enter is OK");
+    }
 }
 
 /// An open list keeps its keys: Enter picks the row the keyboard is on and crops nothing.

@@ -29,6 +29,10 @@ revisions of craft-libs.
 - `src/runtime/keys.rs`, `src/runtime/keys/input.rs`, `src/runtime/egui/input.rs` and
   `src/runtime/windows.rs`, from craft-libs #7767: Alt pressed during a drag no longer moves the
   keyboard to the menu bar.
+- `src/runtime/keys/input.rs`, from craft-libs `main`: a key whose press opened or closed a dialog in another window is
+  no longer taken for one that is still held in the window it was pressed in, which ignored its next press: Esc had to
+  be pressed twice in a Color Picker opened from Preferences. The app's `laptop_sweep` covers it, and
+  `editor/vendor/craft-ui-contract` has the same patch.
 - `src/runtime/sampler.rs` and `src/runtime/frame.rs`, from craft-libs #9407: the first click into a
   dialog that just opened over the canvas is no longer ignored.
 - `src/layout/body.rs`, from craft-libs #8567: a dialog's last button (Export) no longer disappears
@@ -57,8 +61,21 @@ revisions of craft-libs.
   it. That goes for both buttons and for a click in any window of the app. A field enters its text only when it is
   drawn, which can be after the panel that was clicked, or in another window, so what was typed for one layer went to
   the layer that was clicked or was lost. A part of a panel that is shown again without a run (`MemoView`) also keeps
-  the note that its field holds text, which it lost: a closing window asks for it too. The `native_tests.rs` of the
-  app's `panel_docking` cover it, and `editor/vendor/craft-ui-contract` has the same patch.
+  the note that its field holds text, which it lost: a closing window asks for it too. A click that leaves the renaming
+  of an item for another item of the same list does not wait (`hooks.rs`, `press.rs` and `drag.rs` in
+  `src/contract/items`): the list takes the item that was seen there, also for the drag or the menu that begins with
+  it, and the rows of the Layers panel can stand otherwise once the name is entered: it can show only the layers with a
+  certain name. The second click of a double click goes on with that item, at the point of it the first one was on. It
+  does nothing where that was a part of the item, such as a thumbnail, and nothing to the item that stands there now. A
+  click on a control that leaves the keyboard with the field, such as the tab of a panel, enters the text too, where
+  craft-libs leaves it as typed
+  (`changing_a_number_fields_edit_target_keeps_typing_live_with_an_unrelated_press` in its own tests): the tab can hide
+  the field. The `native_tests.rs` of the app's `panel_docking` and the editor's interface tests cover it,
+  `layers_rename_click_tests.rs` of the app the renaming, and `editor/vendor/craft-ui-contract` has the same patch.
+- `src/runtime/keys/intents.rs`, our own: Enter and Esc of a window with a dialog in it no longer go to the crop
+  frame, the transform box or the tool on the canvas behind it. The canvas is drawn first, so it took them whenever
+  nothing in the dialog was in focus: after a click on a tab of Keyboard Shortcuts, Enter cropped the picture behind
+  it. `crop_ui/enter/tests.rs` of the app covers it, and `editor/vendor/craft-ui-contract` has the same patch.
 - `src/contract/tooltip.rs`, our own: the tip of a drop-down field or of a button with a popover no longer
   comes up over the open list or popover.
 

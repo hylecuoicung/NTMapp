@@ -904,3 +904,7 @@ mod layers_lock_board_tool_tests;
 #[cfg(test)]
 #[path = "../layers_blank_video_ctrl_click_tests.rs"]
 mod layers_blank_video_ctrl_click_tests;
+
+#[cfg(test)]
+#[path = "layers_rename_click_tests.rs"]
+mod layers_rename_click_tests;

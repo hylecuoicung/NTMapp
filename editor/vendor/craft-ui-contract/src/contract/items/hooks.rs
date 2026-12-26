@@ -1385,7 +1385,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         &mut self,
         comp: &mut C,
         row_ui: &mut Ui,
-        (ctx, _id, rtl): (&Context, Id, bool),
+        (ctx, id, rtl): (&Context, Id, bool),
         (at, key): (usize, &C::Key),
         label: Rect,
     ) {
@@ -1394,6 +1394,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         let editor = comp.rename_editor(row_ui, Bind::bound(&mut draft), label, &name);
         self.renaming.draft = draft;
         if let Some(editor) = editor {
+            focus::note_rename(ctx, editor.response.id, id);
             let gesture = self.renaming.gesture;
             let shifted = editor.submitted && editor.submit_mods.shift;
             let before = Mixed::Same(Rename { key: key.clone(), name: name.clone() });

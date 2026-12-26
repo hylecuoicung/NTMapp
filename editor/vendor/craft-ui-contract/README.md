@@ -39,8 +39,28 @@ revisions of craft-libs.
   drawn, which can be after the panel that was clicked, or in another window. What was typed for one clip went to the
   clip that was clicked or was lost, and after a click on a time ruler it went to the new time. A part of a panel that
   is shown again without a run (`MemoView`) also keeps the note that its field holds text, which it lost: a closing
-  window asks for it too. `native_windows_ui.rs` of the editor's interface tests covers it, and
-  `photo/vendor/craft-ui-contract` has the same patch.
+  window asks for it too. A click that leaves the renaming of an item for another item of the same list does not wait
+  (`hooks.rs`, `press.rs` and `drag.rs` in `src/contract/items`): the list takes the item that was seen there, also for
+  the drag or the menu that begins with it, and one sorted by name stands otherwise once the name is entered. The second
+  click of a double click goes on with that item, at the point of it the first one was on. It does nothing where that
+  was a part of the item, and nothing to the item that stands there now. A list that knows its rows by their place only,
+  the one of Edit Workspaces, still takes the item that stands there then. A click on a control that leaves the
+  keyboard with the field, such as the tab of a panel, enters the text too, where craft-libs leaves it as typed
+  (`changing_a_number_fields_edit_target_keeps_typing_live_with_an_unrelated_press` in its own tests): the tab can hide
+  the field. `native_windows_ui.rs` and `effect_rows_ui.rs` of the editor's interface tests cover it,
+  `project_panel_ui.rs` the renaming, and `photo/vendor/craft-ui-contract` has the same patch.
+- `src/runtime/keys/intents.rs`, our own: Enter and Esc of a window with a dialog in it no longer go to a frame or a
+  tool on the canvas behind it, which is drawn first and took them whenever nothing in the dialog was in focus.
+  `photo/vendor/craft-ui-contract` has the same patch, and Photo's tests cover it.
+- `src/runtime/keys/input.rs`, from craft-libs `main`: a key whose press opened or closed a dialog in another window is
+  no longer taken for one that is still held in the window it was pressed in, which ignored its next press.
+  `photo/vendor/craft-ui-contract` has the same patch, and Photo's tests cover it.
+- `src/runtime/wheel.rs` and `src/contract/steps/sense.rs`, our own, for `pointer_scoped_field_wheel`, which the
+  editor sets: the field with the keyboard takes no wheel while it holds a typed number that is not entered, or while a
+  turn of the wheel that began over something else goes on, and only where it shows. A list that scrolled the
+  field under the pointer went on into it: the number changed, the typed one was gone, and the edit was never closed,
+  so that an Esc much later took back all that was done since. craft-libs `main` has its own rule for fields that do not
+  show since a later revision. `effect_rows_ui.rs` of the editor's interface tests covers it.
 
 ## When the folder can go
 

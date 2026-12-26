@@ -398,6 +398,16 @@ fn scroll_owner_inside(takers: &[WheelTaker<Id>], owner: Id, at: Pos2, dy: f32) 
         .map(|taker| taker.owner)
 }
 
+/// With `pointer_scoped_field_wheel`, whether the wheel at `at` passes the field `focused` that has the keyboard: the
+/// pointer is off it, or, NTMapp's own, another taker's gesture runs. A list that scrolled the field under the pointer
+/// keeps its turn, as it does over any other value. The field stepped in the middle of it, and nobody told it the end of
+/// a gesture that was not its own: its edit stayed open, and an Escape much later took back all that was done since.
+fn passes_field(state: &State, focused: Option<Id>, at: Pos2, now: f64) -> bool {
+    let Some(field) = state.last.iter().find(|taker| taker.field && Some(taker.owner) == focused) else { return false };
+    let others = state.gesture.runs(now) && state.gesture.owner.is_some_and(|owner| owner != field.owner);
+    others || !field.rect.contains(at)
+}
+
 /// The begin hook (H7): rotates the registrations, ends the wheel gesture a press or the gap closed, and splits this
 /// pass's wheel input.
 pub(crate) fn begin(ctx: &Context, pointer_scoped_field_wheel: bool) {
@@ -418,6 +428,9 @@ pub(crate) fn begin(ctx: &Context, pointer_scoped_field_wheel: bool) {
     let focused = focus::focused_stop(ctx).map(|(owner, _)| owner);
     // A text field the app drew itself holds key focus: it reads its own wheel.
     let app_field = wheel_in.is_some() && focus::record(ctx, viewport).host_text;
+    // NTMapp: with the option on, a field with a typed text that is not entered takes no wheel at all: a notch over it
+    // stepped the value from before, and the text was gone.
+    let typing = pointer_scoped_field_wheel && wheel_in.is_some() && focus::draft_held_in(ctx, viewport);
     let hover = pass_pointer.hover.or(frame.as_ref().and_then(|frame| frame.pos));
     // A popup the pointer is over, opened above the focused field's layer, and the canvas a modal keeps open below it
     // take the wheel by position.
@@ -531,9 +544,7 @@ pub(crate) fn begin(ctx: &Context, pointer_scoped_field_wheel: bool) {
                 || touch_rotation != 0.0
                 || touch_pan != Vec2::ZERO;
             if moves || device_end {
-                let outside_field = pointer_scoped_field_wheel
-                    && state.last.iter().find(|taker| taker.field && Some(taker.owner) == focused).is_some_and(|taker| !taker.rect.contains(at));
-                let by_position = by_position || outside_field;
+                let by_position = by_position || (pointer_scoped_field_wheel && passes_field(state, focused, at, now));
                 // A point over a modal admits its own wheel takers, not a canvas below the modal.
                 // A point over a layer admits the takers of that layer, not those of a floating panel or the canvas
                 // below it. The focused field and the owner of the running gesture keep the wheel wherever the
@@ -545,6 +556,7 @@ pub(crate) fn begin(ctx: &Context, pointer_scoped_field_wheel: bool) {
                     .iter()
                     .copied()
                     .filter(|taker| modal_family.as_ref().is_none_or(|family| layer_of(taker).is_some_and(|layer| family.contains(&layer))))
+                    .filter(|taker| !(typing && taker.field && focused == Some(taker.owner)))
                     .filter(|taker| {
                         under.as_ref().is_none_or(|under| {
                             under.holds(layer_of(taker)) || running_owner == Some(taker.owner) || (taker.field && focused == Some(taker.owner))

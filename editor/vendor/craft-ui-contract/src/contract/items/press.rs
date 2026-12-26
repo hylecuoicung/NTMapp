@@ -1,6 +1,6 @@
 //! Presses on rows: select, activate, ask for a row's menu, and the parts an item opens menus from.
 
-use super::drag::{LabelPress, SlowClick};
+use super::drag::{LabelPress, LeftRename, SlowClick};
 use super::lead::PickBy;
 use super::{ItemsHooks, Placement, RowPress, SECTION, section_part};
 use crate::contract::collection::{ActivateOn, CollectionEvent, CollectionProps, ContextMenuRequest, LeadSource, OpenChange, RowPressed, SelectMode};
@@ -82,11 +82,19 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         let ctx = cx.core.ctx.clone();
         let flow = Flow::new(Rect::from_min_size(Pos2::ZERO, rect.size()), rtl);
         let xf = self.xf;
+        // NTMapp: `Drags::left_rename`.
+        let left = self.left_row(&ctx, cx.core.id, layout, at);
+        let moved = left.map_or(Vec2::ZERO, |left| left.moved);
+        let gone = left.is_some_and(|left| left.at.is_none());
+        // A screen point in the rows' layer space.
+        let layer = |at: Pos2| xf.map_or(at, |map| map.to_layer(at)) + moved;
         // A screen point in the layout's logical coordinates, relative to the rows' rect.
         let local = |at: Pos2| {
-            let at = xf.map_or(at, |map| map.to_layer(at)) - rect.min.to_vec2();
+            let at = layer(at) - rect.min.to_vec2();
             if layout.mirrors() && rtl { flow.to_physical(Rect::from_min_size(at, Vec2::ZERO)).min } else { at }
         };
+        // The row a screen point is on.
+        let row_at = |at: Pos2| left.map_or_else(|| layout.hit(local(at), offset), |left| left.at);
         // Whether a screen point is below the header, over the rows: read on screen, since under a body transform an
         // item's layer point can lie above the rows' rect (a graph node at a negative document y).
         let in_rows = |at: Pos2| at.y >= rect.min.y;
@@ -99,9 +107,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         if cx.core.activation.as_ref().is_some_and(|activation| !activation.by_key)
             && let Some(pos) = crate::runtime::pointer::frame_raw(&ctx).pos
             && in_rows(pos)
-            && layout
-                .hit(local(pos), offset)
-                .is_some_and(|at| !self.source.enabled(at) || (self.source.is_section(at) && !self.source.section_stop(at)))
+            && row_at(pos).is_some_and(|at| !self.source.enabled(at) || (self.source.is_section(at) && !self.source.section_stop(at)))
         {
             cx.keep_open();
         }
@@ -110,7 +116,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                 if start.button == craft_behavior::PointerButton::Primary && in_rows(start.origin) =>
             {
                 let origin = local(start.origin);
-                layout.hit(origin, offset).filter(|&at| self.source.enabled(at) && layout.shown(at)).and_then(|at| {
+                row_at(start.origin).filter(|&at| self.source.enabled(at) && layout.shown(at)).and_then(|at| {
                     match self.toggle_cell(props, layout, at, offset, origin) {
                         Some((column, ..)) => self.toggle_open(at, &column).then_some((at, RowPressed::Cell(column))),
                         None => Some((at, RowPressed::Row)),
@@ -130,7 +136,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             // A second press, slow or not, ends the wait of the first.
             self.drags.slow = None;
             let primary = start.button == craft_behavior::PointerButton::Primary;
-            if let Some(at) = layout.hit(local(start.origin), offset).filter(|&at| self.source.enabled(at) && layout.shown(at)) {
+            if let Some(at) = row_at(start.origin).filter(|&at| self.source.enabled(at) && layout.shown(at)) {
                 let on_toggle = self.toggle_cell(props, layout, at, offset, local(start.origin));
                 // A secondary press on a toggle cell asks for the cell's menu and neither toggles nor picks.
                 let secondary_on_toggle = !primary && on_toggle.is_some();
@@ -169,8 +175,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                         && comp.can_rename(&key)
                         && self.selected_keys(&self.selection) == std::slice::from_ref(&key);
                     if slow {
-                        let point = xf.map_or(start.origin, |map| map.to_layer(start.origin));
-                        self.drags.slow = Some(SlowClick { key: key.clone(), at: point, on_label: false, released: None });
+                        self.drags.slow = Some(SlowClick { key: key.clone(), at: layer(start.origin), on_label: false, released: None });
                     }
                     // A secondary press on a row of the selection leaves the selection whole: its menu acts on all of it.
                     let keep = !primary && matches!(Self::select_mode(comp), SelectMode::Multi) && self.holds(at);
@@ -198,16 +203,10 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                         layout,
                         key,
                         at,
-                        RowPress {
-                            primary,
-                            clicks: start.clicks,
-                            origin: local(start.origin),
-                            offset,
-                            layer: xf.map_or(start.origin, |map| map.to_layer(start.origin)),
-                        },
+                        RowPress { primary, clicks: start.clicks, origin: local(start.origin), offset, layer: layer(start.origin) },
                     );
                 }
-            } else {
+            } else if !gone {
                 if primary && start.clicks == 2 {
                     self.events.push(CollectionEvent::EmptyActivated { at: start.origin });
                 }
@@ -231,8 +230,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             && target.part.is_some()
             && in_rows(start.origin)
         {
-            let row = layout
-                .hit(local(start.origin), offset)
+            let row = row_at(start.origin)
                 .filter(|&at| self.source.enabled(at) && layout.shown(at))
                 .filter(|_| target.owner != cx.core.id || target.part.is_some_and(|part| part.key == SECTION));
             if let Some(at) = row {
@@ -281,7 +279,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             && target.part.is_some()
             && target.sense.contains(Sense::PICKS_ITEM)
             && in_rows(start.origin)
-            && let Some(at) = layout.hit(local(start.origin), offset).filter(|&at| self.source.enabled(at) && layout.shown(at))
+            && let Some(at) = row_at(start.origin).filter(|&at| self.source.enabled(at) && layout.shown(at))
         {
             // A modified click is a command on the thumbnail (load as selection, and so on), not a pick.
             let mods = click_mods;
@@ -308,7 +306,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                         .hover
                         .find(|hit| hit.part.is_some() && hit.sense.takes_press())
                         .is_none()
-                    && let Some(row) = layout.hit(local(pos), offset).filter(|&row| self.source.enabled(row) && layout.shown(row))
+                    && let Some(row) = row_at(pos).filter(|&row| self.source.enabled(row) && layout.shown(row))
                 {
                     let request = self.menu_request(layout, Placement { rect, offset, rtl }, row, pos, local(pos));
                     self.ask_menu(request);
@@ -346,7 +344,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                     && start.button == PointerButton::Middle
                     && props.middle_button != MiddleButton::AutoScroll
                     && in_rows(start.origin)
-                    && let Some(at) = layout.hit(local(start.origin), offset).filter(|&at| self.source.enabled(at) && layout.shown(at))
+                    && let Some(at) = row_at(start.origin).filter(|&at| self.source.enabled(at) && layout.shown(at))
                 {
                     self.events.push(CollectionEvent::MiddleClick(self.source.key(at)));
                 }
@@ -411,7 +409,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         } else {
             None
         };
-        let menu_row = menu_at.map(|pos| (pos, layout.hit(local(pos), offset)));
+        let menu_row = menu_at.filter(|_| !gone).map(|pos| (pos, row_at(pos)));
         // A secondary release on the empty space asks for the collection's own menu, which no item's menu is.
         if let Some((pos, None)) = menu_row {
             self.drags.menu = None;
@@ -429,10 +427,39 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             }
             self.move_lead(at, LeadSource::Pointer);
             let mut request = self.menu_request(layout, Placement { rect, offset, rtl }, at, pos, local(pos));
-            request.part = hover.find(|hit| hit.owner != cx.core.id).and_then(|hit| hit.part);
+            request.part = hover.find(|hit| hit.owner != cx.core.id && moved == Vec2::ZERO).and_then(|hit| hit.part);
             self.ask_menu(request);
         }
         self.slow_click_due(comp, cx);
+    }
+
+    /// NTMapp: notes the row under a press that leaves the renaming of another one, and says where it is as long as that press
+    /// and the second one of a double click go on (`Drags::left_rename`).
+    fn left_row(&mut self, ctx: &Context, id: Id, layout: &C::ItemLayout, at: Placement) -> Option<LeftRow> {
+        let Placement { rect, offset, rtl } = at;
+        let press = crate::runtime::pointer::frame_raw(ctx).press;
+        if let Some(start) = press.filter(|_| self.renaming.key.is_some()) {
+            let point = self.xf.map_or(start.origin, |map| map.to_layer(start.origin));
+            let row = (start.origin.y >= rect.min.y).then(|| layout.hit(Self::logical(layout, rect, rtl, point), offset)).flatten();
+            let target = crate::primitives::sensing::read_outcome(ctx, ArenaId::new(id)).target;
+            self.drags.left_rename = row.map(|at| LeftRename {
+                key: self.source.key(at),
+                place: self.screen(layout, rect, at, offset, rtl).min,
+                on_part: target.is_some_and(|target| target.part.is_some()),
+                astray: false,
+            });
+        } else if press.is_some_and(|start| start.clicks < 2) {
+            self.drags.left_rename = None;
+        }
+        let left = self.drags.left_rename.as_ref()?;
+        let row = self.index_of(&left.key).filter(|&at| layout.shown(at));
+        let moved = row.map_or(Vec2::ZERO, |at| self.screen(layout, rect, at, offset, rtl).min - left.place);
+        let astray = left.astray || (press.is_some_and(|start| start.clicks > 1) && (row.is_none() || moved != Vec2::ZERO));
+        let left = LeftRow { at: row.filter(|_| !(astray && left.on_part)), moved };
+        if let Some(kept) = &mut self.drags.left_rename {
+            kept.astray = astray;
+        }
+        Some(left)
     }
 
     /// The rename a slow click waits for opens once the double-click interval has passed with no second press and the
@@ -486,6 +513,13 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
 
     /// Reports what the shown item `key` asked for: opening or closing its children, its menu, and its event.
     pub(super) fn report_item_output(&mut self, ctx: &Context, id: Id, key: &C::Key, output: impl ItemOutput<C::ItemEvent>) {
+        // NTMapp: `LeftRename::astray`.
+        if self.drags.left_rename.as_ref().is_some_and(|left| left.astray && left.key != *key)
+            && let Some(target) = crate::primitives::sensing::read_outcome(ctx, ArenaId::new(id)).target
+            && target.owner == super::members::item_id(ctx, id, key)
+        {
+            return;
+        }
         if let Some(ask) = output.open_request() {
             self.events.push(CollectionEvent::Open(OpenChange { key: key.clone(), open: ask.open, all: ask.all }));
         }
@@ -502,6 +536,15 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
     pub(super) fn item_openers(&self, ui: &Ui, ctx: &Context, id: Id, enabled: bool, openers: Vec<ItemOpener>) -> Vec<(ItemOpener, egui::Response)> {
         item_openers(ui, ctx, id, enabled, openers)
     }
+}
+
+/// NTMapp: the row of a press that left the renaming of another one, as it stands in this pass.
+#[derive(Clone, Copy)]
+struct LeftRow {
+    /// Its position; None when nothing is left to press: the row is gone, or the press is beside the part that was meant.
+    at: Option<usize>,
+    /// How far it went since that press.
+    moved: Vec2,
 }
 
 /// Resolves the item opener responses without duplicating the sensing and response code per collection type.
