@@ -21,7 +21,7 @@ use craft_ui::layout_components::Stack;
 use craft_ui::primitives::{IconSpec, Mirror, PaintShape, RectSide, RuleKind, TextRun};
 use craft_ui::runtime::env::{Env, Label, with_env};
 use craft_ui::style::{ComponentStyle, Stateful, StyleColor, StyleCx, TextLook, TypeRole, UiTokens};
-use egui::{CornerRadius, Id, Pos2, Rect, Response, Ui, Vec2, pos2, vec2};
+use egui::{CornerRadius, Id, Rect, Response, Ui, Vec2, pos2, vec2};
 
 use super::keyframes::{KeyGroup, KeyframeId, KeyframeLane, KeyframeLaneOutput, KeyframeMark, KeyframeWords};
 use super::stack::set_event;
@@ -390,19 +390,22 @@ impl<'a> PropertyRows<'a> {
                 let cell_of = |column: &ColumnKey| at.cells.iter().find(|(key, _)| key == column).map(|(_, rect)| *rect);
                 shown_rows.extend(cell_of(&LIST).map(|list| RowCells { index, list, lane: cell_of(&LANE), away: false }));
             }
-            // NTMapp: the row that had the keyboard in the last pass is shown just past the edge when the list scrolled it
-            // away: its field keeps the number being typed, and still enters it when the keyboard leaves.
-            let held_id = response.response.id.with("propertyRows.held");
-            let held = ui.data(|data| data.get_temp::<KeyboardRow>(held_id));
-            let held_at = held.and_then(|held| rows.iter().position(|row| row.key == held.row));
-            if let (Some(held), Some(index)) = (held, held_at)
-                && shown_rows.iter().all(|shown| shown.index != index)
-            {
-                let above = shown_rows.first().is_some_and(|first| index < first.index);
-                let cells = RowCells { index, ..held.cells }.past(clip, above);
+            // NTMapp: a row the last pass kept is shown just past the edge when the list scrolled it away: its field keeps the
+            // number being typed, and still enters it when the keyboard leaves, and its lane keeps the marquee begun on it.
+            let kept_id = response.response.id.with("propertyRows.kept");
+            let kept = ui.data(|data| data.get_temp::<KeptRows>(kept_id)).unwrap_or_default();
+            for (key, cells) in kept.rows() {
+                let Some(index) = rows.iter().position(|row| row.key == key) else { continue };
+                if shown_rows.iter().any(|shown| shown.index == index) {
+                    continue;
+                }
+                let above = shown_rows.iter().find(|shown| !shown.away).is_some_and(|first| index < first.index);
+                let cells = RowCells { index, ..cells }.past(clip, above);
                 shown_rows.insert(if above { 0 } else { shown_rows.len() }, cells);
             }
-            for &RowCells { index, list, lane, away } in &shown_rows {
+            let mut swept = None;
+            for &cells in &shown_rows {
+                let RowCells { index, list, lane, away } = cells;
                 let row = &rows[index];
                 lane_left = lane_left.or(lane.filter(|_| !away).map(|lane| lane.left()));
                 let places = Places::of(list, row, &sizes, needs[index], Env::of(ui).view().direction().is_rtl());
@@ -412,7 +415,8 @@ impl<'a> PropertyRows<'a> {
                     let cell_id = ("propertyRows.cell", row.key, part as u8);
                     Stack::new().id_salt(cell_id).enabled(row.enabled).show_at(ui, rect, |ui, _| cell(ui, row.key, part));
                 }
-                if let (RowKind::Property { .. }, Some(lane), false) = (&row.kind, lane, away) {
+                let lane = lane.filter(|_| !away || kept.sweeps(row.key));
+                if let (RowKind::Property { .. }, Some(lane)) = (&row.kind, lane) {
                     // The lane is `<row key>.lane`; its keys sit under the row, `<row key>.keyframe.<tail>`.
                     let lane_view = KeyframeLane::new(row.label.clone(), row.keys, selection)
                         .id_salt(("propertyRows.lane", row.key)) // NTMapp: by the row, see `keyed`
@@ -423,6 +427,9 @@ impl<'a> PropertyRows<'a> {
                         None => lane_view,
                     };
                     let mut out = lane_view.show_at(ui, lane);
+                    if out.marquee.is_some() && !out.marquee_ended {
+                        swept = Some((row.key, cells));
+                    }
                     if row.enabled {
                         if let Some(event) = &out.delta {
                             write_drag(&mut key_drag, event, row.label.as_str());
@@ -439,20 +446,20 @@ impl<'a> PropertyRows<'a> {
             ui.set_clip_rect(previous_clip);
             // A run that only measures shows no control, so it cannot tell which row has the keyboard.
             if !craft_ui::runtime::measure::active(ui.ctx()) {
-                let now = ui.memory(|memory| memory.focused()).and_then(|control| {
-                    let cells = if held.is_some_and(|held| held.control == control) {
-                        shown_rows.iter().find(|shown| Some(shown.index) == held_at)
-                    } else {
-                        let at = shown_at(ui, control)?;
-                        shown_rows.iter().find(|shown| shown.holds(at))
+                let focused = ui.memory(|memory| memory.focused());
+                let typed = focused.and_then(|control| {
+                    let cells = match kept.typed.filter(|(held, ..)| *held == control) {
+                        Some((_, key, _)) => shown_rows.iter().find(|shown| rows[shown.index].key == key),
+                        None => shown_at(ui, control).and_then(|at| shown_rows.iter().find(|shown| shown.holds(at))),
                     };
-                    cells.map(|&cells| KeyboardRow { control, row: rows[cells.index].key, cells })
+                    cells.map(|&cells| (control, rows[cells.index].key, cells))
                 });
-                ui.data_mut(|data| match now {
-                    Some(now) => {
-                        data.insert_temp(held_id, now);
+                ui.data_mut(|data| {
+                    if typed.is_none() && swept.is_none() {
+                        data.remove::<KeptRows>(kept_id);
+                    } else {
+                        data.insert_temp(kept_id, KeptRows { typed, swept });
                     }
-                    None => data.remove::<KeyboardRow>(held_id),
                 });
             }
             if let Some(marquee) = gathered.marquee.take() {
@@ -485,6 +492,9 @@ impl<'a> PropertyRows<'a> {
     }
 }
 
+/// How much taller than its cell the area of a control may be, in points: less than a row.
+const SPILL: f32 = 8.0;
+
 /// Where a row's two cells stand in a pass.
 #[derive(Clone, Copy)]
 struct RowCells {
@@ -492,7 +502,7 @@ struct RowCells {
     index: usize,
     list: Rect,
     lane: Option<Rect>,
-    /// The list has scrolled the row out of view, and it is shown for the keyboard alone.
+    /// The list has scrolled the row out of view, and it is shown for the keyboard or a press alone.
     away: bool,
 }
 
@@ -504,26 +514,40 @@ impl RowCells {
         RowCells { list: moved(self.list), lane: self.lane.map(moved), away: true, ..self }
     }
 
-    /// Whether the point `at` lies in one of the cells.
-    fn holds(&self, at: Pos2) -> bool {
-        self.list.contains(at) || self.lane.is_some_and(|lane| lane.contains(at))
+    /// Whether the control at `rect` stands in one of the cells. The list itself, which a click on a row's name gives the
+    /// keyboard, has a row in its middle too, but is taller than that.
+    fn holds(&self, rect: Rect) -> bool {
+        let inside = |cell: Rect| cell.contains(rect.center()) && rect.height() <= cell.height() + SPILL;
+        inside(self.list) || self.lane.is_some_and(inside)
     }
 }
 
-/// The row with the control that has the keyboard, kept for the next pass.
-#[derive(Clone, Copy)]
-struct KeyboardRow {
-    control: Id,
-    row: RowKey,
-    /// Where the row stood.
-    cells: RowCells,
+/// The rows kept for the next pass, wherever the list scrolls, each with the place where it stood.
+#[derive(Clone, Copy, Default)]
+struct KeptRows {
+    /// The control that has the keyboard, and its row.
+    typed: Option<(Id, RowKey, RowCells)>,
+    /// The row whose lane holds the press that sweeps a marquee.
+    swept: Option<(RowKey, RowCells)>,
 }
 
-/// The middle of `control`, when this pass has shown it on the layer of `ui`.
-fn shown_at(ui: &Ui, control: Id) -> Option<Pos2> {
+impl KeptRows {
+    /// The rows with the places where they stood.
+    fn rows(self) -> impl Iterator<Item = (RowKey, RowCells)> {
+        self.typed.map(|(_, key, cells)| (key, cells)).into_iter().chain(self.swept)
+    }
+
+    /// Whether a marquee was begun on the lane of the row `key`.
+    fn sweeps(self, key: RowKey) -> bool {
+        self.swept.is_some_and(|(swept, _)| swept == key)
+    }
+}
+
+/// Where `control` stands, when this pass has shown it on the layer of `ui`.
+fn shown_at(ui: &Ui, control: Id) -> Option<Rect> {
     let layer = ui.layer_id();
     let shown = ui.ctx().viewport(|viewport| viewport.this_pass.widgets.get(control).copied());
-    shown.filter(|shown| shown.layer_id == layer).map(|shown| shown.rect.center())
+    shown.filter(|shown| shown.layer_id == layer).map(|shown| shown.rect)
 }
 
 /// The lanes' outputs of one pass, merged: the first `Some` of each field, since at most one lane holds a press.

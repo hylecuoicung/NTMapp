@@ -4,6 +4,7 @@
 //! keeps its arrows is `keyboard_ui.rs`'s; a floating window's keys are `native_windows_ui.rs`'s.
 
 use crate::support::{Drive, Launch, demo_footage, driver, egui_rect};
+use egui_kittest::kittest::{By, Queryable as _};
 use serde_json::json;
 
 driver!(Driver);
@@ -85,6 +86,39 @@ fn space_is_typed_while_a_text_field_has_the_keys() {
     d.press("project.search", 0.0);
     assert!(d.harness.ctx.text_edit_focused(), "premise: the click puts the keys in the field");
     assert!(!d.space(), "Space is the text's");
+}
+
+/// A number that is entered gives the keys back after a click in its field only: a field that Tab or a screen reader went
+/// to keeps them, and Tab goes on from there.
+#[test]
+fn a_number_field_reached_without_the_mouse_keeps_the_keys_after_enter() {
+    let mut d = Driver::demo();
+    d.ok("ui.set", json!({"workspace": "Captions and Graphics"}));
+    d.exec("captions.newTrack", json!({"format": "Subtitle"}));
+    d.exec("captions.add", json!({"text": "Hello", "seconds": 1.0}));
+    d.click("text.tab.Captions");
+    d.frames(3);
+    let focused = |d: &mut Driver| d.ok("ui.inspect", json!({}))["keyboardFocus"]["elementIds"][0].as_str().unwrap_or_default().to_owned();
+    let size = "text.captions.style.size";
+    d.harness.get(By::new().predicate(|node| node.author_id() == Some("text.captions.style.size"))).focus();
+    d.frames(3);
+    assert_eq!(focused(&mut d), size, "premise: the keys are in the field");
+    d.key("Cmd+A");
+    d.ok("ui.type", json!({"text": "60"}));
+    d.key("Enter");
+    d.frames(4);
+    assert_eq!(focused(&mut d), size, "Enter leaves them there");
+    d.key("Tab");
+    let next = focused(&mut d);
+    assert!(next != size && next.starts_with("text.captions."), "Tab goes on in the panel: {next}");
+    // the same number with a click in the field first
+    d.press(size, 0.0);
+    d.key("Cmd+A");
+    d.ok("ui.type", json!({"text": "50"}));
+    d.key("Enter");
+    d.frames(4);
+    assert_ne!(focused(&mut d), size, "after a click they are the transport's again");
+    assert!(d.space(), "and Space plays");
 }
 
 /// Up, Down, Home, End and the frame steps do what their commands do.

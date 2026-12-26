@@ -393,6 +393,9 @@ pub(crate) fn template_controls(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip:
                                     .show(ui)
                             });
                             if let Some(out) = row.inner {
+                                // NTMapp: Space plays again once a font is picked, or an open title is typed in.
+                                let picked = crate::app::clicked_keys::is_picked(ui.ctx(), &out);
+                                super::graphics::session::let_go_beside(app, ui.ctx(), &out.edit.response, picked);
                                 for event in &out.edit.events {
                                     send!(event, json!(event.value().unwrap_or(&value)));
                                 }
@@ -520,6 +523,8 @@ fn frame_field(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipId, merge: &
             .show(ui)
     });
     if let Some(out) = row.inner {
+        // NTMapp: Space plays again once the time is entered, or an open title is typed in.
+        super::graphics::session::let_go_beside(app, ui.ctx(), &out.edit.response, out.edit.submitted);
         for event in &out.edit.events {
             let value = event.value().copied().flatten().or(value).unwrap_or_default().round();
             let command = if group == "time" { "graphics.setResponsiveTime" } else { "graphics.setRoll" };

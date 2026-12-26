@@ -18,7 +18,10 @@ use filmcraft_project::{CaptionAlign, CaptionAnchor, CaptionFormat};
 
 /// Shows the track font picker and returns a committed family.
 pub(super) fn font_picker(ui: &mut egui::Ui, font: &str) -> Option<String> {
-    FontPicker::new(tl!("Caption font"), Bind::given(font.to_owned()), Catalog::global()).automation_key("text.captions.style.font").show(ui).picked
+    let out = FontPicker::new(tl!("Caption font"), Bind::given(font.to_owned()), Catalog::global()).automation_key("text.captions.style.font").show(ui);
+    // NTMapp: Space plays again once a font is picked or a number is entered.
+    crate::app::clicked_keys::let_go_of_font(ui.ctx(), &out);
+    out.picked
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -374,6 +377,7 @@ fn style_strip(ui: &mut egui::Ui, tr: &filmcraft_project::CaptionTrack, menu: &S
             .unit("px")
             .automation_key("text.captions.style.size")
             .show(ui);
+        crate::app::clicked_keys::let_go(ui.ctx(), &size.response, size.submitted);
         for event in &size.events {
             // a drag back to where it started is no edit (#5479)
             if let EditEvent::Commit { after: Some(after), .. } | EditEvent::Set { after: Some(after), .. } = event
@@ -466,6 +470,7 @@ fn outline_controls(ui: &mut egui::Ui, tr: &filmcraft_project::CaptionTrack, act
         .enabled(enabled)
         .automation_key("text.captions.style.outlineWidth")
         .show(ui);
+    crate::app::clicked_keys::let_go(ui.ctx(), &field.response, field.submitted);
     for event in &field.events {
         if let EditEvent::Commit { after: Some(after), .. } | EditEvent::Set { after: Some(after), .. } = event
             && after.is_finite()

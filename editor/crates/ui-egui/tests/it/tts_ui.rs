@@ -132,6 +132,26 @@ fn write_add_click_to_edit_and_save_in_place() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// NTMapp: a pace that can't be read stays in its field, which keeps the keyboard, so that it can be corrected.
+#[test]
+fn a_pace_that_is_no_number_can_be_corrected() {
+    let dir = scratch("pace");
+    let mut d = Driver::demo(&dir);
+    d.exec("window.panel.TextToSpeech", json!({}));
+    d.frames(3);
+    let before = d.app().ui.tts.pace;
+    d.ok("ui.click", json!({"id": "tts.pace.field", "fx": 0.5, "fy": 0.5}));
+    d.frames(3);
+    for (text, taken) in [("1.2x", false), ("1.5", true)] {
+        d.ok("ui.key", json!({"key": "Cmd+A"}));
+        d.type_text(text);
+        d.ok("ui.key", json!({"key": "Enter"}));
+        d.frames(5);
+        assert_eq!((d.app().ui.tts.pace - before).abs() > 0.1, taken, "{text}: {before} became {}", d.app().ui.tts.pace);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn a_build_without_the_feature_does_not_offer_the_natural_voice_download() {
     // a build with `filmcraft-engine/neural-voices` (feature unification, `--all-features`) has the natural

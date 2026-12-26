@@ -14,6 +14,7 @@ use serde_json::{Value, json};
 
 use super::layer_identity::{current_layer_identity, current_layer_text, layer_fingerprint};
 use super::{Affine, ClipId, FilmcraftApp, GfxEdit, ItemKind, Session, Vec2, eval_layer, layer_indices, layer_matrix, text_layout};
+use crate::app::clicked_keys;
 use crate::dock::PanelKind;
 
 /// Start editing the specified layer with a selection in character offsets.
@@ -30,6 +31,7 @@ pub(crate) fn start(app: &mut FilmcraftApp, clip: u64, layer: usize, sel: TextSe
         panel: Some(app.ui.focused),
         focus: true,
         focus_passes: 0,
+        window: None,
         epoch: Some(app.session.document_epoch),
     });
 }
@@ -37,6 +39,21 @@ pub(crate) fn start(app: &mut FilmcraftApp, clip: u64, layer: usize, sel: TextSe
 /// Keep the edited text and end the session.
 pub(crate) fn end(app: &mut FilmcraftApp) {
     app.ui.gfx_edit = None;
+}
+
+/// NTMapp: lets `field`, which can stand beside an open title, give up the keyboard once it is `done`, as
+/// [`clicked_keys::let_go`] does: the title gets it. With nobody there the next letters would run commands, and Backspace
+/// would delete the title's clip. A title in another window can't have it, and the field keeps it.
+pub(crate) fn let_go_beside(app: &mut FilmcraftApp, ctx: &egui::Context, field: &egui::Response, done: bool) {
+    if app.ui.gfx_edit.as_ref().is_some_and(|edit| edit.window != Some(ctx.viewport_id())) {
+        return;
+    }
+    if clicked_keys::let_go(ctx, field, done)
+        && let Some(edit) = app.ui.gfx_edit.as_mut()
+    {
+        edit.focus = true;
+        edit.focus_passes = 0;
+    }
 }
 
 /// Return the nonempty selected character range for the requested layer.
@@ -387,6 +404,7 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
         editor = editor.request_focus(FocusRequest::Take);
     }
     let output = editor.show_at(ui, rect);
+    edit.window = Some(ui.ctx().viewport_id());
     if asked {
         edit.focus_passes = edit.focus_passes.saturating_add(1);
         edit.focus = !output.response.has_focus() && edit.focus_passes < 4;

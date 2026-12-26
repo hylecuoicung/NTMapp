@@ -135,6 +135,8 @@ fn slider(ui: &mut egui::Ui, actions: &Actions, label: &str, key: &str, value: f
         },
         |ui| field.show(ui),
     );
+    // NTMapp: Space plays again once the number is entered.
+    crate::app::clicked_keys::let_go_of_number(ui.ctx(), &out);
     edits(actions, key, out.edit.events, scale);
 }
 

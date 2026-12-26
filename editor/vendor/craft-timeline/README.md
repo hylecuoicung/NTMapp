@@ -41,8 +41,13 @@ and for every craft-libs crate that uses it. The folder is excluded from the wor
   rows had ids counted by their place among the rows in view, so a scroll gave the field with the
   keyboard to the row that came to stand in its place, and the number typed in it was lost. It shows
   since the wheel turns what the pointer is over (`pointer_scoped_field_wheel`, set in the editor's
-  `appearance.rs`). craft-libs `main` counted them so on 26 December 2026. `effect_rows_ui.rs` of the
+  `appearance.rs`). craft-libs `main` counted them so on 26 December 2026. The row on whose lane a
+  selection rectangle was begun stays in the same way until the button is up. `effect_rows_ui.rs` of the
   editor's interface tests covers it.
+- `src/ui/view.rs`, ours: a time view scrolls to a playhead that jumped out of it only in the pass after
+  one that brings a press. A click on the ruler that ended the typing of a timecode came to the view that
+  had just scrolled to the typed time, and set the playhead near that time in place of the one clicked.
+  `timecode_ui.rs` of the editor's interface tests covers it.
 - `src/ui/clips.rs`, ours: the host's content can end a clip's name early (`ClipFace::name_end`), so
   that the editor's "fx" at the end of the name's line and a long name don't lie over each other.
 - `src/fcp7.rs`, ours, for the exchange with Premiere Pro (`tests/it/premiere_exchange.rs` of the

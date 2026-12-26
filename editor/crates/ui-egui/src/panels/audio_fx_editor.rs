@@ -129,7 +129,10 @@ impl craft::ui::dialog::StackDialog for FxEditorDialog {
 fn slider_row<'a>(ui: &mut egui::Ui, label: &str, field: impl Fn() -> craft::ui::form::SliderField<'a>) -> Option<craft::ui::contract::EditResponse<f64>> {
     use craft::ui::contract::{Show as _, ShowContainer as _};
     use craft::ui::form::{Field, SliderFieldLayout};
-    Field::new(label.to_owned()).show(ui, |ui, _| field().layout(SliderFieldLayout::Inline).show(ui).edit).inner
+    let row = Field::new(label.to_owned()).show(ui, |ui, _| field().layout(SliderFieldLayout::Inline).show(ui)).inner?;
+    // NTMapp: Space plays again once the number is entered.
+    crate::app::clicked_keys::hand_to_slider(ui.ctx(), &row);
+    Some(row.edit)
 }
 
 fn hosted_field(ui: &mut egui::Ui, view: &FxView, edits: &mut Vec<FxEdit>, pid: &str, label: &str, log: bool) {

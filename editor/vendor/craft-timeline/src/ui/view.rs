@@ -976,9 +976,13 @@ impl Component for TimelineView<'_> {
         // times a sequence can hold moves nothing: before zero, or at a bound a non-finite time clamps to.
         let sane = (Tick::ZERO..Tick::MAX).contains(&self.playhead);
         let mut moved = sane.then(|| self.anim.follow.update(self.follow, self.playing, &next, width, self.playhead)).flatten();
+        // NTMapp: a jump is revealed in the pass after one that brings a press. The press is on the times the user saw: a
+        // click on the ruler after a typed timecode moved the playhead to the time that the view had just scrolled there.
+        let pressed = cx.ctx.input(|input| input.pointer.any_pressed());
         if sane
             && moved.is_none()
             && !self.playing
+            && !pressed
             && self.anim.seen.is_some_and(|(scope, seen)| scope == self.playhead_scope && seen != self.playhead)
         {
             moved = next.scroll_to_reveal(self.playhead, width);
@@ -987,7 +991,9 @@ impl Component for TimelineView<'_> {
             next.start = start;
             self.anim.anchor = None;
         }
-        self.anim.seen = Some((self.playhead_scope, self.playhead));
+        if !pressed {
+            self.anim.seen = Some((self.playhead_scope, self.playhead));
+        }
         // The earliest start is never after zero and the latest never before it, so the bounds stay in order.
         next.start = next.start.clamp(self.earliest_start(&next, cx.style.end_room), next.max_start(self.end, width));
         if next != target {

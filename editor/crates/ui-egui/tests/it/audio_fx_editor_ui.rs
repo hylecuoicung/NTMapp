@@ -4,7 +4,7 @@
 //!
 //! Set `FILMCRAFT_UI_SNAPSHOT_DIR=<dir>` to also write PNGs of the windows (`fx-editor-*.png`).
 
-use crate::support::{Drive, Launch, builder, demo_session, driver, pointer_drag_by, save_snapshot, with_snapshots};
+use crate::support::{Drive, Launch, builder, demo_session, driver, egui_rect, pointer_drag_by, save_snapshot, with_snapshots};
 use serde_json::{Value, json};
 
 driver!(Driver);
@@ -52,6 +52,37 @@ impl Driver {
         let it = items.iter().find(|i| i["clip"] == clip).unwrap().clone();
         let fx = it["effects"].as_array().unwrap().iter().find(|e| e["effect"] == effect).unwrap().clone();
         fx["params"][param]["value"].clone()
+    }
+
+    /// Puts an effect on each of the strips `A1`, `A2`… and opens their windows, one after the other.
+    fn insert_windows(&mut self, effects: &[&str]) {
+        let strips: Vec<String> = (1..=effects.len()).map(|track| format!("A{track}")).collect();
+        for (strip, effect) in strips.iter().zip(effects) {
+            self.exec("mixer.addInsert", json!({"strip": strip, "effect": effect}));
+        }
+        self.ok("ui.set", json!({"workspace": "Audio"}));
+        self.frames(3);
+        self.click("mixer.showEffects");
+        for strip in strips {
+            self.click(&format!("mixer.{strip}.fx.0"));
+            self.click(&format!("mixer.{strip}.fx.0.edit"));
+            self.frames(3);
+        }
+    }
+
+    /// The parameters of the first effect of a strip.
+    fn insert_params(&mut self, strip: &str) -> Value {
+        let m = self.exec("mixer.inspect", json!({}));
+        m["strips"].as_array().unwrap().iter().find(|s| s["ref"] == strip).unwrap()["inserts"][0]["params"].clone()
+    }
+
+    /// Types `text` over the number `id` with the mouse in it, and enters it.
+    fn enter_number(&mut self, id: &str, text: &str) {
+        self.ok("ui.click", json!({"id": id, "fx": 0.5, "fy": 0.5}));
+        self.frames(2);
+        self.ok("ui.key", json!({"key": "Cmd+A"}));
+        self.ok("ui.type", json!({"text": text}));
+        self.ok("ui.key", json!({"key": "Enter"}));
     }
 }
 
@@ -222,6 +253,64 @@ fn any_mixer_insert_can_be_edited() {
     assert!(at_playhead(&mut d) > 100.0, "the automation at the playhead follows the edit: {}", at_playhead(&mut d));
     d.click("fxEditor.highpass.close");
     assert!(d.ids("fxEditor.highpass.").is_empty(), "window closed");
+}
+
+/// NTMapp: the window of an effect stands open while the sound plays, so Space is the transport's in it too, whatever was
+/// used last: a switch, a slider or a number that was typed and entered. Escape still closes it.
+#[test]
+fn space_plays_while_an_effect_window_has_the_keys() {
+    let mut d = Driver::demo();
+    d.insert_windows(&["multiband_compressor"]);
+    let (switch, slider) = ("fxEditor.multiband_compressor.toggle.b2_solo", "fxEditor.multiband_compressor.param.b3_threshold");
+    let mut faults = Vec::new();
+    for used in ["the switch", "the slider", "the number"] {
+        let before = d.insert_params("A1");
+        match used {
+            "the switch" => {
+                d.ok("ui.click", json!({"id": switch, "fx": 0.5, "fy": 0.5}));
+            }
+            "the slider" => d.drag(slider, 20.0, 0.0, 4),
+            _ => d.enter_number(&format!("{slider}.field"), "-12"),
+        }
+        d.frames(4);
+        let set = d.insert_params("A1");
+        assert_ne!(set, before, "premise: {used} changes the effect");
+        for playing in [true, false] {
+            d.ok("ui.key", json!({"key": "Space"}));
+            d.frames(3);
+            if d.app().playback.playing != playing {
+                faults.push(format!("after {used}: Space {} nothing", if playing { "plays" } else { "stops" }));
+                break;
+            }
+        }
+        if d.insert_params("A1") != set {
+            faults.push(format!("after {used}: Space changed the effect"));
+        }
+    }
+    assert!(faults.is_empty(), "{faults:#?}");
+    d.ok("ui.key", json!({"key": "Escape"}));
+    d.frames(3);
+    assert!(d.ids("fxEditor.").is_empty(), "Escape closes the window its number was typed in");
+}
+
+/// NTMapp: a number that is entered leaves the keyboard in its own window, though the window of another effect stands right
+/// behind it with a number at the same place.
+#[test]
+fn a_number_entered_in_an_effect_window_keeps_the_keys_from_the_window_behind() {
+    let mut d = Driver::demo();
+    d.insert_windows(&["highpass", "lowpass"]);
+    let number = "fxEditor.lowpass.param.cutoff.field";
+    let [slider, field] = ["fxEditor.highpass.param.cutoff", "fxEditor.highpass.param.cutoff.field"].map(|id| egui_rect(d.expect_rect(id)));
+    assert!(slider.union(field).contains_rect(egui_rect(d.expect_rect(number))), "premise: the rows lie over each other");
+    d.enter_number(number, "5000");
+    d.frames(6);
+    assert_eq!(num(&d.insert_params("A2")["cutoff"]), 5000.0, "premise: the number is entered");
+    let focus = d.ok("ui.inspect", json!({}))["keyboardFocus"]["elementIds"][0].clone();
+    assert!(focus.as_str().is_some_and(|id| id.starts_with("fxEditor.lowpass.")), "the keyboard went to {focus}");
+    d.ok("ui.key", json!({"key": "Escape"}));
+    d.frames(3);
+    assert!(d.ids("fxEditor.lowpass.").is_empty(), "Escape closes the window the number was typed in");
+    assert!(!d.ids("fxEditor.highpass.").is_empty(), "the window behind it stays open");
 }
 
 #[test]

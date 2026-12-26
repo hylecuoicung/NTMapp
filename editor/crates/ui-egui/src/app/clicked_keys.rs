@@ -9,9 +9,12 @@
 
 use std::sync::LazyLock;
 
+use craft::behavior::Preview;
+use craft::font_manager::picker::FontPickerOutput;
 use craft::keymap::{Active, Chord, CommandRef, Key, Lookup, Mods};
+use craft::ui::form::SliderFieldOutput;
 use craft::ui::runtime::commands::{self, FirePhase, FireSource, Fired};
-use craft::ui::runtime::focus::{self, ActivateKeys, KeepKeys, StopRec};
+use craft::ui::runtime::focus::{self, ActivateKeys, FocusTarget, KeepKeys, StopRec};
 use craft::ui::runtime::keys::{self, PartRef};
 use craft::ui::runtime::overlay::{self, OpenFilter};
 use egui::accesskit::Action;
@@ -47,6 +50,82 @@ impl ArrowControls {
             self.0.remove(&id);
         }
     }
+}
+
+/// The passes after a pick in which the framework may still give the keys back to the field of the list.
+const FOCUS_SETTLES: u8 = 3;
+
+/// Takes the keys from `field` of a panel once its number is `entered`: nobody types there any more, but a field with a
+/// frame keeps them, and Space wrote into it instead of playing. A field that Tab or a screen reader went to keeps them, as
+/// every control does. Says whether the keys are being taken.
+pub(crate) fn let_go(ctx: &egui::Context, field: &egui::Response, entered: bool) -> bool {
+    hand_on(ctx, field, entered, None)
+}
+
+/// [`let_go`], with the control `to` that gets the keys.
+fn hand_on(ctx: &egui::Context, field: &egui::Response, entered: bool, to: Option<egui::Id>) -> bool {
+    let at = field.id.with("filmcraft.let_go");
+    let left = if entered && !by_keys(ctx) { FOCUS_SETTLES } else { ctx.data(|data| data.get_temp(at)).unwrap_or_default() };
+    if left == 0 {
+        return false;
+    }
+    if let Some(typing) = focused_in(ctx, field).filter(|typing| to != Some(*typing)) {
+        match to {
+            Some(to) => {
+                focus::request(ctx, FocusTarget::Id(to));
+            }
+            None => ctx.memory_mut(|memory| memory.surrender_focus(typing)),
+        }
+    }
+    ctx.data_mut(|data| data.insert_temp(at, left - 1));
+    ctx.request_repaint();
+    true
+}
+
+/// What has the keys inside `field`. Its place alone does not tell: the field of a window above can stand there too, and
+/// that of another panel where `field` is scrolled out of view. What is out of view itself has the keys as well, until its
+/// number is entered.
+fn focused_in(ctx: &egui::Context, field: &egui::Response) -> Option<egui::Id> {
+    let focused = ctx.memory(|memory| memory.focused())?;
+    let text = ctx.read_response(focused)?;
+    let shows_elsewhere = text.interact_rect.is_positive() && !field.interact_rect.contains_rect(text.interact_rect);
+    (text.layer_id == field.layer_id && !shows_elsewhere && field.rect.contains_rect(text.rect)).then_some(focused)
+}
+
+/// [`let_go`] for the number beside a slider.
+pub(crate) fn let_go_of_number(ctx: &egui::Context, row: &SliderFieldOutput) {
+    let_go(ctx, &row.edit.response, is_entered(ctx, row));
+}
+
+/// [`let_go`] for one in a window above the panels, where the slider gets the keys: Escape closes the window only while it
+/// has them.
+pub(crate) fn hand_to_slider(ctx: &egui::Context, row: &SliderFieldOutput) {
+    let field = &row.edit.response;
+    hand_on(ctx, field, is_entered(ctx, row), Some(field.id.with("slider")));
+}
+
+/// Whether the number of `row` is entered now, which the row does not say: Enter was pressed while it had the keys. One that
+/// was refused is not: it keeps them, to be corrected.
+fn is_entered(ctx: &egui::Context, row: &SliderFieldOutput) -> bool {
+    let enter = ctx.input(|input| input.key_pressed(egui::Key::Enter)) && ctx.text_edit_focused();
+    enter && !row.rejected && focused_in(ctx, &row.edit.response).is_some()
+}
+
+/// [`let_go`] for the field of a font, where Space opened the list again.
+pub(crate) fn let_go_of_font(ctx: &egui::Context, font: &FontPickerOutput) {
+    let_go(ctx, &font.edit.response, is_picked(ctx, font));
+}
+
+/// Whether a font is picked now in the list of `font` with the mouse.
+pub(crate) fn is_picked(ctx: &egui::Context, font: &FontPickerOutput) -> bool {
+    let clicked = ctx.input(|input| input.pointer.any_released());
+    // The list of a floating panel has a window of its own, which gets the click: a line picked there without a key.
+    let elsewhere = || {
+        let by_key = keys::pass_events(ctx).iter().any(|(_, event)| matches!(event, egui::Event::Key { pressed: true, .. }));
+        let asked = ctx.input(|input| input.events.iter().any(|event| matches!(event, egui::Event::AccessKitActionRequest(_))));
+        font.preview == Preview::Ended && !by_key && !asked
+    };
+    font.picked.is_some() && (clicked || elsewhere())
 }
 
 /// What the last pass of a window saw of its key focus.
@@ -104,11 +183,21 @@ fn in_window_above(ctx: &egui::Context) -> bool {
     ctx.viewport_id() == egui::ViewportId::ROOT && overlay::top(ctx).is_some_and(|window| focus::focus_in_scope(ctx, window) == Some(true))
 }
 
+/// Where a window keeps its [`KeyFocus`].
+fn key_focus(ctx: &egui::Context) -> egui::Id {
+    egui::Id::unique("filmcraft.clicked_keys").with(ctx.viewport_id())
+}
+
+/// Whether Tab or a screen reader took the keys of this window where they are, not a click.
+fn by_keys(ctx: &egui::Context) -> bool {
+    ctx.data(|data| data.get_temp::<KeyFocus>(key_focus(ctx))).is_some_and(|held| held.by_keys)
+}
+
 impl FilmcraftApp {
     /// Runs the presses this pass claimed and claims the next ones. Every pass of a window calls it: the main window's
     /// before its fired commands run, a floating window's from the panels it shows.
     pub(crate) fn clicked_keys(&mut self, ctx: &egui::Context) {
-        let at = egui::Id::unique("filmcraft.clicked_keys").with(ctx.viewport_id());
+        let at = key_focus(ctx);
         let mut held = ctx.data(|data| data.get_temp::<KeyFocus>(at)).unwrap_or_default();
         let pass = Some((ctx.cumulative_pass_nr(), ctx.input(|input| input.time)));
         if held.pass == pass {
@@ -150,8 +239,10 @@ impl FilmcraftApp {
     /// gives them up. One it declares for itself stays with it.
     fn given_up(&self, ctx: &egui::Context, rec: &StopRec) -> Vec<Chord> {
         let keys = &rec.stop.keys;
-        let space = rec.stop.role.space || keys.activate.space();
-        let moves = self.gives_up_moves(rec) && !in_window_above(ctx);
+        let beside = in_window_above(ctx);
+        // A slider has no use for Space, but in a window of its own it keeps it from the commands.
+        let space = rec.stop.role.space || keys.activate.space() || beside;
+        let moves = self.gives_up_moves(rec) && !beside;
         let arrows = moves && !self.arrow_controls.0.contains(&rec.stop.id);
         let asked = CHORDS.iter().filter(|chord| match chord.key {
             Key::Space => space,
@@ -176,10 +267,12 @@ impl FilmcraftApp {
     }
 
     /// The command the keymap gives `chord` in the focused panel. One that cannot run now is passed over, as it is for
-    /// any key press.
+    /// any key press. The framework holds every command back while a window above the panels has the keys: Space gets
+    /// past that.
     fn key_command(&self, ctx: &egui::Context, chord: &Chord) -> Option<CommandRef> {
         let focused = Active::panel(self.ui.focused.context_name());
-        let runs = |command: &CommandRef| commands::resolve(ctx, command.clone()).enabled;
+        let beside = *chord == SPACE && in_window_above(ctx);
+        let runs = |command: &CommandRef| commands::resolve(ctx, command.clone()).enabled || (beside && crate::menus::state_of(self, command.id.as_str()).0);
         match commands::keymap(ctx)?.lookup_where(chord, false, &focused, &[], &runs) {
             Lookup::Run(command) => Some(command),
             Lookup::Cycle(commands) => commands.into_iter().next(),

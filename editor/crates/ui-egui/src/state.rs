@@ -890,6 +890,9 @@ pub struct GfxEdit {
     /// How many passes have asked for that focus.
     #[serde(skip)]
     pub focus_passes: u8,
+    /// NTMapp: the window the text was last shown in, which has a keyboard focus of its own.
+    #[serde(skip)]
+    pub window: Option<egui::ViewportId>,
     /// The document (`Session::document_epoch`) the session edits: another project opened ends it, even one with the
     /// same clip and layer ids.
     #[serde(skip)]

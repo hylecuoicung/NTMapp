@@ -11,8 +11,8 @@ use craft::timeline::ui::keyframes::AnimationToggle;
 use craft::ui::buttons::{IconButton, ToggleButton};
 use craft::ui::choice::{Checkbox, Segmented};
 use craft::ui::contract::{
-    Bind, CollectionEvent, ColumnSpec, Entry, LabelKind, LabelScheme, Props as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, SideLabel,
-    Sizing, ToggleColumn,
+    Bind, CollectionEvent, ColumnSpec, Entry, FieldLayout, LabelKind, LabelScheme, Props as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _,
+    SideLabel, Sizing, ToggleColumn,
 };
 use craft::ui::form::{Field, FieldGroup};
 use craft::ui::layout_components::{Row, Stack};
@@ -38,6 +38,9 @@ fn pv(e: &EffectInstance, id: &str, mt: Tick) -> ParamValue {
 pub(crate) fn color_hex([r, g, b, a]: [u8; 4], with_alpha: bool) -> String {
     if with_alpha && a != 255 { format!("#{r:02x}{g:02x}{b:02x}{a:02x}") } else { format!("#{r:02x}{g:02x}{b:02x}") }
 }
+
+/// NTMapp: The least width of the rows in which the name of a fill or a stroke stands beside its colour, width and list.
+const NAME_BESIDE: f32 = 200.0;
 
 /// The formatting knobs of an inline graphics number field.
 #[derive(Clone, Copy)]
@@ -645,6 +648,9 @@ pub fn properties(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
                                         let out = FontPicker::new(tl!("Font"), Bind::given(family.clone()), Catalog::global())
                                             .automation_key("graphics.prop.font")
                                             .show(ui);
+                                        // NTMapp: Space plays again once a font is picked, or an open title is typed in.
+                                        let picked = crate::app::clicked_keys::is_picked(ui.ctx(), &out);
+                                        session::let_go_beside(app, ui.ctx(), &out.edit.response, picked);
                                         for event in out.edit.events {
                                             cx.edit("font", event.map(Value::from), json!(family));
                                         }
@@ -774,8 +780,15 @@ pub fn properties(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
                     }
                     // ---- appearance
                     show_section(ui, app, "Appearance", |ui| {
+                        // NTMapp: in a panel as narrow as on a laptop's screen the names of the fill and the strokes stand
+                        // above them. Beside the names the lists had less room than they need and ran over the panel's edge.
+                        let narrow = ui.available_width() < NAME_BESIDE;
+                        let named = |name: &str| {
+                            let field = Field::new(name.to_owned());
+                            if narrow { field.layout(FieldLayout::Above) } else { field }
+                        };
                         let mut fill_on = cx.value("fill").as_bool().unwrap_or(false);
-                        Field::new(tl!("Fill")).show(ui, |ui, _| {
+                        named(tl!("Fill")).show(ui, |ui, _| {
                             Row::new().wrap(true).show(ui, |ui, _| {
                                 fill_on = cx.check(ui, "fill", "");
                                 cx.color(ui, "fill_color");
@@ -813,7 +826,7 @@ pub fn properties(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
                             ("stroke", "stroke_color", "stroke_width", "stroke_type", tl!("Stroke"), tl!("Stroke Width"), tl!("Stroke Type")),
                             ("stroke2", "stroke2_color", "stroke2_width", "stroke2_type", tl!("Stroke 2"), tl!("Stroke 2 Width"), tl!("Stroke 2 Type")),
                         ] {
-                            Field::new(label.to_owned()).show(ui, |ui, _| {
+                            named(label).show(ui, |ui, _| {
                                 Row::new().wrap(true).show(ui, |ui, _| {
                                     cx.check(ui, on, "");
                                     cx.color(ui, col);

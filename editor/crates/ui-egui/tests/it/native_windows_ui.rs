@@ -12,12 +12,15 @@ use filmcraft_ui_egui::control::ControlRequest;
 use serde_json::{Value, json};
 
 /// What the tests give the native windows and what the windows publish. A test drives at most
-/// one native window at a time.
+/// one native window at a time, and the list that is open over it.
 #[derive(Default)]
 struct WindowIo {
     focused: bool,
     viewport: Option<(egui::ViewportId, egui::Rect)>,
     events: Vec<egui::Event>,
+    /// NTMapp: the window of a list that opens over the one above, and what it gets.
+    list: Option<(egui::ViewportId, egui::Rect)>,
+    list_events: Vec<egui::Event>,
     /// Re-deliver this frame's window events on the next show of the window, discarding the
     /// current pass so the frame runs a second pass: a dock replaying one frame's batch.
     replay_window_events: bool,
@@ -52,17 +55,24 @@ fn native_host() {
     WINDOW.with(|w| *w.borrow_mut() = WindowIo::default());
     egui::Context::set_immediate_viewport_renderer(|ctx, mut viewport| {
         let id = viewport.ids.this;
+        let is_list = viewport.ids.parent != egui::ViewportId::ROOT;
         // A viewport builder is a delta after creation: omitted geometry keeps
         // the OS window's last position and size: the place it took in an earlier pass of this
         // frame, before the root input reports it, else the place the root input reports.
         let previous = WINDOW
-            .with(|w| w.borrow().viewport.filter(|(shown, _)| *shown == id).map(|(_, place)| place))
+            .with(|w| if is_list { w.borrow().list } else { w.borrow().viewport })
+            .filter(|(shown, _)| *shown == id)
+            .map(|(_, place)| place)
             .or_else(|| ctx.input_for(egui::ViewportId::ROOT, |i| i.raw.viewports.get(&id).and_then(|info| info.inner_rect)));
         let size = viewport.builder.inner_size.or_else(|| previous.map(|rect| rect.size())).unwrap_or(egui::vec2(400.0, 300.0));
         let min = viewport.builder.position.or_else(|| previous.map(|rect| rect.min)).unwrap_or_default();
         let place = egui::Rect::from_min_size(min, size);
         let (focused, events, hovered_files, dropped_files, replay) = WINDOW.with(|w| {
             let mut w = w.borrow_mut();
+            if is_list {
+                w.list = Some((id, place));
+                return (w.focused, std::mem::take(&mut w.list_events), Vec::new(), Vec::new(), false);
+            }
             w.viewport = Some((id, place));
             w.level = viewport.builder.window_level.or(w.level);
             w.taskbar = viewport.builder.taskbar.or(w.taskbar);
@@ -169,11 +179,12 @@ impl Driver {
         raw.viewports.retain(|id, _| *id == egui::ViewportId::ROOT);
         WINDOW.with(|w| {
             let mut w = w.borrow_mut();
-            if let Some((id, place)) = w.viewport.take() {
+            let window = w.viewport.take();
+            for (id, place) in [window, w.list.take()].into_iter().flatten() {
                 raw.viewports.insert(
                     id,
                     egui::ViewportInfo {
-                        parent: Some(egui::ViewportId::ROOT),
+                        parent: window.map(|(window, _)| window).filter(|window| *window != id).or(Some(egui::ViewportId::ROOT)),
                         inner_rect: Some(place),
                         outer_rect: Some(place),
                         focused: Some(w.focused),
@@ -752,6 +763,110 @@ fn space_and_arrows_work_after_a_click_on_a_clip_in_a_floating_timeline() {
     for key in [egui::Key::Space, egui::Key::ArrowLeft, egui::Key::ArrowRight] {
         assert_key(&mut d, true, key, false);
     }
+}
+
+/// NTMapp: a new title with its settings in Properties, and the fonts for its list, which is empty until they are found.
+fn show_a_title(d: &mut Driver) -> filmcraft_project::ClipId {
+    open_demo_sequence(d);
+    let title = d.ok("engine.execute", json!({"command": "graphics.newText", "params": {"text": "Title"}}))["clip"].as_u64().unwrap();
+    d.ok("engine.execute", json!({"command": "timeline.select", "params": {"clips": [title]}}));
+    d.ok("ui.panel.show", json!({"panel": "Properties"}));
+    let started = std::time::Instant::now();
+    while !craft::font_catalog::Catalog::global().is_ready() {
+        assert!(started.elapsed().as_secs() < 120, "the font catalog's scan does not end");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        d.frames(1);
+    }
+    filmcraft_project::ClipId(title)
+}
+
+/// NTMapp: where the open list of fonts in `window` shows the ones that are not picked, top to bottom.
+fn other_fonts(d: &Driver, window: egui::ViewportId) -> Vec<egui::Rect> {
+    use craft::ui::runtime::{access::Role, windows::WindowHost};
+    let Some(tree) = WindowHost::of(&d.harness.ctx).access_tree_view(window) else { return Vec::new() };
+    let is_list = |key| tree.role_of(key) == Some(Role::LIST_BOX) && tree.name_of(key) == Some("Fonts");
+    let holders = |key| std::iter::successors(tree.parent_of_key(key), |holder| tree.parent_of_key(*holder));
+    let list = |key| holders(key).find(|holder| is_list(*holder)).and_then(|list| tree.bounds_of(list));
+    let is_line = |key| [Role::TREE_ITEM, Role::LIST_BOX_OPTION, Role::LIST_ITEM].map(Some).contains(&tree.role_of(key));
+    let others = tree.keys().into_iter().filter(|key| is_line(*key) && tree.selected_of(*key) != Some(true) && !tree.is_disabled_key(*key));
+    // some lines are drawn above and below those that show
+    let shown = |key| tree.bounds_of(key).filter(|line| list(key).is_some_and(|list| list.contains_rect(*line)));
+    let mut lines: Vec<egui::Rect> = others.filter_map(shown).collect();
+    lines.sort_by(|a, b| a.min.y.total_cmp(&b.min.y));
+    lines
+}
+
+/// NTMapp: picks another font in Properties with the mouse. When the panel floats (`undock`), the list opens in a window of
+/// its own, which gets the click.
+fn pick_a_font(d: &mut Driver, undock: bool) {
+    // Essential Graphics shows the same field in the main window
+    let font = |d: &mut Driver| {
+        let fields = d.elements("graphics.prop.font");
+        fields.into_iter().find(|field| field["window"].is_u64() == undock).expect("premise: Properties shows the font")
+    };
+    // where it is docked, the panel is lower than what it shows
+    for _ in 0..40 {
+        let panel = rect(&d.element("panel.Properties"));
+        if undock || panel.contains_rect(rect(&font(d))) {
+            break;
+        }
+        d.ok("ui.scroll", json!({"x": panel.center().x, "y": panel.center().y, "dy": -40.0}));
+        d.frames(3);
+    }
+    let field = font(d);
+    click_in(d, undock, rect(&field).center());
+    d.frames(4);
+    let list = WINDOW.with(|w| w.borrow().list).map(|(list, _)| list);
+    assert_eq!(list.is_some(), undock, "premise: the list of a floating panel has a window of its own");
+    let fonts = other_fonts(d, list.unwrap_or(egui::ViewportId::ROOT));
+    let at = fonts.get(fonts.len() / 2).expect("premise: the list shows other fonts").center();
+    if undock {
+        let button = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+        for event in [egui::Event::PointerMoved(at), button(true), button(false)] {
+            WINDOW.with(|w| w.borrow_mut().list_events.push(event));
+            d.frames(1);
+        }
+    } else {
+        click_in(d, false, at);
+    }
+    d.frames(4);
+    assert_ne!(font(d)["value"], field["value"], "premise: the click picks another font");
+}
+
+/// NTMapp: a click on a font in the list of a floating panel leaves Space with the transport too: the field in the panel's
+/// window kept the keys.
+#[test]
+fn space_plays_after_a_font_was_picked_in_a_floating_panel() {
+    let mut d = Driver::new(5);
+    show_a_title(&mut d);
+    d.float("Properties", [900.0, 40.0, 420.0, 860.0]);
+    pick_a_font(&mut d, true);
+    assert_key(&mut d, true, egui::Key::Space, false);
+}
+
+/// NTMapp: a title that is open in one window can't get the keys of another, so the field of its font keeps them once one
+/// was picked there: with nobody typing, Backspace would delete the title's clip.
+#[test]
+fn backspace_spares_an_open_title_once_its_font_was_picked_in_another_window() {
+    let mut deleted = Vec::new();
+    for (floating, place) in [("Program", [1700.0, 120.0, 640.0, 420.0]), ("Properties", [900.0, 40.0, 420.0, 860.0])] {
+        let mut d = Driver::new(5);
+        let title = show_a_title(&mut d);
+        d.float(floating, place);
+        d.ok("ui.set", json!({"gfxEdit": {"clip": title.0, "layer": 0, "caret": 5, "anchor": 5}}));
+        d.frames(4);
+        let undock = floating == "Properties";
+        pick_a_font(&mut d, undock);
+        assert!(d.app().ui.gfx_edit.is_some(), "premise, {floating} floats: the title stays open");
+        for pressed in [true, false] {
+            tap_key(&mut d, undock, egui::Key::Backspace, pressed, false);
+        }
+        d.frames(3);
+        if d.app().session.active_sequence().unwrap().find_item(title).is_none() {
+            deleted.push(floating);
+        }
+    }
+    assert!(deleted.is_empty(), "Backspace deleted the title's clip while {deleted:?} floated");
 }
 
 /// A number typed in a panel and not entered yet, and where a clip keeps it.

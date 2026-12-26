@@ -117,6 +117,32 @@ fn typing_in_the_timeline_timecode_goes_to_that_time() {
     assert_eq!(d.frame(), parse_timecode("1000", rate, df, 0).unwrap() + 15, "relative to the current time");
 }
 
+/// NTMapp: a click on the ruler that ends the typing of a time sets the playhead where the click is, also when the typed
+/// time is out of view: the view does not scroll there under the click.
+#[test]
+fn a_click_on_the_ruler_after_a_typed_time_sets_the_playhead_where_it_is() {
+    let mut d = Driver::with_source();
+    // a few seconds are in view
+    d.app().ui.timeline.time.points_per_second = 200.0;
+    d.frames(3);
+    let [x, y, w, h] = d.expect_rect("timeline.ruler");
+    let click = |d: &mut Driver| {
+        d.ok("ui.click", json!({"x": x + w * 0.4, "y": y + h / 2.0}));
+        d.frames(4);
+        (d.frame(), d.app().ui.timeline.time.start)
+    };
+    let alone = click(&mut d);
+    assert!(alone.0 > 0, "premise: a click on the ruler moves the playhead");
+    d.set_frame(0);
+    d.ok("ui.click", json!({"id": "timeline.timecode"}));
+    d.ok("ui.type", json!({"text": "1000"}));
+    d.frames(2);
+    assert_eq!(click(&mut d), alone, "the frame and the start of the view, as after the click alone");
+    d.type_into("timeline.timecode", "1000", "Enter");
+    d.frames(4);
+    assert_ne!(d.app().ui.timeline.time.start, alone.1, "premise: the typed time is out of view");
+}
+
 #[test]
 fn escape_cancels_and_a_bad_time_is_reported_without_moving() {
     let mut d = Driver::with_source();

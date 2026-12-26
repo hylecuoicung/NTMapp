@@ -198,6 +198,8 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, target: &ParamTarg
         {
             let mut shown = current.clone();
             let output = FontPicker::new(label, Bind::bound(&mut shown), Catalog::global()).automation_key(text_key).show(ui);
+            // NTMapp: Space plays again once a font is picked.
+            crate::app::clicked_keys::let_go_of_font(ui.ctx(), &output);
             apply(app, target, pd.id, output.edit.events.map(|v| json!(v)), json!(current));
         }
         (ParamKind::Text, ParamValue::Text(current))
