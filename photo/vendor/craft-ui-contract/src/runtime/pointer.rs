@@ -1049,6 +1049,25 @@ fn shapes_under(ctx: &Context, viewport: ViewportId, at: Pos2) -> (Option<Layer>
     (Some(layer), hit)
 }
 
+/// NTMapp: the owners of the shapes under `at` in `viewport`, sensing or not, as its last finished pass recorded them:
+/// [`shapes_at`] for the input hook, which runs before the pass.
+pub(crate) fn owners_at(ctx: &Context, viewport: ViewportId, at: Pos2) -> Vec<Id> {
+    let Some(layer) = layer_at_in(ctx, viewport, at) else { return Vec::new() };
+    let at = areas::layer_map(ctx, layer).map_or(at, |map| map.to_layer(at));
+    PerViewport::<Shapes>::with(ctx, viewport, |record| {
+        let roots = record.this.get(&layer).into_iter().flat_map(|roots| roots.values());
+        roots.flat_map(|root| root.shapes.iter()).filter(|shape| shape.hits(at)).map(|shape| shape.owner).collect()
+    })
+}
+
+/// NTMapp: the layer a shape of `owner` stands on in `viewport`, as its last finished pass recorded it.
+pub(crate) fn layer_showing(ctx: &Context, viewport: ViewportId, owner: Id) -> Option<Layer> {
+    PerViewport::<Shapes>::with(ctx, viewport, |record| {
+        let shows = |root: &RootRecord| root.shapes.iter().any(|shape| shape.owner == owner);
+        record.this.iter().find(|(_, roots)| roots.values().any(shows)).map(|(layer, _)| *layer)
+    })
+}
+
 /// A root with shapes under a point ([`shapes_under`]): the root, the indices of its shapes that hit the point, and
 /// the indices of the ones that win its hover and its press there.
 type UnderRoot = (Id, Vec<usize>, Option<usize>, Option<usize>);

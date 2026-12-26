@@ -52,6 +52,13 @@ revisions of craft-libs.
   the Esc of the first. `../craft-ui-panels` has the same fix for the dialog's buttons and Enter.
 - `src/contract/overlay/host.rs`, our own: the same for Esc in a menu opened from a panel that floats in a
   window of its own. A menu taller than the screen draws every frame twice while it scrolls by itself.
+- `frame.rs`, `windows.rs`, `focus.rs`, `focus/press.rs`, `pointer.rs`, `overlay.rs` and `ime.rs` in `src/runtime`, our
+  own: a click that leaves a field with a number or text not entered yet waits one frame, in which the field enters
+  it. That goes for both buttons and for a click in any window of the app. A field enters its text only when it is
+  drawn, which can be after the panel that was clicked, or in another window, so what was typed for one layer went to
+  the layer that was clicked or was lost. A part of a panel that is shown again without a run (`MemoView`) also keeps
+  the note that its field holds text, which it lost: a closing window asks for it too. The `native_tests.rs` of the
+  app's `panel_docking` cover it, and `editor/vendor/craft-ui-contract` has the same patch.
 - `src/contract/tooltip.rs`, our own: the tip of a drop-down field or of a button with a popover no longer
   comes up over the open list or popover.
 

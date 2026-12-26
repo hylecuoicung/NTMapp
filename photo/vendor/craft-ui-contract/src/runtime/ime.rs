@@ -684,6 +684,11 @@ pub(crate) fn composing(ctx: &Context, owner: Id) -> bool {
     })
 }
 
+/// NTMapp: whether the editor of `viewport` holds composing text.
+pub(crate) fn composing_in(ctx: &Context, viewport: ViewportId) -> bool {
+    with(ctx, viewport, |engine| engine.composing)
+}
+
 /// Records the caret rect for the OS candidate window. A replay of the run that recorded it records it again, so the
 /// pass writes the IME output and the OS keeps the IME open for a focused field that replays.
 pub(crate) fn note_caret(ctx: &Context, owner: Id, field: Rect, caret: Rect, password: bool) {

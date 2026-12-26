@@ -6,6 +6,7 @@
 use crate::runtime::cursor;
 use crate::runtime::egui::input::{self as raw_input, RawInput};
 use crate::runtime::egui::{injected, pass, repaint, root, viewports};
+use crate::runtime::focus;
 use crate::runtime::frame::PerViewport;
 use crate::runtime::ime;
 use crate::runtime::overlay;
@@ -576,6 +577,27 @@ pub(crate) fn input_hook(ctx: &Context, input: &mut RawInput) -> bool {
         }
     }
     released || located
+}
+
+/// NTMapp: asks the fields that a press at `pos` in the window of `input` takes out of their typing to enter what was
+/// typed, each in the next pass of its window: the one in the pressed window unless the press is on it, and those in the
+/// app's other windows. The window a popup was opened from keeps its text while the press is in the popup. Returns
+/// whether there is one.
+pub(crate) fn end_typing(ctx: &Context, input: &RawInput, pos: Pos2) -> bool {
+    let pressed = input.viewport_id;
+    // The press goes no further than the modal.
+    if overlay::modal_elsewhere(ctx, pressed) {
+        return false;
+    }
+    let here = focus::press_ends_typing(ctx, pressed, pos).then_some(pressed);
+    let elsewhere =
+        input.viewports.keys().copied().filter(|&window| window != pressed && focus::draft_held_in(ctx, window) && !in_family(ctx, pressed, window));
+    let ended: Vec<ViewportId> = here.into_iter().chain(elsewhere).collect();
+    for &window in &ended {
+        focus::commit_in_next_pass(ctx, window);
+        repaint::request_of(ctx, window);
+    }
+    !ended.is_empty()
 }
 
 /// The buttons whose releases the input hook added to the running viewport's events in this pass.

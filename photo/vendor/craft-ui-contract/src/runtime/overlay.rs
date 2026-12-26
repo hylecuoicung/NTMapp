@@ -1292,6 +1292,18 @@ pub(crate) fn end_pass(ctx: &Context) {
     commands::set_modal_open(ctx, any, viewport, top_modal.map(|entry| entry.id));
 }
 
+/// NTMapp: whether a popup, menu or dropdown is open over `layer` in `viewport`, as its last finished pass showed them:
+/// one opened later than `layer`, or any where `layer` is none of the open layers.
+pub(crate) fn popup_open_over(ctx: &Context, viewport: ViewportId, layer: Option<Layer>) -> bool {
+    let over = PerViewport::<Stamped<Pass>>::with_existing(ctx, viewport, |pass| {
+        // Entries are recorded parent first, so an earlier entry was opened before a later one.
+        let open = &pass.value().current;
+        let below = open.iter().position(|entry| Some(entry.layer) == layer);
+        open.iter().enumerate().any(|(at, entry)| entry.rank == Rank::Popup && !entry.exiting && below.is_none_or(|below| below < at))
+    });
+    over.unwrap_or(false)
+}
+
 /// Whether a modal layer in another viewport blocks `viewport` (`modal_viewport`): the app-modal fact the input hook
 /// (H3), key ownership and the command state read.
 pub(crate) fn modal_elsewhere(ctx: &Context, viewport: ViewportId) -> bool {

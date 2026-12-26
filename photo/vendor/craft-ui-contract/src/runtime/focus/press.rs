@@ -4,11 +4,11 @@
 use super::nav::declared_canvas;
 use super::{Act, State, StopKey};
 use crate::runtime::egui::focus as egui_focus;
-use crate::runtime::{pointer, sampler};
+use crate::runtime::{ime, overlay, pointer, sampler};
 use craft_behavior::PartRef;
 use craft_behavior::Winner;
 use craft_behavior::focus::{PressFocus, classify_press};
-use egui::{Context, Id};
+use egui::{Context, Id, Pos2, ViewportId};
 
 /// What won a primary press at the begin hook.
 pub(crate) struct PressAt {
@@ -41,6 +41,24 @@ pub(crate) fn press_at(ctx: &Context) -> Option<PressAt> {
         let under = pointer::shapes_at(ctx, pos);
         let over_focus = super::popup_above_focus(ctx, pos);
         PressAt { winner, root, target: targets.click, under, over_focus }
+    })
+}
+
+/// NTMapp: whether a press at `pos` in `viewport` ends the typing in the field that has the keyboard there. Asked before
+/// the pass the press comes in, on what the last pass showed. A press on the field is its own. `classify_press` alone
+/// judges, in the press's own pass, one that may be on the field's open list, one that ends a composition, one in a
+/// dialog, which keeps what was typed where the press lands on nothing, and one that leaves a field that holds drafts.
+pub(crate) fn press_ends_typing(ctx: &Context, viewport: ViewportId, pos: Pos2) -> bool {
+    if !super::draft_held_in(ctx, viewport) || ime::composing_in(ctx, viewport) {
+        return false;
+    }
+    let field = super::with_viewport(ctx, viewport, |state| {
+        let typed_in = state.stop_of_focus().filter(|rec| rec.stop.text && !rec.stop.keys.holds_drafts && !state.in_trapping_scope());
+        typed_in.map(|rec| rec.stop.id)
+    });
+    field.is_some_and(|field| {
+        let layer = pointer::layer_showing(ctx, viewport, field);
+        !pointer::owners_at(ctx, viewport, pos).contains(&field) && !overlay::popup_open_over(ctx, viewport, layer)
     })
 }
 

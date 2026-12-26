@@ -3,12 +3,16 @@
 //! the whole app's frame.
 
 use super::*;
+use crate::canvas::document_display::CanvasHost;
+use craft::behavior::kurbo::Point;
 use craft::behavior::monitor::{Monitor, MonitorKey};
 use craft::menu::{Backend, Chord, Dispatch, Event as MenuEvent, MenuBar};
+use craft::ui::canvas::ToolHost;
 use craft::ui::patterns::presets::PresetBrowser;
 use craft::window::system::FakeSystem;
 use egui::{Event, Key, Modifiers, PointerButton, Pos2, Rect, ViewportId, pos2, vec2};
 use egui_kittest::Harness;
+use egui_kittest::kittest::{NodeT, Queryable};
 use serde_json::json;
 use std::{cell::RefCell, collections::HashMap, rc::Rc, sync::Arc};
 
@@ -183,6 +187,48 @@ impl Desktop {
         self.send(viewport, vec![button(false)]);
     }
 
+    /// The middle of the control or row named `label` in the window `viewport`, or in the main window below its options bar.
+    fn node(&self, viewport: Option<ViewportId>, role: egui::accesskit::Role, label: &str) -> Pos2 {
+        let named = |name: Option<&str>| name.is_some_and(|name| name.trim_end_matches(':') == label);
+        let Some(viewport) = viewport else {
+            let mut nodes = self.h.query_all_by_role(role);
+            let node = nodes.find(|node| named(node.accesskit_node().label().as_deref()) && node.rect().min.y > 100.0);
+            return node.unwrap_or_else(|| panic!("the main window shows {label}")).rect().center();
+        };
+        let host = self.host.borrow();
+        let mut nodes = host.windows[&viewport].nodes.values();
+        let node = nodes.find(|node| node.role() == role && named(node.label()));
+        let bounds = node.and_then(egui::accesskit::Node::bounds).unwrap_or_else(|| panic!("the panel's window shows {label}"));
+        pos2(((bounds.x0 + bounds.x1) / 2.0) as f32, ((bounds.y0 + bounds.y1) / 2.0) as f32)
+    }
+
+    /// Where the document point `at` shows in the main window.
+    fn on_canvas(&self, at: [f64; 2]) -> Pos2 {
+        let app = self.h.state();
+        let canvas = CanvasHost::primary(app, app.session.active_index().expect("a document")).canvas_id();
+        ToolHost::shown_space(&self.h.ctx, canvas).expect("the canvas shows the document").view.to_screen(Point::new(at[0], at[1]))
+    }
+
+    /// [`Desktop::send`] to the window `viewport`, or to the main window.
+    fn send_to(&mut self, viewport: Option<ViewportId>, events: Vec<Event>) {
+        match viewport {
+            Some(viewport) => self.send(viewport, events),
+            None => {
+                self.h.input_mut().events.extend(events);
+                self.steps(2);
+            }
+        }
+    }
+
+    /// A click with `button` in the window `viewport`, or in the main window, which the OS gives the keyboard with it.
+    fn click_in(&mut self, viewport: Option<ViewportId>, at: Pos2, button: PointerButton) {
+        self.host.borrow_mut().focus = viewport;
+        let press = |pressed| Event::PointerButton { pos: at, button, pressed, modifiers: Modifiers::NONE };
+        self.send_to(viewport, vec![Event::PointerMoved(at)]);
+        self.send_to(viewport, vec![press(true)]);
+        self.send_to(viewport, vec![press(false)]);
+    }
+
     fn key(&mut self, viewport: ViewportId, key: Key, modifiers: Modifiers) {
         let event = |pressed| Event::Key { key, physical_key: None, pressed, repeat: false, modifiers };
         self.send(viewport, vec![event(true)]);
@@ -343,6 +389,92 @@ fn enter_and_escape_in_a_panel_windows_field_free_the_keyboard() {
         desktop.key(viewport, Key::B, Modifiers::NONE);
         assert_eq!(desktop.h.state().ui.tool, crate::state::Tool::Brush, "B picks the Brush after {end:?}");
     }
+}
+
+/// Which panel stands in a window of its own on the second display.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Apart {
+    Neither,
+    Properties,
+    Layers,
+}
+
+/// The click that picks the other layer.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Pick {
+    Row(PointerButton),
+    /// On what the layer shows in the document, with the Move tool and Auto-Select.
+    Picture,
+}
+
+/// NTMapp: a number typed for a layer and not entered yet goes to that layer when the click that ends the typing picks
+/// another one, whichever button clicks and whichever window the two panels stand in. It was lost, or went to the other
+/// layer, when the panel stood in a window of its own or the click was a right click.
+#[test]
+fn a_number_typed_for_a_layer_goes_to_it() {
+    let mut wrong = Vec::new();
+    for (field, panel) in [("Width", "properties"), ("Opacity", "layers")] {
+        for apart in [Apart::Neither, Apart::Properties, Apart::Layers] {
+            for pick in [Pick::Row(PointerButton::Primary), Pick::Row(PointerButton::Secondary), Pick::Picture] {
+                let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+                app.run("file.new", json!({"width": 800, "height": 600})).unwrap();
+                let [other, typed_for] = [("Other", 600), ("Typed for", 100)].map(|(name, x)| {
+                    app.run("layer.new.layer", json!({"name": name})).unwrap();
+                    app.run("select.rect", json!({"x": x, "y": 200, "width": 100, "height": 60})).unwrap();
+                    app.run("edit.fill", json!({"contents": "color", "color": "#336699"})).unwrap();
+                    app.run("select.deselect", json!({})).unwrap();
+                    app.session.active().unwrap().active_layer.unwrap()
+                });
+                app.ui.tool = crate::state::Tool::Move;
+                app.ui.tool_options.move_auto_select = true;
+                let mut desktop = Desktop::new(app);
+                let window = match apart {
+                    Apart::Neither => None,
+                    Apart::Properties => Some(desktop.float_and_focus("properties")),
+                    Apart::Layers => Some(desktop.float_and_focus("layers")),
+                };
+                desktop.steps(4);
+                let of_panel = |name: &str| window.filter(|_| apart == if name == "layers" { Apart::Layers } else { Apart::Properties });
+                let (field_in, layers_in) = (of_panel(panel), of_panel("layers"));
+                let read = |desktop: &Desktop| {
+                    [typed_for, other].map(|id| {
+                        let state = desktop.h.state().session.active().unwrap();
+                        let layer = state.doc.layer(id).unwrap();
+                        let bounds = layer.surface().unwrap().content_bounds();
+                        if field == "Width" { f64::from(bounds.x1 - bounds.x0) } else { f64::from(layer.opacity) * 100.0 }
+                    })
+                };
+                let before = read(&desktop);
+                let at = desktop.node(field_in, egui::accesskit::Role::SpinButton, field);
+                desktop.click_in(field_in, at, PointerButton::Primary);
+                desktop.send_to(field_in, vec![Event::Key { key: Key::A, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::COMMAND }]);
+                desktop.send_to(field_in, vec![Event::Text("30".into())]);
+                let waiting = read(&desktop);
+                match pick {
+                    Pick::Row(button) => {
+                        let row = desktop.node(layers_in, egui::accesskit::Role::TreeItem, "Other");
+                        desktop.click_in(layers_in, row, button);
+                    }
+                    Pick::Picture => {
+                        let picture = desktop.on_canvas([650.0, 230.0]);
+                        desktop.click_in(None, picture, PointerButton::Primary);
+                    }
+                }
+                desktop.steps(20);
+                let after = read(&desktop);
+                let active = desktop.h.state().session.active().unwrap().active_layer;
+                let state = format!(
+                    "{field}, {apart:?} apart, {pick:?}: before {before:?}, typed {waiting:?}, after {after:?}, the other layer is active: {}",
+                    active == Some(other)
+                );
+                // A scaled picture reaches up to a pixel further at each of its edges.
+                if (after[0] - 30.0).abs() > 2.5 || (after[1] - before[1]).abs() > 0.5 || active != Some(other) {
+                    wrong.push(state);
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
 /// A monitor of the desktop, in physical pixels, as winit reports it.
