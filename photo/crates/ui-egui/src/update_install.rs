@@ -858,12 +858,14 @@ fn spawn_helper(helper: &Helper) -> Result<(), String> {
 /// Windows PowerShell with `args`.
 ///
 /// NTMapp: it works in the Windows folder, never in the one it would inherit: Explorer opens the app in the folder of
-/// the file that was double-clicked, and `Start-Process` fails when that folder's name has a `[`.
+/// the file that was double-clicked, and `Start-Process` fails when that folder's name has a `[`. Nor does it inherit where
+/// the modules are: an app that was started from PowerShell 7 has PowerShell 7's folder there, and that one's
+/// `Expand-Archive` fails in Windows PowerShell.
 fn powershell(args: &[String]) -> std::process::Command {
     let root = std::env::var_os("SystemRoot").map_or_else(|| PathBuf::from(r"C:\Windows"), PathBuf::from);
     let program = Some(root.join(r"System32\WindowsPowerShell\v1.0\powershell.exe")).filter(|p| p.is_file()).unwrap_or_else(|| PathBuf::from("powershell.exe"));
     let mut cmd = craft::update::process::command(program);
-    cmd.args(args).current_dir(root);
+    cmd.args(args).current_dir(root).env_remove("PSModulePath");
     cmd
 }
 

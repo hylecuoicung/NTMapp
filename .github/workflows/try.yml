@@ -1,0 +1,192 @@
+name: "Try: one unfinished branch"
+
+# Compiles one app with the lints, and runs the tests listed in .github/try.json. This file is only
+# on try/... branches, which are made by a script and deleted afterwards. It publishes nothing.
+# A job that fails does not make the run fail (continue-on-error): GitHub mails the owner about every
+# failed run, and these fail all the time while the work goes on. The script reads each job's result.
+on:
+  push:
+    branches: ['try/**']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: try-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  NTM_BRAND: pixel
+  # the compiler of the last releases, whatever came out since
+  RUSTUP_TOOLCHAIN: "1.100.1"
+  CARGO_TERM_COLOR: never
+  CARGO_INCREMENTAL: "0"
+  CARGO_NET_RETRY: "10"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_STRIP: symbols
+  RAYON_NUM_THREADS: "4"
+  PHOTOCRAFT_NO_PRINT: "1"
+  LPDEST: photocraft-no-such-printer
+  APP: ${{ contains(github.ref_name, '/editor-') && 'editor' || 'photo' }}
+  LINUX_PACKAGES: >-
+    pkg-config libxkbcommon-dev libwayland-dev libx11-dev libxcb1-dev libxcursor-dev libxrandr-dev
+    libxi-dev libgl1-mesa-dev libgtk-3-dev libfontconfig1-dev libfreetype-dev libasound2-dev
+    libvulkan1 mesa-vulkan-drivers
+
+jobs:
+  lint:
+    if: ${{ contains(github.event.head_commit.message, '[lint]') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Linux packages
+        run: sudo apt-get update -q && sudo apt-get install -qy --no-install-recommends $LINUX_PACKAGES
+      - name: Install Rust
+        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal -c clippy -c rustfmt && rustup show active-toolchain
+      - name: Format
+        if: ${{ !cancelled() }}
+        run: cd "$APP" && cargo fmt --check
+      - name: Clippy
+        if: ${{ !cancelled() }}
+        run: cd "$APP" && cargo clippy --locked --workspace --all-targets --keep-going -- -D warnings
+      - name: Layers and assets
+        if: ${{ !cancelled() && contains(github.ref_name, '/editor-') }}
+        run: cd "$APP" && cargo xtask layers && cargo xtask assets
+
+  test:
+    if: ${{ contains(github.event.head_commit.message, '[tests]') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Linux packages
+        run: sudo apt-get update -q && sudo apt-get install -qy --no-install-recommends $LINUX_PACKAGES
+      # the fonts upstream's own tests are built with: the test machines have none for Japanese
+      - uses: actions/checkout@v4
+        with:
+          repository: storytold/craft-fonts
+          ref: ${{ env.APP == 'editor' && 'b076417b5880bd4154bd22f00695b1d28c6bea83' || 'cc9269cd8d8258785dac603fba3122e5d2556795' }}
+          path: craft-fonts
+      # the interface in other languages: only the Photo app has it, and some of its tests need it
+      - id: words
+        shell: bash
+        run: if [ -f "$APP/craft-i18n.rev" ]; then echo "rev=$(tr -d '[:space:]' < "$APP/craft-i18n.rev")" >> "$GITHUB_OUTPUT"; echo "CRAFT_I18N_DIR=$GITHUB_WORKSPACE/craft-i18n" >> "$GITHUB_ENV"; fi
+      - uses: actions/checkout@v4
+        if: ${{ steps.words.outputs.rev != '' }}
+        with:
+          repository: storytold/craft-i18n
+          ref: ${{ steps.words.outputs.rev }}
+          path: craft-i18n
+      - name: More swap for the big test programs
+        run: sudo fallocate -l 10G /mnt/try-swap && sudo chmod 600 /mnt/try-swap && sudo mkswap -q /mnt/try-swap && sudo swapon /mnt/try-swap
+      - name: Install Rust
+        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal -c clippy -c rustfmt && rustup show active-toolchain
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest@0.9.150
+      - name: Test
+        env:
+          # a test that draws pictures puts them there
+          NTM_PICTURES: ${{ github.workspace }}/pictures-out
+          CRAFT_FONTS_DIR: ${{ github.workspace }}/craft-fonts
+        run: |
+          mkdir -p "$NTM_PICTURES"
+          printf '[profile.default]\nslow-timeout = { period = "60s", terminate-after = 10 }\n' > "$RUNNER_TEMP/limits.toml"
+          python3 - <<'E'
+          import json, os, subprocess, sys
+          args = json.load(open(".github/try.json"))["args"]
+          fixed = ["cargo", "nextest", "run", "--locked", "--no-fail-fast", "--status-level", "fail", "--final-status-level", "slow",
+                   "--tool-config-file", "ntm:" + os.environ["RUNNER_TEMP"] + "/limits.toml"]
+          print(fixed + args, flush=True)
+          sys.exit(subprocess.call(fixed + args, cwd=os.environ["APP"]))
+          E
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: pictures
+          path: pictures-out
+          if-no-files-found: ignore
+          retention-days: 3
+
+  windows:
+    if: ${{ contains(github.event.head_commit.message, '[windows]') }}
+    runs-on: windows-latest
+    timeout-minutes: 120
+    continue-on-error: true
+    defaults:
+      run:
+        shell: bash
+    env:
+      CARGO_TARGET_DIR: 'D:\t'
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust
+        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal -c clippy -c rustfmt && rustup show active-toolchain
+      - name: Clippy
+        run: cd "$APP" && cargo clippy --locked --workspace --all-targets --keep-going -- -D warnings
+
+  windows-tests:
+    if: ${{ contains(github.event.head_commit.message, '[windows tests]') }}
+    runs-on: windows-latest
+    timeout-minutes: 350
+    continue-on-error: true
+    defaults:
+      run:
+        shell: bash
+    env:
+      # one -L path per dependency: a short folder keeps the compiler's command line within the limit
+      CARGO_TARGET_DIR: 'D:\t'
+      CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER: rust-lld
+      CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: -Clink-arg=/OPT:NOICF -Clink-arg=/DEBUG:NONE
+      CRAFT_FONTS_DIR: ${{ github.workspace }}/craft-fonts
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: storytold/craft-fonts
+          ref: ${{ env.APP == 'editor' && 'b076417b5880bd4154bd22f00695b1d28c6bea83' || 'cc9269cd8d8258785dac603fba3122e5d2556795' }}
+          path: craft-fonts
+      # the interface in other languages: only the Photo app has it, and some of its tests need it
+      - id: words
+        shell: bash
+        run: if [ -f "$APP/craft-i18n.rev" ]; then echo "rev=$(tr -d '[:space:]' < "$APP/craft-i18n.rev")" >> "$GITHUB_OUTPUT"; echo "CRAFT_I18N_DIR=$GITHUB_WORKSPACE/craft-i18n" >> "$GITHUB_ENV"; fi
+      - uses: actions/checkout@v4
+        if: ${{ steps.words.outputs.rev != '' }}
+        with:
+          repository: storytold/craft-i18n
+          ref: ${{ steps.words.outputs.rev }}
+          path: craft-i18n
+      - name: Install Rust
+        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal && rustup show active-toolchain
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest@0.9.150
+      - name: Test
+        env:
+          # on the drive of the repository, as on a PC: a path without a drive means that of its document
+          TEMP: 'D:\tmp'
+          TMP: 'D:\tmp'
+          # a test that draws pictures puts them there: with the fonts people have on Windows
+          NTM_PICTURES: 'D:\pictures-out'
+        run: |
+          mkdir -p /d/tmp /d/pictures-out
+          printf '[profile.default]\nslow-timeout = { period = "60s", terminate-after = 10 }\n' > "$RUNNER_TEMP/limits.toml"
+          export LIMITS="$(cygpath -m "$RUNNER_TEMP")/limits.toml"
+          python - <<'E'
+          import json, os, subprocess, sys
+          args = json.load(open(".github/try.json"))["args"]
+          fixed = ["cargo", "nextest", "run", "--locked", "--no-fail-fast", "--status-level", "fail", "--final-status-level", "slow",
+                   "--tool-config-file", "ntm:" + os.environ["LIMITS"]]
+          print(fixed + args, flush=True)
+          sys.exit(subprocess.call(fixed + args, cwd=os.environ["APP"]))
+          E
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: pictures-windows
+          path: 'D:\pictures-out'
+          if-no-files-found: ignore
+          retention-days: 3
