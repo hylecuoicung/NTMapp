@@ -1,0 +1,41 @@
+name: "Try: update the released apps from inside"
+
+# Installs the previous release on a throw-away Windows machine and lets the app update itself. Only on a
+# try/... branch, which is made by hand and deleted afterwards. It publishes nothing. A job that fails does not make
+# the run fail (continue-on-error), so GitHub sends nobody a mail about it.
+on:
+  push:
+    branches: ['try/**']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: try-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  update:
+    strategy:
+      fail-fast: false
+      matrix:
+        app: [editor, photo]
+        kind: [user, machine, portable]
+    name: ${{ matrix.app }}-${{ matrix.kind }}
+    runs-on: windows-latest
+    timeout-minutes: 40
+    continue-on-error: true
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Update from inside the app
+        shell: pwsh
+        run: ./.github/update-trial.ps1 -App ${{ matrix.app }} -Kind ${{ matrix.kind }} -Old ${{ matrix.app == 'editor' && '0.21.10' || '0.24.8' }} -New ${{ matrix.app == 'editor' && '0.21.11' || '0.24.9' }}
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: update-${{ matrix.app }}-${{ matrix.kind }}
+          path: ${{ runner.temp }}/trial/out
+          if-no-files-found: ignore
+          retention-days: 3
