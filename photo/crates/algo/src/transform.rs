@@ -120,6 +120,12 @@ impl Homography {
         if w <= 0.0 || h <= 0.0 {
             return None;
         }
+        // NTMapp: a quad that is the rectangle only moved gives the exact shift. Through the unit square it comes out a hair
+        // off, and the row just outside the pixels then gets a trace of cover: the layer grew by a pixel.
+        let (dx, dy) = (quad[0][0] - r[0], quad[0][1] - r[1]);
+        if quad == [[r[0], r[1]], [r[2], r[1]], [r[2], r[3]], [r[0], r[3]]].map(|[x, y]| [x + dx, y + dy]) {
+            return Some(Homography([1.0, 0.0, dx, 0.0, 1.0, dy, 0.0, 0.0, 1.0]));
+        }
         let to_unit = Homography([1.0 / w, 0.0, -r[0] / w, 0.0, 1.0 / h, -r[1] / h, 0.0, 0.0, 1.0]);
         Some(Self::square_to_quad(quad)?.mul(&to_unit))
     }
@@ -615,6 +621,18 @@ fn warp(
     let out = Surface::new(fmt);
     if src_rect.is_empty() || clip.is_some_and(|c| c.is_empty()) {
         return Ok(out);
+    }
+    // NTMapp: a move by whole pixels takes the pixels along as they are. Sampled, the clear ones lost the colour they hold,
+    // which counts for a layer's bounds, and the layer shrank.
+    if let [1.0, 0.0, dx, 0.0, 1.0, dy, 0.0, 0.0, 1.0] = h.0
+        && dx.fract() == 0.0
+        && dy.fract() == 0.0
+        && clip.is_none()
+        && !warp_output_clipped(src_rect, h)
+        && src.default_bytes().iter().all(|&b| b == 0)
+        && src.content_bounds() == src_rect
+    {
+        return Ok(crate::resample::translate_surface(src, dx as i32, dy as i32));
     }
     let mut h = *h;
     let mut src_rect = src_rect;

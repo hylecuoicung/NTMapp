@@ -33,6 +33,8 @@ pub(crate) mod enter;
 mod options_bar;
 mod preview;
 mod warp;
+// NTMapp: the box moves by whole pixels.
+mod whole_moves;
 
 pub(crate) use begin::moving_layers;
 #[cfg(test)]
@@ -133,6 +135,8 @@ pub struct OpenPreview {
     /// warp grid's.
     split: Option<WarpSplit>,
     warp_grid: warp::GridSelection,
+    // NTMapp: the move of the box that runs, when it goes by whole pixels.
+    moving: Option<whole_moves::Move>,
     /// The tool the session began with: picking another one applies the transform.
     tool: Tool,
     /// Free Transform Path: the path as it was, drawn through the box instead of pixels.
@@ -179,6 +183,7 @@ impl OpenPreview {
             styled: None,
             split: None,
             warp_grid: warp::GridSelection::default(),
+            moving: None,
             tool,
             path: None,
             path_points: None,
@@ -428,3 +433,6 @@ mod reference_point_pref_tests;
 
 #[cfg(test)]
 mod smart_object_bar_tests;
+
+#[cfg(test)]
+mod whole_moves_tests;

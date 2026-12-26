@@ -88,7 +88,8 @@ pub fn commit(app: &mut PhotocraftApp) {
             let b = p.frame;
             let mapped = [(b.x0, b.y0), (b.x1, b.y0), (b.x1, b.y1), (b.x0, b.y1)].map(|(x, y)| {
                 let at = m.apply(Point::new(x, y));
-                [at.x, at.y]
+                // NTMapp: the way through the source and back leaves the same noise on a box moved by whole pixels.
+                [whole_if_noise(at.x), whole_if_noise(at.y)]
             });
             if mapped.iter().flatten().any(|v| !v.is_finite()) {
                 return keep_open(app, t, preview, DEGENERATE_BOX.into());

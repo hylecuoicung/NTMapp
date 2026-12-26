@@ -17,7 +17,7 @@ use craft::ui::runtime::env::{Word, WordRows, WordsOverride, with_env};
 use photocraft_doc::{DocId, Document, LayerContent, LayerId};
 use photocraft_geom::warp::{Warp, WarpStyle};
 
-use super::{OpenPreview, begin, cancel, commit, warp};
+use super::{OpenPreview, begin, cancel, commit, warp, whole_moves};
 use crate::PhotocraftApp;
 use crate::state::{FreeTransform, SessionWarp};
 use crate::transform_fx::LayerStyleSource;
@@ -35,6 +35,8 @@ struct Shown {
     snapped: Vec<SnapLine>,
     apply: Option<ApplyBy>,
     discard: bool,
+    // NTMapp: a move of the box that goes by whole pixels, for the next pass.
+    moving: Option<whole_moves::Move>,
     /// The warp grid's events and whether it placed a split this pass.
     mesh: Option<(EditEvents<WarpMesh>, bool)>,
     picked: Option<usize>,
@@ -68,9 +70,10 @@ pub fn show_in_canvas(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: egui::Re
         let (Some(t), Some(pv)) = (&app.ui.transform, &app.transform_preview) else { return SessionShown::default() };
         show_session(app, t, pv, ui, rect)
     };
-    let Shown { edits, snapped, apply, discard, mesh, picked, cylinder, bend, busy, picture } = shown;
+    let Shown { edits, snapped, apply, discard, moving, mesh, picked, cylinder, bend, busy, picture } = shown;
     if let Some(pv) = app.transform_preview.as_mut() {
         pv.warp_grid.picked = picked;
+        pv.moving = moving;
     }
     let mut need_warp = false;
     if let Some(t) = app.ui.transform.as_mut() {
@@ -152,11 +155,15 @@ fn show_session(app: &PhotocraftApp, t: &FreeTransform, pv: &OpenPreview, ui: &m
             } else {
                 // Resolved against the canvas `ui` before `with_env` opens its child, so the id matches the Move tool's controls.
                 let id = super::box_id(ui);
-                let show = |ui: &mut egui::Ui| TransformOverlay::new("Free Transform", &t.session, &settings).id(id).show_at(ui, rect);
-                let shown = match box_menu_words(t, &pv.doc) {
-                    Some(words) => with_env(ui, |set| set.words = Some(WordsOverride::Overlay(words)), show),
-                    None => show(ui),
-                };
+                // NTMapp: a move goes by whole pixels, so the box can stand elsewhere than the pointer has it.
+                let (shown, moving) = whole_moves::show(app, t, pv.moving, id, ui, |ui, session| {
+                    let show = |ui: &mut egui::Ui| TransformOverlay::new("Free Transform", session, &settings).id(id).show_at(ui, rect);
+                    match box_menu_words(t, &pv.doc) {
+                        Some(words) => with_env(ui, |set| set.words = Some(WordsOverride::Overlay(words)), show),
+                        None => show(ui),
+                    }
+                });
+                out.moving = moving;
                 out.edits = shown.edits;
                 out.snapped = shown.snapped;
                 out.apply = shown.apply;

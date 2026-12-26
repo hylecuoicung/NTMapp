@@ -111,7 +111,29 @@ pub fn place_source_sampled(
     if near(a, 1.0) && near(b, 0.0) && near(c, 0.0) && near(d, 1.0) && near(e, e.round()) && near(f, f.round()) {
         return Ok(crate::resample::translate_surface(src, e.round() as i32, f.round() as i32));
     }
-    crate::transform::warp_surface(src, src_rect, &crate::transform::Homography([a, c, e, b, d, f, 0.0, 0.0, 1.0]), interpolation)
+    warp_near_origin(src, src_rect, &crate::transform::Homography([a, c, e, b, d, f, 0.0, 0.0, 1.0]), interpolation)
+}
+
+/// NTMapp: a placement drawn at the fraction of its offset (in billionths of a pixel) and then moved by the whole pixels.
+/// Drawn where it lies, the last digits of the sums are others at every place and the tiles cut it elsewhere: a scaled or
+/// distorted object that was only moved by whole pixels got a row more or less.
+fn warp_near_origin(
+    src: &Surface,
+    src_rect: Rect,
+    h: &crate::transform::Homography,
+    interpolation: Interp,
+) -> Result<Surface, photocraft_raster::AllocationError> {
+    let [a, b, e, c, d, f, g, k, last] = h.0;
+    let [(x, near_x), (y, near_y)] = [e, f].map(|at| (at * 1e9).round()).map(|at| (at.div_euclid(1e9), at.rem_euclid(1e9) / 1e9));
+    // A distorted one has its offset in the other terms too, and taken out of them it leaves last digits of its own.
+    let term = |v: f64| if g == 0.0 && k == 0.0 { v } else { (v * 1e12).round() / 1e12 };
+    let near = crate::transform::Homography([term(a - x * g), term(b - x * k), near_x, term(c - y * g), term(d - y * k), near_y, g, k, last]);
+    // One that is cut off at either place, being so large or so far out, is drawn where it lies.
+    if last != 1.0 || [h, &near].into_iter().any(|h| crate::transform::warp_output_clipped(src_rect, h)) {
+        return crate::transform::warp_surface(src, src_rect, h, interpolation);
+    }
+    let drawn = crate::transform::warp_surface(src, src_rect, &near, interpolation)?;
+    Ok(crate::resample::translate_surface(&drawn, x as i32, y as i32))
 }
 
 /// [`place_source`] through a projective map `h` (source → document; Distort, Perspective): the
@@ -142,7 +164,7 @@ pub fn place_source_projective_sampled(
         let rest = |x: f64, y: f64| h.apply(x, y);
         return Ok(mesh(src, src_rect, &map, Fold::Stack(&rest), warp_interp(Interp::Bicubic, src.format()), &Interrupt::NONE));
     }
-    crate::transform::warp_surface(src, src_rect, h, interpolation)
+    warp_near_origin(src, src_rect, h, interpolation)
 }
 
 /// Warps the content of `src` inside `src_rect` through the forward map `f` (source document

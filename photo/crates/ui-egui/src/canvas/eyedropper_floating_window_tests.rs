@@ -426,3 +426,37 @@ fn first_brush_stroke_follows_focus_between_floating_documents() {
         assert_eq!(after[index].2, before[index].2 + 1, "one stroke in the clicked window's History");
     }
 }
+
+/// B is the active document, its window has the keyboard, and the Move tool is on.
+fn move_tool_in_b() -> Desktop {
+    let mut desktop = Desktop::new();
+    desktop.h.state_mut().ui.tool = Tool::Move;
+    desktop.click(true, [250.0, 180.0], Modifiers::NONE);
+    assert_eq!(desktop.h.state().session.active_index(), Some(1));
+    desktop
+}
+
+/// NTMapp: a Free Transform dragged in a window of its own goes by whole pixels as well.
+#[test]
+fn a_free_transform_in_a_floating_window_moves_by_whole_pixels() {
+    let mut desktop = move_tool_in_b();
+    let ctx = desktop.h.ctx.clone();
+    let app = desktop.h.state_mut();
+    app.ui.extras.snap = false;
+    app.ui.view.show.smart_guides = false;
+    crate::menus::invoke(app, &ctx, "edit.freeTransform", json!({})).unwrap();
+    desktop.steps(4);
+    let quad = |desktop: &Desktop| desktop.h.state().ui.transform.as_ref().expect("the box is open").session.quad();
+    let from = quad(&desktop);
+    let there = from.map(|corner| corner + craft::behavior::kurbo::Vec2::new(3.0, -1.0));
+    let [pressed_at, to] = [[140.0, 210.0], [143.1, 209.4]].map(|at| desktop.at(true, at));
+    let button = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+    desktop.event(true, Event::PointerMoved(pressed_at));
+    desktop.event(true, button(pressed_at, true));
+    desktop.event(true, Event::PointerMoved(to));
+    desktop.steps(2);
+    assert_eq!(quad(&desktop), there, "while the button is down, from {from:?}");
+    desktop.event(true, button(to, false));
+    desktop.steps(2);
+    assert_eq!(quad(&desktop), there, "released, from {from:?}");
+}

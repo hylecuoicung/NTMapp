@@ -1150,5 +1150,8 @@ mod multi_tests;
 mod reconciliation_tests;
 
 #[cfg(test)]
+mod whole_move_tests;
+
+#[cfg(test)]
 #[path = "transform_cmds/transform_float_bilinear_tests.rs"]
 mod transform_float_bilinear_tests;

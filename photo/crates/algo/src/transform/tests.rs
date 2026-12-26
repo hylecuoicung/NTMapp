@@ -249,6 +249,41 @@ fn identity_and_translation_are_exact() {
     }
 }
 
+/// NTMapp: Free Transform hands a move over as the frame and where its corners are now. Sent through the unit square, the
+/// offset came out a hair off, and the row just outside the pixels got a trace of cover: the layer grew by it.
+#[test]
+fn a_frame_moved_by_whole_pixels_takes_its_pixels_along_exactly() {
+    for (from, dx, dy) in [(Rect::new(100, 120, 296, 260), 37, -22), (Rect::new(100, 120, 287, 261), -37, 12), (Rect::new(-70, -45, 126, 96), 3, -1)] {
+        let mut s = rgba();
+        s.fill_rect(from, &[1.0, 0.5, 0.0, 1.0]);
+        // Soft pixels, and a column of clear ones that hold a colour: they count for the bounds too.
+        s.fill_rect(Rect::new(from.x0, from.y0, from.x0 + 9, from.y0 + 5), &[0.2, 0.9, 0.4, 0.3]);
+        s.fill_rect(Rect::new(from.x1 - 1, from.y0, from.x1, from.y1), &[0.7, 0.1, 0.2, 0.0]);
+        let to = from.translate(dx, dy);
+        let quad = [[to.x0, to.y0], [to.x1, to.y0], [to.x1, to.y1], [to.x0, to.y1]].map(|corner| corner.map(f64::from));
+        let h = Homography::rect_to_quad([from.x0, from.y0, from.x1, from.y1].map(f64::from), quad).unwrap();
+        for interp in [Interp::Nearest, Interp::Bilinear, Interp::Bicubic] {
+            let out = warp_surface(&s, from, &h, interp).unwrap();
+            assert_eq!(out.content_bounds(), to, "{from:?} by {dx}, {dy}, {interp:?}");
+            assert!(out.read_region(to) == s.read_region(from), "{from:?} by {dx}, {dy}, {interp:?}: the pixels changed");
+        }
+    }
+}
+
+/// NTMapp: what a move or a placement takes past the reach is cut off there, as every other transform does it.
+#[test]
+fn a_picture_moved_past_the_reach_is_cut_there() {
+    let from = Rect::new(0, 0, 24, 16);
+    let mut s = rgba();
+    s.fill_rect(from, &[1.0, 0.5, 0.0, 1.0]);
+    let far = f64::from(WARP_REACH) - 10.0;
+    let moved = warp_surface(&s, from, &Homography([1.0, 0.0, far, 0.0, 1.0, 3.0, 0.0, 0.0, 1.0]), Interp::Bilinear).unwrap();
+    assert_eq!(moved.content_bounds(), Rect::new(WARP_REACH - 10, 3, WARP_REACH + 1, 19));
+    let twice_as_large = photocraft_geom::Affine { m: [2.0, 0.0, 0.0, 2.0, far, 3.0] };
+    let placed = crate::warp::place_source(&s, from, &twice_as_large, None).unwrap();
+    assert_eq!(placed.content_bounds().x1, WARP_REACH + 1);
+}
+
 #[test]
 fn translation_preserves_colour_range_at_every_depth() {
     use photocraft_color::{ColorMode, SampleType};

@@ -395,7 +395,8 @@ pub(crate) fn canvas_targets(app: &PhotocraftApp, idx: usize, moving: Option<Lay
 /// Transforms to Pixel Grid, for the vector tools' points (production `pixel_round`) and for an open Free Transform
 /// of shape layers or a path, moved or scaled (#5751). The transform box rounds only an upright box at least a unit
 /// wide.
-fn pixel_grid(app: &PhotocraftApp) -> bool {
+// NTMapp: also asked by `transform_tool::whole_moves`, which lets a box that is not rounded here move by whole pixels.
+pub(crate) fn pixel_grid(app: &PhotocraftApp) -> bool {
     if !app.session.prefs().tools.snap_vector_tools_and_transforms_to_pixel_grid {
         return false;
     }
