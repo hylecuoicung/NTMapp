@@ -1,24 +1,29 @@
 //! A panel in an OS window of its own on the screen of a 1366x768 laptop, which has 1366x728 pixels beside the taskbar: the
-//! window opens inside them, also one that was last on a second screen.
+//! window opens inside them, also one that was last on a second screen, has all of the panel's controls in reach, and goes
+//! when the panel is docked again.
 //!
 //! The OS is a stand-in, as in `native_windows_ui.rs`: a window opens where and as large as the app asks, and goes where the
 //! app or the test sends it.
 
 use std::cell::Cell;
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::sync::mpsc::{Sender, channel};
 
 use craft::behavior::{Monitor, MonitorKey};
+use craft::ui::runtime::access::Role;
+use craft::ui::runtime::egui::access::{NodeKey, name};
+use craft::ui::runtime::windows::WindowHost;
 use craft::window::system::FakeSystem;
-use egui::{Pos2, Rect, Vec2, ViewportCommand, ViewportId, ViewportInfo, pos2, vec2};
+use egui::{Pos2, Rangef, Rect, Vec2, ViewportCommand, ViewportId, ViewportInfo, pos2, vec2};
 use filmcraft_ui_egui::FilmcraftApp;
 use filmcraft_ui_egui::control::ControlRequest;
 use filmcraft_ui_egui::dock::PanelKind;
 use filmcraft_ui_egui::framework::{self, HostServices};
 use serde_json::json;
 
-use super::look::place;
-use super::{cases, guarded};
+use super::look::{is_control, is_row, place};
+use super::{cases, crashes, guarded};
 use crate::support::{AppHarness, Drive, builder, step};
 
 /// The laptop's screen in pixels, and the part the taskbar leaves of it.
@@ -31,6 +36,8 @@ const TITLE_BAR: f32 = 28.0;
 
 /// The smallest window a panel is of use in.
 const LEAST: Vec2 = vec2(120.0, 90.0);
+/// The most turns of the wheel in one window.
+const TURNS: usize = 80;
 
 /// The panel's window as the stand-in shows it.
 #[derive(Clone, Copy)]
@@ -46,6 +53,8 @@ struct Shown {
 
 thread_local! {
     static SHOWN: Cell<Option<Shown>> = const { Cell::new(None) };
+    /// The turn of the wheel its next frame gets: where the pointer is, and how far it turns.
+    static WHEEL: Cell<Option<(Pos2, Vec2)>> = const { Cell::new(None) };
 }
 
 /// Opens each window as its builder asks. An open window follows only what its builder asks anew, as with an OS.
@@ -71,12 +80,24 @@ fn stand_in() {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, at.size())),
             time: ctx.input(|input| Some(input.time)),
             focused: true,
+            events: WHEEL.take().map_or_else(Vec::new, wheel),
             ..Default::default()
         };
         let mut output = ctx.run_ui(input, |ui| (viewport.viewport_ui_cb)(ui));
         output.textures_delta.clear();
         obey(&output.viewport_output);
     });
+}
+
+fn wheel((at, delta): (Pos2, Vec2)) -> Vec<egui::Event> {
+    let turn = egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta,
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Unknown,
+        modifiers: egui::Modifiers::NONE,
+    };
+    vec![egui::Event::PointerMoved(at), turn]
 }
 
 /// Moves and sizes the window as `sent` asks.
@@ -140,6 +161,7 @@ impl Drive for Desk {
 
 impl Desk {
     fn new(scale: f32) -> Self {
+        crashes::watch();
         stand_in();
         let dir = tempfile::tempdir().unwrap();
         let session = cases::demo(dir.path());
@@ -179,10 +201,70 @@ impl Desk {
     }
 
     /// What is wrong with the window `panel` opens in when it is taken out of the main window.
-    fn float(&mut self, panel: PanelKind) -> Option<String> {
+    fn float(&mut self, panel: PanelKind) -> Vec<String> {
         let at = self.run("window.floatPanel", panel);
-        self.run("window.dockPanel", panel);
-        self.on_the_laptop(at)
+        let mut faults: Vec<String> = self.on_the_laptop(at).into_iter().collect();
+        faults.extend(self.out_of_reach(panel));
+        if let Some(at) = self.run("window.dockPanel", panel) {
+            faults.push(format!("is still open once the panel is docked again, at {}", place(at)));
+        }
+        faults
+    }
+
+    /// The controls of `panel` in its window, each with its place there and its name.
+    fn controls(&self, panel: PanelKind) -> Vec<(NodeKey, Rect, String)> {
+        let window = SHOWN.get().and_then(|window| WindowHost::of(&self.harness.ctx).access_tree_view(window.id));
+        let Some(tree) = window else { return Vec::new() };
+        // the Timeline draws the others at their times, wherever those are
+        let wanted =
+            |key: &str| panel != PanelKind::Timeline || ["timeline.tab.", "timeline.toggle.", "timeline.timecode"].iter().any(|start| key.starts_with(start));
+        let mut controls = Vec::new();
+        let mut pending: Vec<NodeKey> = tree.root_key().into_iter().collect();
+        while let Some(node) = pending.pop() {
+            let kind = match tree.role_of(node) {
+                Some(Role::Node(kind)) if !tree.is_hidden(node) => Some(kind),
+                Some(_) if !tree.is_hidden(node) => None,
+                _ => continue,
+            };
+            // a list lays out only the rows near its view
+            if kind.is_some_and(is_row) {
+                continue;
+            }
+            let key = tree.key_of(node).unwrap_or_default();
+            if let (true, Some(at)) = (kind.is_some_and(is_control) && wanted(key), tree.bounds_of(node)) {
+                controls.push((node, at, format!("“{}” [{key}]", name(&tree, node).unwrap_or_default())));
+            }
+            pending.extend(tree.children_of(node).into_iter().rev());
+        }
+        controls
+    }
+
+    /// The controls that neither show in the panel's window nor come into view with the wheel.
+    fn out_of_reach(&mut self, panel: PanelKind) -> Vec<String> {
+        let mut seen: HashSet<NodeKey> = HashSet::new();
+        let mut faults = Vec::new();
+        for _ in 0..TURNS {
+            let Some(size) = SHOWN.get().map(|window| window.at.size()) else { break };
+            let body = Rect::from_min_size(Pos2::ZERO, size);
+            let controls = self.controls(panel);
+            seen.extend(controls.iter().filter(|(_, at, _)| body.expand(1.5).contains_rect(*at)).map(|(node, ..)| *node));
+            let Some((node, at, name)) = controls.into_iter().find(|(node, ..)| !seen.contains(node)) else { break };
+            let by = vec2(past(at.x_range(), body.x_range()), past(at.y_range(), body.y_range()));
+            let beside = at.center().clamp(body.min + Vec2::splat(16.0), body.max - Vec2::splat(16.0));
+            let moved = [beside, body.center()].into_iter().any(|pointer| {
+                WHEEL.set(Some((pointer, by)));
+                self.frames(6);
+                self.controls(panel).into_iter().find(|(other, ..)| *other == node).is_none_or(|(_, now, _)| now != at)
+            });
+            if !moved {
+                seen.insert(node);
+                faults.push(format!("of {:.0}x{:.0} points leaves {name} out of reach, at {}", size.x, size.y, place(at)));
+            }
+        }
+        if seen.is_empty() {
+            faults.push("has no control in it".to_owned());
+        }
+        faults
     }
 
     /// What is wrong with a window at `at`.
@@ -220,6 +302,17 @@ impl Desk {
     }
 }
 
+/// How far the wheel has to turn for a control at `part` to come into `whole`.
+fn past(part: Rangef, whole: Rangef) -> f32 {
+    if part.max > whole.max {
+        whole.max - part.max - 2.0
+    } else if part.min < whole.min {
+        whole.min - part.min + 2.0
+    } else {
+        0.0
+    }
+}
+
 fn laptop(scale: f32) -> Monitor {
     Monitor::new(MonitorKey::new("Laptop", SCREEN), [0, 0], SCREEN, scale).with_work_px([0, 0], WORK)
 }
@@ -237,7 +330,7 @@ pub fn sweep(scale: f32) -> Vec<String> {
     for panel in PanelKind::ALL {
         let name = panel.context_name();
         desk.ok("ui.panel.show", json!({"panel": panel.id()}));
-        faults.extend(guarded(name, || desk.float(panel).map(|fault| format!("{name} at {scale}: its window {fault}")).into_iter().collect()));
+        faults.extend(guarded(name, || desk.float(panel)).into_iter().map(|fault| format!("{name} at {scale}: its window {fault}")));
     }
     let name = PanelKind::Program.context_name();
     let returned = guarded(name, || desk.return_from_second_screen(PanelKind::Program));

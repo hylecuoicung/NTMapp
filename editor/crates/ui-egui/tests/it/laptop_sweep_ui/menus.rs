@@ -10,7 +10,7 @@ use egui::{Pos2, Rect, pos2};
 use filmcraft_ui_egui::dock::{LayoutExt as _, PanelKind};
 use serde_json::json;
 
-use super::look::{Look, Scope, is_menu_item, is_row, look_through, place, roll_to};
+use super::look::{Control, Look, Scope, controls, is_menu_item, is_row, look_through, place, roll_to, roll_to_control};
 use super::{Laptop, Size, guarded, pictures};
 use crate::support::{Drive, demo_footage};
 
@@ -41,7 +41,8 @@ pub fn of_the_bar(size: Size) -> Vec<String> {
     faults
 }
 
-/// The faults of the menus under the right mouse button and of the panels' own menus.
+/// The faults of the menus under the right mouse button and of the panels' own menus: those of the panels in front in the
+/// workspace the app starts with, and those of all panels.
 pub fn of_the_panels(size: Size) -> Vec<String> {
     let mut d = Laptop::demo(size);
     let mut faults = Vec::new();
@@ -56,22 +57,27 @@ pub fn of_the_panels(size: Size) -> Vec<String> {
         faults.extend(found.into_iter().map(|fault| format!("the menu of {name} at {size}: {fault}")));
     }
     d.workspace("Editing");
-    for panel in d.app().ui.dock.visible_panels() {
+    let in_front = d.app().ui.dock.visible_panels().into_iter().map(|panel| ("Editing", panel));
+    for (workspace, panel) in in_front.chain(PanelKind::ALL.into_iter().map(|panel| ("All Panels", panel))) {
         let name = panel.context_name();
-        let button = |d: &mut Laptop| Click { at: middle(d, &format!("panel.menu.{}", panel.id())), button: "left" };
+        let button = |d: &mut Laptop| {
+            d.workspace(workspace);
+            d.ok("ui.panel.show", json!({"panel": panel.id()}));
+            d.frames(3);
+            Click { at: middle(d, &format!("panel.menu.{}", panel.id())), button: "left" }
+        };
         let found = guarded(name, || {
             let click = button(&mut d);
             with_submenus(&mut d, click, &mut Vec::new(), 0)
         });
         if !found.is_empty() {
-            pictures::fault_of(&format!("menu of {name}"), size, |d| {
-                d.workspace("Editing");
+            pictures::fault_of(&format!("menu of {name} in {workspace}"), size, |d| {
                 let click = button(d);
                 // the picture shows how far it got
                 let _ = open(d, click, &[]);
             });
         }
-        faults.extend(found.into_iter().map(|fault| format!("the menu of the panel {name} at {size}: {fault}")));
+        faults.extend(found.into_iter().map(|fault| format!("the menu of the panel {name} in {workspace} at {size}: {fault}")));
     }
     faults
 }
@@ -117,6 +123,9 @@ const CONTEXT: [(&str, fn(&mut Laptop) -> Pos2); 9] = [
 /// The tools that hide others under them: a click picks the tool, and the menu of the others takes a long press.
 const TOOL: &str = "tools.";
 
+/// The list of the scripts of a project, which has none before one is imported.
+const SCRIPTS: &str = "script.document";
+
 /// Whether a click on `node` opens a list or menu. Fields for text and numbers and a bar of tabs have a menu too, under the
 /// right mouse button.
 pub fn opens(look: &Look, node: NodeKey) -> bool {
@@ -125,20 +134,17 @@ pub fn opens(look: &Look, node: NodeKey) -> bool {
     popup && clicked && !look.tree.is_disabled_key(node) && !look.key(node).starts_with(TOOL)
 }
 
-/// The faults of the lists and menus that the drop-down fields and buttons under `root` open with a click.
+/// The faults of the lists and menus that the drop-down fields and buttons under `root` open with a click, those further
+/// down too.
 pub fn of_the_fields(d: &mut Laptop, root: &dyn Fn(&Look) -> Option<NodeKey>) -> Vec<String> {
-    let look = d.look();
-    let fields: Vec<u64> =
-        root(&look).map(|root| look.under(root)).unwrap_or_default().into_iter().filter(|node| opens(&look, *node)).map(NodeKey::raw).collect();
-    fields.into_iter().filter_map(|field| of_a_field(d, root, field)).flatten().collect()
+    let fields = controls(d, &Scope { root, wanted: &opens });
+    let of_one = |field: Control| of_a_field(d, root, &field).unwrap_or_else(|| vec![format!("{} does not come into view to open its list", field.what)]);
+    fields.into_iter().flat_map(of_one).collect()
 }
 
-/// The faults of the list that the drop-down field `raw` opens, or why it opens none. `None` when the field is out of reach,
-/// which is told with the other controls.
-fn of_a_field(d: &mut Laptop, root: &dyn Fn(&Look) -> Option<NodeKey>, raw: u64) -> Option<Vec<String>> {
-    if !roll_to(d, &Scope { root, wanted: &|_, _| true }, raw) {
-        return None;
-    }
+/// The faults of the list that the drop-down field `control` opens, or why it opens none. `None` when it is out of reach.
+fn of_a_field(d: &mut Laptop, root: &dyn Fn(&Look) -> Option<NodeKey>, control: &Control) -> Option<Vec<String>> {
+    let raw = roll_to_control(d, &Scope { root, wanted: &|_, _| true }, control)?;
     let look = d.look();
     let field = look.find(raw)?;
     let name = look.describe(field);
@@ -152,6 +158,10 @@ fn of_a_field(d: &mut Laptop, root: &dyn Fn(&Look) -> Option<NodeKey>, raw: u64)
         faults.push(format!("the list of {name} lies outside the window, at {}", place(at)));
     }
     let row = |look: &Look, node: NodeKey| look.kind(node).is_some_and(|kind| is_menu_item(kind) || is_row(kind));
+    let empty = !look.find(list).is_some_and(|list| look.under(list).into_iter().any(|node| row(&look, node)));
+    if empty && look.find(raw).is_none_or(|field| look.key(field) != SCRIPTS) {
+        faults.push(format!("the list of {name} is empty"));
+    }
     match look_through(d, &Scope { root: &|look| look.find(list), wanted: &row }) {
         Ok(reach) => faults.extend(reach.faults.into_iter().map(|fault| format!("the list of {name}: {fault}"))),
         Err(why) => faults.push(format!("the list of {name}: {why}")),
@@ -207,12 +217,14 @@ fn with_submenus(d: &mut Laptop, click: Click, path: &mut Vec<String>, depth: us
         Err(why) => faults.push(format!("{at}{why}")),
     }
     // the app's menus go three deep
-    if depth < 3 {
-        for submenu in submenus {
-            path.push(submenu);
-            faults.extend(with_submenus(d, click, path, depth + 1));
-            path.pop();
-        }
+    if depth == 3 {
+        faults.extend(submenus.iter().map(|submenu| format!("{at}{submenu} opens a menu deeper than the sweep goes")));
+        return faults;
+    }
+    for submenu in submenus {
+        path.push(submenu);
+        faults.extend(with_submenus(d, click, path, depth + 1));
+        path.pop();
     }
     faults
 }
@@ -264,7 +276,8 @@ fn newest(d: &mut Laptop, before: &mut BTreeSet<u64>) -> Option<u64> {
     newest_of(menus(&d.look()), before)
 }
 
-fn newest_of(now: BTreeSet<u64>, before: &mut BTreeSet<u64>) -> Option<u64> {
+/// What is in `now` and was not among `before`, which gets it.
+pub fn newest_of(now: BTreeSet<u64>, before: &mut BTreeSet<u64>) -> Option<u64> {
     let new = now.iter().copied().rfind(|menu| !before.contains(menu));
     *before = now;
     new

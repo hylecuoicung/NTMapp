@@ -1,18 +1,21 @@
 //! Every panel of the built-in workspaces, and every page, at every laptop size: it keeps some room, no text in it lies over
-//! another, no field cuts its value, and each control it has in a big window shows, comes into view with the wheel, or stands
-//! in a menu of the panel. So does what stands behind a tab or in a closed section of a panel.
+//! another, no field cuts its value, its lists show some rows, and each control it has in a big window shows, comes into view
+//! with the wheel, or stands in a menu of the panel. So does what stands behind a tab or in a closed section of a panel.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use craft::ui::runtime::egui::access::NodeKey;
 use egui::accesskit::{Action, Role as Kind};
-use egui::{Pos2, Vec2, vec2};
+use egui::{Pos2, Vec2, pos2, vec2};
 use egui_kittest::HarnessBuilder;
 use filmcraft_ui_egui::FilmcraftApp;
 use filmcraft_ui_egui::dock::{self, LayoutExt as _, PanelKind};
 use serde_json::json;
 
-use super::look::{Look, Scope, crossed_texts, is_control, is_menu_item, is_row, look_through, place, written};
+use super::look::{
+    Control, List, Look, Page, Reach, Scope, controls, crossed_texts, is_control, is_menu_item, is_row, look_through_pages, place, roll_to_control, to_the_top,
+    written,
+};
 use super::pictures::{self, folder, note};
 use super::{EXTREME, Laptop, ROOMY, SIZES, Size, cases, guarded, menus};
 use crate::support::{Drive, builder};
@@ -21,15 +24,16 @@ use crate::support::{Drive, builder};
 const LEAST: Vec2 = vec2(100.0, 60.0);
 const LEAST_COLUMN: Vec2 = vec2(24.0, 60.0);
 
-/// The controls of a track header, by the end of their keys: the Timeline's other nodes under `timeline.track.` are drawn
-/// at their times, wherever those are.
-const HEADER: [&str; 8] = [".target", ".sourcePatch", ".syncLock", ".locked", ".enabled", ".muted", ".solo", ".voiceover"];
-const TIMELINE: [&str; 3] = ["timeline.tab.", "timeline.toggle.", "timeline.timecode"];
+/// What the Timeline draws at its time, wherever that is: all that stands from its ruler down beside the headers of the
+/// tracks, but for the bar that zooms.
+const LANES: &str = "timeline.tracks";
+const RULER: [&str; 2] = ["timeline.ruler", "timeline.markers"];
+const ZOOM: &str = "timeline.zoomBar";
 
 /// The pages, and what the control channel calls them.
 pub const PAGES: [&str; 3] = ["home", "import", "export"];
 
-/// What a page is opened for: these show at once, whatever has to be scrolled to.
+/// What the Export page is opened for: these show at once, whatever has to be scrolled to.
 const MAIN: [&str; 2] = ["export.sendToQueue", "export.button"];
 
 /// The panels that show a part of their controls at first, by the workspace that fills them: the others stand behind a tab
@@ -43,11 +47,8 @@ const IN_PARTS: [(&str, &[PanelKind]); 3] = [
 /// The types of a sound clip; each has sections of its own in Essential Sound.
 const SOUNDS: [&str; 4] = ["dialogue", "music", "sfx", "ambience"];
 
-/// The most sections opened in one panel.
-const SECTIONS: usize = 24;
-
-/// The names of controls by their keys, as `Reach::seen` has them.
-type Names = BTreeMap<String, String>;
+/// The number fields of a panel or page a number is typed into.
+const NUMBERS: usize = 4;
 
 /// Whether the extreme size is looked at too, for its note beside the pictures.
 fn told() -> bool {
@@ -68,6 +69,10 @@ pub fn missing() -> Vec<String> {
     dock::WORKSPACES.iter().filter(|name| !known(name)).map(|name| format!("the workspace {name} is not in the sweep")).collect()
 }
 
+/// What is left as it is: the workspace, the size and how the fault begins. Lined Script keeps two thirds of the height for
+/// the script, so the Timeline of the lowest window shows half a track, and the others with the wheel.
+const LEFT: [(&str, Size, &str); 1] = [("Lined Script", SIZES[1], "List “Video”")];
+
 /// The faults of the workspace `name` at `sizes`.
 pub fn sweep(name: &str, sizes: &[Size]) -> Vec<String> {
     guarded(name, || workspace(name, sizes))
@@ -80,13 +85,15 @@ fn workspace(name: &str, sizes: &[Size]) -> Vec<String> {
     let panels = d.app().ui.dock.visible_panels();
     let mut parts: Vec<Part> = panels.into_iter().map(Part::Panel).collect();
     parts.push(Part::Header);
-    let big: Vec<Names> = parts.iter().map(|part| part.reach(&mut d).0).collect();
     let mut faults = Vec::new();
+    let big: Vec<Reach> = parts.iter().map(|part| part.in_a_big_window(&mut d, &format!("{name}: {}", part.name()), &mut faults)).collect();
     for size in sizes.iter().copied().chain((told() && sizes.contains(&SIZES[0])).then_some(EXTREME)) {
         d.resize(size);
         let mut found = Vec::new();
+        let left = |fault: &String| LEFT.iter().any(|(workspace, at, start)| *workspace == name && *at == size && fault.starts_with(start));
         for (part, big) in parts.iter().zip(&big) {
-            found.extend(part.check(&mut d, big).into_iter().map(|fault| format!("{name} at {size}: {}: {fault}", part.name())));
+            let faults = part.check(&mut d, big).into_iter().filter(|fault| !left(fault));
+            found.extend(faults.map(|fault| format!("{name} at {size}: {}: {fault}", part.name())));
         }
         if !found.is_empty() && size != EXTREME {
             pictures::fault_of(&format!("workspace {name}"), size, |d| {
@@ -121,26 +128,31 @@ pub fn fill_panels(d: &mut Laptop, name: &str) {
 
 /// Every panel in turn at one size, those behind the tabs of others too.
 pub fn behind_tabs(size: Size) -> Vec<String> {
-    let mut d = Laptop::demo(size);
+    let mut d = Laptop::demo(ROOMY);
     d.workspace("All Panels");
     fill_panels(&mut d, "All Panels");
+    let show = |d: &mut Laptop, panel: PanelKind| {
+        d.ok("ui.panel.show", json!({"panel": panel.id()}));
+        d.frames(3);
+    };
     let mut faults = Vec::new();
+    let mut big = Vec::new();
     for panel in PanelKind::ALL {
-        let show = |d: &mut Laptop| {
-            d.ok("ui.panel.show", json!({"panel": panel.id()}));
-            d.frames(3);
-        };
-        show(&mut d);
-        let part = Part::Panel(panel);
-        let found = part.check(&mut d, &Names::new());
+        show(&mut d, panel);
+        big.push(Part::Panel(panel).in_a_big_window(&mut d, panel.context_name(), &mut faults));
+    }
+    d.resize(size);
+    for (panel, big) in PanelKind::ALL.into_iter().zip(&big) {
+        show(&mut d, panel);
+        let found = Part::Panel(panel).check(&mut d, big);
         if !found.is_empty() {
-            pictures::fault_of(&format!("panel {}", part.name()), size, |d| {
+            pictures::fault_of(&format!("panel {}", panel.context_name()), size, |d| {
                 d.workspace("All Panels");
                 fill_panels(d, "All Panels");
-                show(d);
+                show(d, panel);
             });
         }
-        faults.extend(found.into_iter().map(|fault| format!("{} at {size}: {fault}", part.name())));
+        faults.extend(found.into_iter().map(|fault| format!("{} at {size}: {fault}", panel.context_name())));
     }
     faults
 }
@@ -160,6 +172,16 @@ pub fn lists_of_panels() -> Vec<String> {
         });
         faults.extend(found.into_iter().map(|fault| format!("{}: {fault}", part.name())));
     }
+    faults
+}
+
+/// The faults of the lists and menus behind the tabs in a panel and in its closed sections, at the same size.
+pub fn lists_of_sections() -> Vec<String> {
+    let mut faults = Vec::new();
+    open_all(SIZES[1], builder, &mut |d, part, name, _| {
+        let found = guarded(name, || menus::of_the_fields(d, &|look| part.root(look)));
+        faults.extend(found.into_iter().map(|fault| format!("{name}: {fault}")));
+    });
     faults
 }
 
@@ -188,9 +210,16 @@ pub fn pages() -> Vec<String> {
             d.frames(4);
             d
         };
-        let big = Part::Page.reach(&mut open(ROOMY)).0;
+        let big = Part::Page.in_a_big_window(&mut open(ROOMY), &format!("the {page} page"), &mut faults);
         for size in SIZES.into_iter().chain(told().then_some(EXTREME)) {
-            let found: Vec<String> = Part::Page.check(&mut open(size), &big).into_iter().map(|fault| format!("the {page} page at {size}: {fault}")).collect();
+            let mut d = open(size);
+            let mut found = Part::Page.check(&mut d, &big);
+            if page == "export" {
+                let look = d.look();
+                let cut = MAIN.iter().filter(|key| !look.keyed(key).is_some_and(|button| look.whole(button, look.window)));
+                found.extend(cut.map(|key| format!("[{key}] does not show at once")));
+            }
+            let found: Vec<String> = found.into_iter().map(|fault| format!("the {page} page at {size}: {fault}")).collect();
             if !found.is_empty() && size != EXTREME {
                 pictures::fault_of(&format!("page {page}"), size, |d| {
                     d.ok("ui.set", json!({"mode": page}));
@@ -205,11 +234,17 @@ pub fn pages() -> Vec<String> {
 /// The faults of the panels in [`IN_PARTS`] and of the pages, with every tab shown in turn and every section open.
 pub fn opened(size: Size) -> Vec<String> {
     let mut faults = Vec::new();
+    let mut big = BTreeMap::new();
+    open_all(ROOMY, builder, &mut |d, part, name, _| {
+        big.insert(name.to_owned(), part.in_a_big_window(d, name, &mut faults));
+    });
     let mut sections = 0;
     open_all(size, builder, &mut |d, part, name, opened| {
         sections += opened;
-        faults.extend(part.check(d, &Names::new()).into_iter().map(|fault| format!("{name} at {size}: {fault}")));
+        let big = big.remove(name).unwrap_or_default();
+        faults.extend(part.check(d, &big).into_iter().map(|fault| format!("{name} at {size}: {fault}")));
     });
+    faults.extend(big.into_keys().map(|name| format!("{name} is there in a big window only")));
     if sections == 0 {
         faults.push(format!("no section was opened at {size}"));
     }
@@ -254,19 +289,90 @@ pub fn open_all(size: Size, b: fn() -> HarnessBuilder<FilmcraftApp>, see: &mut d
 
 /// Opens the closed sections of `part` as a screen reader does; how many there were.
 fn open_sections(d: &mut Laptop, part: Part) -> usize {
-    let mut asked = BTreeSet::new();
-    for _ in 0..SECTIONS {
+    let (mut asked, mut opened) = (BTreeSet::new(), 0);
+    loop {
         let look = d.look();
-        let closed = |node: &NodeKey| {
-            let folds = look.tree.expanded_of(*node) == Some(false) && look.tree.has_popup_of(*node).is_none() && !look.kind(*node).is_some_and(is_row);
-            // the panel's own menu folds out as well
-            folds && !look.key(*node).starts_with("panel.menu.") && !look.tree.is_disabled_key(*node) && !asked.contains(&node.raw())
-        };
-        let Some(section) = part.root(&look).and_then(|root| look.under(root).into_iter().find(closed)) else { break };
-        asked.insert(section.raw());
+        let folds = |node: &NodeKey| look.tree.expanded_of(*node).is_some() && look.tree.has_popup_of(*node).is_none() && !look.kind(*node).is_some_and(is_row);
+        // the panel's own menu folds out as well
+        let own = |node: &NodeKey| !look.key(*node).starts_with("panel.menu.") && !look.tree.is_disabled_key(*node);
+        let sections = part.root(&look).map(|root| look.under(root)).unwrap_or_default().into_iter().filter(|node| folds(node) && own(node));
+        // two of the same name are told apart by their order, as an opened one keeps its place
+        let mut counts: BTreeMap<String, usize> = BTreeMap::new();
+        let mut named = sections.map(|section| {
+            let name = format!("{} {}", look.key(section), look.name(section));
+            let count = counts.entry(name.clone()).and_modify(|count| *count += 1).or_default();
+            (format!("{name} {count}"), section)
+        });
+        let closed = |(name, section): &(String, NodeKey)| look.tree.expanded_of(*section) == Some(false) && asked.insert(name.clone());
+        let Some((_, section)) = named.find(closed) else { return opened };
+        let mut before = menus::lists(&look);
         d.ask(section, Action::Expand);
+        let now = d.look();
+        // some of them are menus, which don't say so
+        if menus::newest_of(menus::lists(&now), &mut before).is_some() {
+            d.press("Escape");
+            continue;
+        }
+        let shut = now.find(section.raw()).is_some_and(|section| now.tree.expanded_of(section) == Some(false));
+        assert!(!shut, "{} does not open", look.describe(section));
+        opened += 1;
     }
-    asked.len()
+}
+
+/// The faults of the number fields of every panel and page: a number typed into one stays in it while the panel scrolls far
+/// away with the wheel, and is what the field shows once it is entered.
+pub fn typed_numbers() -> Vec<String> {
+    let mut faults = Vec::new();
+    let mut typed = 0;
+    open_all(SIZES[1], builder, &mut |d, part, name, _| {
+        let takes = |look: &Look, node: NodeKey| !look.tree.is_disabled_key(node) && !look.is_read_only(node) && !look.in_row(node);
+        let is_number = |look: &Look, node: NodeKey| look.kind(node) == Some(Kind::SpinButton) && takes(look, node);
+        let fields = controls(d, &Scope { root: &|look| part.root(look), wanted: &is_number });
+        let step = fields.len().div_ceil(NUMBERS).max(1);
+        for field in fields.iter().step_by(step) {
+            typed += 1;
+            let found = guarded(&field.what, || a_typed_number(d, part, field).err().into_iter().collect());
+            faults.extend(found.into_iter().map(|fault| format!("{name}: {}: {fault}", field.what)));
+        }
+    });
+    if typed == 0 {
+        faults.push("no number was typed".to_owned());
+    }
+    faults
+}
+
+/// Types another number into `field` of `part`, scrolls it away, enters the number and scrolls back to it.
+fn a_typed_number(d: &mut Laptop, part: Part, field: &Control) -> Result<(), String> {
+    let scope = Scope { root: &|look| part.root(look), wanted: &|_, _| true };
+    let shown = |d: &mut Laptop, field: &Control| {
+        let raw = roll_to_control(d, &scope, field).ok_or("it does not come into view")?;
+        let look = d.look();
+        let node = look.find(raw).ok_or("it went away")?;
+        Ok::<_, String>((look.part(node, look.window).center(), look.tree.numeric_of(node)))
+    };
+    let (at, number) = shown(d, field)?;
+    let number = number.ok_or("it tells no number")?;
+    let before = number.value.ok_or("it has no value")?;
+    // as whole a number as its range has beside the one it shows
+    let near = [before.trunc() + 1.0, before.trunc() - 1.0, number.range.end().midpoint(*number.range.start())];
+    let wanted = near.into_iter().find(|value| number.range.contains(value) && *value != before).ok_or("its range has one number")?;
+    d.click_at(at);
+    d.ok("ui.key", json!({"key": "Cmd+A"}));
+    d.ok("ui.type", json!({"text": format!("{wanted}")}));
+    d.frames(2);
+    let look = d.look();
+    let frame = part.root(&look).map(|root| look.full(root)).filter(|full| full.is_positive()).unwrap_or(look.window);
+    // over the names beside the fields, there and back: the field is far out of view between
+    for way in [-4000.0, 4000.0] {
+        d.wheel(pos2(frame.min.x + 12.0, frame.center().y), vec2(0.0, way));
+    }
+    d.wheel(pos2(frame.min.x + 12.0, frame.center().y), vec2(0.0, -4000.0));
+    d.press("Enter");
+    to_the_top(d, &scope);
+    let (_, number) = shown(d, field)?;
+    let after = number.and_then(|number| number.value).ok_or("it has no value any more")?;
+    // a field may round what it gets, never back to what it was
+    if (after - wanted).abs() < (after - before).abs() { Ok(()) } else { Err(format!("{wanted} was typed for {before}, and it shows {after}")) }
 }
 
 /// A part of the window whose controls are looked at.
@@ -292,48 +398,53 @@ impl Part {
     pub fn root(self, look: &Look) -> Option<NodeKey> {
         match self {
             Self::Panel(panel) => look.keyed(&format!("panel.{}", panel.id())),
-            Self::Header | Self::Page => look.tree.root_key(),
+            Self::Header => {
+                // the bar that holds all of them
+                let own = |node: &NodeKey| look.key(*node).starts_with("header.") || look.kind(*node) == Some(Kind::MenuBar);
+                let around: Vec<BTreeSet<u64>> = look.nodes().iter().copied().filter(own).map(|node| look.holders(node).map(NodeKey::raw).collect()).collect();
+                look.holders(look.keyed("header.home")?).find(|holder| around.iter().all(|around| around.contains(&holder.raw())))
+            }
+            Self::Page => look.tree.root_key(),
         }
     }
 
     /// The keys of the tabs in the panel, or an empty one for a panel without.
     fn tabs(self, look: &Look) -> Vec<String> {
         let nodes = self.root(look).map(|root| look.under(root)).unwrap_or_default();
-        let inner = nodes.into_iter().filter(|node| look.kind(*node) == Some(Kind::Tab)).map(|node| look.key(node)).filter(|key| !key.starts_with("panel."));
-        let tabs: Vec<String> = inner.map(str::to_owned).collect();
-        if tabs.is_empty() { vec![String::new()] } else { tabs }
+        let inner = nodes.into_iter().filter(|node| look.kind(*node) == Some(Kind::Tab) && !look.key(*node).starts_with("panel."));
+        let tabs: Vec<NodeKey> = inner.collect();
+        if let Some(tab) = tabs.iter().find(|tab| look.key(**tab).is_empty()) {
+            panic!("{} has no key to click it by", look.describe(*tab));
+        }
+        if tabs.is_empty() { vec![String::new()] } else { tabs.into_iter().map(|tab| look.key(tab).to_owned()).collect() }
     }
 
     /// Whether `node` is one of its controls that must be in reach.
     fn wants(self, look: &Look, node: NodeKey) -> bool {
-        let key = look.key(node);
         let control = look.kind(node).is_some_and(is_control);
         match self {
-            Self::Panel(PanelKind::Timeline) => {
-                let header = key.starts_with("timeline.track.") && HEADER.iter().any(|end| key.ends_with(end));
-                control && (header || TIMELINE.iter().any(|start| key.starts_with(start)))
-            }
+            Self::Panel(PanelKind::Timeline) => control && !at_a_time(look, node),
             Self::Panel(_) | Self::Page => control,
-            Self::Header => (control && key.starts_with("header.")) || look.kind(node).is_some_and(is_menu_item),
+            Self::Header => (control && look.key(node).starts_with("header.")) || look.kind(node).is_some_and(is_menu_item),
         }
     }
 
-    /// The controls that show or come into view, and the faults of the others.
-    fn reach(self, d: &mut Laptop) -> (Names, Vec<String>) {
-        match look_through(d, &Scope { root: &|look| self.root(look), wanted: &|look, node| self.wants(look, node) }) {
-            Ok(reach) => (reach.seen, reach.faults),
-            Err(why) => (Names::new(), vec![why]),
-        }
+    /// The controls that show or come into view, the faults of the others, and its lists. `page` gets each page of it.
+    fn reach(self, d: &mut Laptop, page: &mut Page<'_>) -> Reach {
+        let scope = Scope { root: &|look| self.root(look), wanted: &|look, node| self.wants(look, node) };
+        look_through_pages(d, &scope, page).unwrap_or_else(|why| Reach { faults: vec![why], ..Reach::default() })
     }
 
-    /// The names and keys of all its controls, whether they show or not.
-    fn laid_out(self, look: &Look) -> BTreeSet<String> {
-        let nodes = self.root(look).map(|root| look.under(root)).unwrap_or_default();
-        nodes.into_iter().filter(|node| self.wants(look, *node)).flat_map(|node| [look.key(node).to_owned(), look.name(node).to_owned()]).collect()
+    /// What it has in the big window that `d` is now, to look for in a small one; what is out of reach even there goes to
+    /// `faults`.
+    fn in_a_big_window(self, d: &mut Laptop, name: &str, faults: &mut Vec<String>) -> Reach {
+        let big = self.reach(d, &mut |_, _, _, _| ());
+        faults.extend(big.faults.iter().map(|fault| format!("{name} at {ROOMY}: {fault}")));
+        big
     }
 
-    /// Its faults as the window is now; `big` are its controls in a big window.
-    fn check(self, d: &mut Laptop, big: &Names) -> Vec<String> {
+    /// Its faults as the window is now; `big` is what it has in a big window.
+    fn check(self, d: &mut Laptop, big: &Reach) -> Vec<String> {
         let look = d.look();
         let Some(root) = self.root(&look) else { return vec!["it is not on screen".to_owned()] };
         let at = look.full(root);
@@ -346,43 +457,53 @@ impl Part {
             if at.width() < least.x || at.height() < least.y {
                 faults.push(format!("it is squeezed to {}", place(at)));
             }
+            if !look.under(root).into_iter().any(|node| look.part(node, at).is_positive()) {
+                faults.push("nothing in it shows".to_owned());
+            }
         }
+        let mut texts = BTreeSet::new();
+        let small = self.reach(d, &mut |d, look, root, frame| {
+            if !matches!(self, Self::Header) {
+                let written = written(&d.harness, frame);
+                texts.extend(crossed_texts(&written));
+                texts.extend(look.cut_values(root, frame, &written));
+            }
+        });
+        faults.extend(texts);
         if !matches!(self, Self::Header) {
-            let frame = if at.is_positive() { at } else { look.window };
-            let texts = written(&d.harness, frame);
-            faults.extend(crossed_texts(&texts));
-            faults.extend(look.cut_values(root, frame, &texts));
+            faults.extend(small.lists.values().filter_map(List::short_in_a_panel));
         }
-        if let Self::Page = self {
-            let main = MAIN.iter().filter_map(|key| look.keyed(key)).filter(|button| !look.whole(*button, look.window));
-            faults.extend(main.map(|button| format!("{} does not show at once", look.describe(button))));
-        }
-        let (seen, lost) = self.reach(d);
-        faults.extend(lost);
-        faults.extend(self.gone(d, big, &seen));
+        faults.extend(self.gone(d, big, &small));
+        faults.extend(small.faults);
         faults
     }
 
-    /// The controls of `big` that are not there now, nor in a menu of this part. One that is there and out of reach is told
-    /// already.
-    fn gone(self, d: &mut Laptop, big: &Names, seen: &Names) -> Vec<String> {
-        let shown: BTreeSet<&String> = seen.values().collect();
-        let there = self.laid_out(&d.look());
-        let missing: Vec<_> =
-            big.iter().filter(|(key, name)| !seen.contains_key(*key) && !shown.contains(name) && !there.contains(*key) && !there.contains(*name)).collect();
-        if missing.is_empty() {
-            return Vec::new();
+    /// The controls and lists of `big` that are not there now, the controls not in a menu of this part either. A control that
+    /// is there and out of reach is told already.
+    fn gone(self, d: &mut Laptop, big: &Reach, small: &Reach) -> Vec<String> {
+        let empty = big.lists.iter().filter(|(name, list)| list.all() > 0 && small.lists.get(*name).is_none_or(|list| list.all() == 0));
+        let mut gone: Vec<String> = empty.map(|(name, list)| format!("the list [{name}] shows none of its {} rows", list.all())).collect();
+        let look = d.look();
+        let controls = self.root(&look).map(|root| look.under(root)).unwrap_or_default().into_iter().filter(|node| self.wants(&look, *node));
+        let there = look.labels(controls);
+        let missing: Vec<_> = big.seen.iter().filter(|(label, _)| !small.seen.contains_key(*label) && !there.contains_key(*label)).collect();
+        if !missing.is_empty() {
+            let rows = self.menu_rows(d);
+            let nowhere = missing.into_iter().filter(|(_, name)| name.is_empty() || !rows.contains(*name));
+            gone.extend(nowhere.map(|(label, name)| format!("“{name}” [{label}] is there in a big window only")));
         }
-        let rows = self.menu_rows(d);
-        missing.into_iter().filter(|(_, name)| !rows.contains(*name)).map(|(key, name)| format!("“{name}” [{key}] is there in a big window only")).collect()
+        gone
     }
 
     /// The names in the menus that open from this part: a short bar keeps the buttons it has no room for in one.
     fn menu_rows(self, d: &mut Laptop) -> BTreeSet<String> {
         let look = d.look();
         let Some(root) = self.root(&look) else { return BTreeSet::new() };
-        // the menu bar has the titles it has no room for in one more at its end
-        let rest = |node: NodeKey| look.kind(node).is_some_and(is_menu_item) && matches!(look.name(node), "…" | "Menu");
+        // the menu bar has the titles it has no room for in one more at its end, and a bar of buttons its last ones
+        let rest = |node: NodeKey| match look.kind(node) {
+            Some(Kind::Button) => look.name(node) == "More",
+            kind => kind.is_some_and(is_menu_item) && matches!(look.name(node), "…" | "Menu"),
+        };
         let opens = |node: &NodeKey| self.wants(&look, *node) && (menus::opens(&look, *node) || rest(*node)) && look.whole(*node, look.window);
         let buttons: Vec<Pos2> = look.under(root).into_iter().filter(opens).map(|node| look.full(node).center()).collect();
         let mut rows = BTreeSet::new();
@@ -395,4 +516,12 @@ impl Part {
         }
         rows
     }
+}
+
+/// Whether the Timeline draws `node` at its time.
+fn at_a_time(look: &Look, node: NodeKey) -> bool {
+    let top = RULER.iter().filter_map(|key| look.keyed(key)).map(|strip| look.full(strip).min.y).fold(f32::INFINITY, f32::min);
+    let lanes = look.keyed(LANES).map_or(f32::INFINITY, |lanes| look.full(lanes).min.x);
+    let at = look.full(node).center();
+    at.x > lanes && at.y > top && !look.key(node).starts_with(ZOOM)
 }

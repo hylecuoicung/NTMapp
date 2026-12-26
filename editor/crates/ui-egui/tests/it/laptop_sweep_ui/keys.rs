@@ -2,6 +2,8 @@
 //! clicked in it last.
 
 use std::collections::HashSet;
+use std::sync::atomic::Ordering;
+use std::time::Duration;
 
 use craft::ui::runtime::egui::access::NodeKey;
 use craft::ui::runtime::focus::{self, StopRec};
@@ -9,10 +11,11 @@ use craft::ui::runtime::keys::PartRef;
 use egui::accesskit::{Action, Role as Kind};
 use egui::{Id, Pos2, pos2};
 use filmcraft_engine::JobKind;
-use serde_json::json;
+use filmcraft_ui_egui::dock::{self, PanelKind};
+use serde_json::{Value, json};
 
-use super::cases::{Case, default_button};
-use super::look::{Look, is_control, is_list, is_row, is_text};
+use super::cases::Case;
+use super::look::{Look, Scope, brief, is_control, is_list, is_row, is_text, roll_to};
 use super::menus::lists;
 use super::workspaces::PAGES;
 use super::{Laptop, SIZES, Size, guarded};
@@ -20,18 +23,20 @@ use crate::support::Drive;
 
 const SIZE: Size = SIZES[0];
 
-/// What is done in a dialog before the key is pressed: a click on the first shown control of these kinds, and the text
-/// typed there.
+/// What is done in a dialog before the key is pressed: a click on the first control of these kinds, and the text typed
+/// there.
 struct Spot {
     name: &'static str,
     kinds: &'static [Kind],
     typed: &'static str,
-    /// Whether Enter is pressed after it.
-    enter: bool,
 }
 
 const fn click_on(name: &'static str, kinds: &'static [Kind]) -> Spot {
-    Spot { name, kinds, typed: "", enter: true }
+    Spot { name, kinds, typed: "" }
+}
+
+const fn type_into(name: &'static str, kinds: &'static [Kind]) -> Spot {
+    Spot { name, kinds, typed: "12" }
 }
 
 const TIME: &str = "a time field";
@@ -41,10 +46,9 @@ const TEXTS: &[Kind] = &[Kind::TextInput, Kind::SearchInput];
 
 const SPOTS: [Spot; 10] = [
     click_on(NUMBER, &[Kind::SpinButton]),
-    Spot { name: NUMBER, kinds: &[Kind::SpinButton], typed: "12", enter: true },
+    type_into(NUMBER, &[Kind::SpinButton]),
     click_on(TEXT, TEXTS),
-    // no Enter: the text may be the name of a file, which would be written
-    Spot { name: TEXT, kinds: TEXTS, typed: "12", enter: false },
+    type_into(TEXT, TEXTS),
     click_on(TIME, &[Kind::SpinButton, Kind::TextInput]),
     click_on("a slider", &[Kind::Slider]),
     click_on("a row of a list", &[Kind::ListItem, Kind::ListBoxOption, Kind::TreeItem, Kind::Row]),
@@ -61,15 +65,33 @@ impl std::fmt::Display for Spot {
 }
 
 impl Spot {
-    fn place(&self, look: &Look, dialog: NodeKey) -> Option<Pos2> {
-        let frame = look.full(dialog);
-        let shown = |node: &NodeKey| look.shows(*node, frame) && !look.tree.is_disabled_key(*node);
-        if self.kinds.is_empty() {
-            return empty_place(look, dialog);
-        }
+    /// The first control of its kinds, before all one that shows.
+    fn control(&self, look: &Look, dialog: NodeKey) -> Option<NodeKey> {
         let time = |node: NodeKey| look.tree.value_of(node).is_some_and(|value| value.matches([':', ';']).count() == 3);
         let of_kind = |node: &NodeKey| look.kind(*node).is_some_and(|kind| self.kinds.contains(&kind)) && (self.name != TIME || time(*node));
-        look.under(dialog).into_iter().find(|node| of_kind(node) && shown(node)).map(|node| look.part(node, frame).center())
+        let mut all = look.under(dialog).into_iter().filter(|node| of_kind(node) && !look.tree.is_disabled_key(*node)).peekable();
+        let first = all.peek().copied();
+        all.find(|node| look.shows(*node, look.full(dialog))).or(first)
+    }
+
+    fn is_in(&self, look: &Look, dialog: NodeKey) -> bool {
+        if self.kinds.is_empty() { empty_place(look, dialog).is_some() } else { self.control(look, dialog).is_some() }
+    }
+
+    /// Where to click for it in the open dialog, which the wheel has turned to it.
+    fn place(&self, d: &mut Laptop, case: &Case) -> Option<Pos2> {
+        let look = d.look();
+        let dialog = case.find(&look)?;
+        if self.kinds.is_empty() {
+            return empty_place(&look, dialog);
+        }
+        let control = self.control(&look, dialog)?.raw();
+        if !roll_to(d, &Scope { root: &|look| case.find(look), wanted: &|_, _| true }, control) {
+            return None;
+        }
+        d.rest_pointer();
+        let look = d.look();
+        Some(look.part(look.find(control)?, look.full(case.find(&look)?)).center())
     }
 }
 
@@ -139,17 +161,32 @@ fn both_keys(case: &Case) -> Vec<String> {
     }
     let look = d.look();
     let Some(dialog) = case.find(&look) else { return Vec::new() };
-    // what a popover that works at once keeps of a half-typed text is its own affair
-    let there = SPOTS.iter().filter(|spot| spot.place(&look, dialog).is_some() && !(case.live && !spot.typed.is_empty())).map(Some);
     let mut faults = Vec::new();
+    // the keys on a button are its own: Enter would answer No
+    let (default, out) = (case.default_button(&look), case.way_out(&look));
+    if case.no_enter.is_none() && default != out && out == Some(look.tree.focused_key()) {
+        faults.extend(out.map(|out| format!("{}: it opens with the keys on {}", case.name, look.describe(out))));
+    }
+    // what a popover that works at once keeps of a half-typed text is its own affair
+    let there = SPOTS.iter().filter(|spot| spot.is_in(&look, dialog) && !(case.live && !spot.typed.is_empty())).map(Some);
+    let mut entered = case.live || case.no_enter.is_some();
     for spot in std::iter::once(None).chain(there) {
         let after = spot.map_or_else(String::new, Spot::to_string);
         if case.no_escape.is_none() {
             faults.extend(escape(&mut d, case, spot).map(|fault| format!("{}: Escape{after} {fault}", case.name)));
         }
-        if case.no_enter.is_none() && spot.is_none_or(|spot| spot.enter) {
-            faults.extend(enter(&mut d, case, spot).map(|fault| format!("{}: Enter{after} {fault}", case.name)));
+        if case.no_enter.is_none() {
+            match enter(&mut d, case, spot) {
+                Ok(pressed) => entered |= pressed,
+                Err(fault) => {
+                    entered = true;
+                    faults.push(format!("{}: Enter{after} {fault}", case.name));
+                }
+            }
         }
+    }
+    if !entered {
+        faults.push(format!("{}: Enter was never pressed: its default button is off or missing", case.name));
     }
     faults
 }
@@ -170,14 +207,15 @@ fn escape(d: &mut Laptop, case: &Case, spot: Option<&Spot>) -> Option<String> {
         return Some(fault);
     }
     let mut before = d.document();
-    let default = default_name(d, case);
-    if let Some(fault) = click(d, case, spot) {
+    if let Err(fault) = click(d, case, spot) {
         *d = case.launch(SIZE, false);
         return Some(fault);
     }
     if case.live {
         before = d.document();
     }
+    // the click may have turned to another page of the dialog
+    let default = default_name(d, case);
     d.press("Escape");
     if spot.is_some_and(|spot| !spot.typed.is_empty()) && in_empty_search(&d.look()) {
         d.press("Escape");
@@ -200,22 +238,29 @@ fn escape(d: &mut Laptop, case: &Case, spot: Option<&Spot>) -> Option<String> {
 /// the next one is the dialog's.
 fn in_empty_search(look: &Look) -> bool {
     let field = look.tree.focused_key();
-    let search = [look.name(field), look.key(field)].iter().any(|name| name.to_lowercase().contains("search"));
-    search && look.tree.value_of(field).is_none_or(str::is_empty)
+    is_search(look, field) && look.tree.value_of(field).is_none_or(str::is_empty)
 }
 
-/// What is wrong with Enter after a click on `spot`.
-fn enter(d: &mut Laptop, case: &Case, spot: Option<&Spot>) -> Option<String> {
+fn is_search(look: &Look, field: NodeKey) -> bool {
+    [look.name(field), look.key(field)].iter().any(|name| name.to_lowercase().contains("search"))
+}
+
+/// Whether there was a button for Enter to press after a click on `spot`; what is wrong with it otherwise.
+fn enter(d: &mut Laptop, case: &Case, spot: Option<&Spot>) -> Result<bool, String> {
     if let Some(fault) = open(d, case) {
-        return Some(fault);
+        return Err(fault);
     }
-    if let Some(fault) = click(d, case, spot) {
+    let own = |spot: &Spot| !spot.typed.is_empty() && OWN_ENTER.iter().any(|(name, field, _)| *name == case.name && *field == spot.name);
+    if spot.is_some_and(|spot| own(spot) || types_over_a_path(&d.look(), case, spot)) {
+        return Ok(false);
+    }
+    if let Err(fault) = click(d, case, spot) {
         *d = case.launch(SIZE, false);
-        return Some(fault);
+        return Err(fault);
     }
     let look = d.look();
     // a popover has no default, a button that is off has nothing to run, and a click on a row may have answered it all
-    let default = case.find(&look).and_then(|dialog| default_button(&look, dialog)).filter(|button| !look.tree.is_disabled_key(*button))?;
+    let Some(default) = case.default_button(&look).filter(|button| !look.tree.is_disabled_key(*button)) else { return Ok(false) };
     let name = look.name(default).to_owned();
     let (kept, before, unsaved) = (Kept::of(d), Shown::of(d), d.app().session.is_dirty());
     d.press("Enter");
@@ -226,7 +271,7 @@ fn enter(d: &mut Laptop, case: &Case, spot: Option<&Spot>) -> Option<String> {
         if answered {
             break;
         }
-        std::thread::sleep(std::time::Duration::from_millis(5));
+        std::thread::sleep(Duration::from_millis(5));
         d.frames(2);
     }
     // Enter does that in the Timeline
@@ -236,38 +281,125 @@ fn enter(d: &mut Laptop, case: &Case, spot: Option<&Spot>) -> Option<String> {
         *d = case.launch(SIZE, false);
     }
     match (answered, renders) {
-        (false, _) => Some(format!("does not press “{name}”")),
-        (true, true) => Some("renders the previews too".to_owned()),
-        (true, false) => None,
+        (false, _) => Err(format!("does not press “{name}”")),
+        (true, true) => Err("renders the previews too".to_owned()),
+        (true, false) => Ok(true),
     }
+}
+
+/// Whether `spot` types over a folder or file: the new name would be one anywhere on this machine.
+fn types_over_a_path(look: &Look, case: &Case, spot: &Spot) -> bool {
+    let field = case.find(look).and_then(|dialog| spot.control(look, dialog)).filter(|_| !spot.typed.is_empty());
+    field.and_then(|field| look.tree.value_of(field)).is_some_and(|text| text.contains(['/', '\\']))
 }
 
 /// The words on the button Enter runs in the open dialog.
 fn default_name(d: &Laptop, case: &Case) -> Option<String> {
     let look = d.look();
-    let button = case.find(&look).and_then(|dialog| default_button(&look, dialog))?;
-    Some(look.name(button).to_owned())
+    case.default_button(&look).map(|button| look.name(button).to_owned())
 }
 
 /// Clicks `spot` and types its text there, and closes the list a drop-down opened with Escape, which must leave the dialog
 /// open.
-fn click(d: &mut Laptop, case: &Case, spot: Option<&Spot>) -> Option<String> {
-    let spot = spot?;
-    let look = d.look();
-    let at = case.find(&look).and_then(|dialog| spot.place(&look, dialog))?;
-    let before = lists(&look).len();
+fn click(d: &mut Laptop, case: &Case, spot: Option<&Spot>) -> Result<(), String> {
+    let Some(spot) = spot else { return Ok(()) };
+    let Some(at) = spot.place(d, case) else { return Err("was not pressed: that is not there when the dialog is opened again".to_owned()) };
+    let before = lists(&d.look()).len();
     d.click_at(at);
     if spot.kinds.contains(&Kind::ComboBox) && lists(&d.look()).len() > before {
         d.press("Escape");
         if case.find(&d.look()).is_none() {
-            return Some("closes the dialog with the list that is open in it".to_owned());
+            return Err("closes the dialog with the list that is open in it".to_owned());
         }
     }
     if !spot.typed.is_empty() {
         d.ok("ui.type", json!({"text": spot.typed}));
         d.frames(2);
     }
-    None
+    Ok(())
+}
+
+/// The dialogs whose first field of a kind keeps the Enter after some typing, and why.
+const OWN_ENTER: [(&str, &str, &str); 1] = [("Export Preset Manager", TEXT, "it goes from the search to the presets it found")];
+
+/// Enter does in every dialog what a click on its default button does.
+pub fn enter_as_a_click(cases: &[Case]) -> Vec<String> {
+    let compare = |case: &Case| -> Vec<String> {
+        let (Some((_, entered)), Some((button, clicked))) = (answered(case, true), answered(case, false)) else { return Vec::new() };
+        let apart = entered.iter().zip(&clicked).find(|(entered, clicked)| entered != clicked);
+        apart.map(|(entered, clicked)| format!("{}: {}", case.name, differ(&button, entered, clicked))).into_iter().collect()
+    };
+    cases.iter().filter(|case| case.no_enter.is_none()).flat_map(|case| guarded(case.name, || compare(case))).collect()
+}
+
+/// Where the texts `entered` and `clicked` part.
+fn differ(button: &str, entered: &str, clicked: &str) -> String {
+    let same = entered.chars().zip(clicked.chars()).take_while(|(one, other)| one == other).count();
+    let part = |text: &str| brief(&text.chars().skip(same.saturating_sub(20)).collect::<String>());
+    format!("Enter leaves “{}”, a click on “{button}” “{}”", part(entered), part(clicked))
+}
+
+/// The default button of `case` and what the app shows and holds once it was pressed, with Enter or with a click. None when it
+/// has no default button that is on.
+fn answered(case: &Case, by_key: bool) -> Option<(String, Vec<String>)> {
+    let mut d = case.launch(SIZE, false);
+    case.open(&mut d, SIZE).unwrap_or_else(|why| panic!("{why}"));
+    let look = d.look();
+    let button = case.default_button(&look).filter(|button| !look.tree.is_disabled_key(*button))?;
+    let name = look.name(button).to_owned();
+    if by_key {
+        d.press("Enter");
+    } else {
+        d.click_at(look.full(button).center());
+        d.rest_pointer();
+    }
+    // the work it started comes to its end, but for a long export
+    let mut works = true;
+    for _ in 0..200 {
+        d.frames(1);
+        works = d.app().session.jobs.iter().any(|job| !job.progress.finished.load(Ordering::Relaxed));
+        if !works {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    d.frames(4);
+    let own = d.dir.path().to_string_lossy().into_owned();
+    // each app has a folder of its own, and a JSON text doubles the backslashes of its name
+    let hide = |text: &str| text.replace(&own.replace('\\', "\\\\"), "…").replace(&own, "…");
+    let look = d.look();
+    let words = |dialog: NodeKey| {
+        let words = hide(&look.words(dialog).join(" / "));
+        if works { without_numbers(&words) } else { words }
+    };
+    let dialogs: Vec<String> = look.dialogs().into_iter().map(|dialog| format!("{}: {}", look.name(dialog), words(dialog))).collect();
+    let asked: Vec<String> = d.files.requests().into_iter().map(|request| format!("{} {:?}", request.purpose, request.file_name)).collect();
+    let kept = Kept::of(&mut d);
+    let (mut project, _) = d.document();
+    forget_times(&mut project);
+    let app = d.app();
+    let behind = format!("page {}, project {}, unsaved: {}, {} steps to undo, {} jobs", kept.page, kept.project, app.session.is_dirty(), kept.undo, kept.jobs);
+    let said = format!("the message {:?}", without_numbers(&hide(&app.ui.status)));
+    let preferences = format!("the workspaces {:?} {}", dock::names(&app.workspaces), serde_json::to_string(&app.session.prefs).unwrap());
+    let texts = [format!("the dialogs {dialogs:?}"), format!("the file windows {asked:?}"), behind, said, project.to_string(), preferences];
+    Some((name, texts.map(|text| hide(&text)).into()))
+}
+
+/// `text` without its digits: how far a job is, or the time in a message, is another one at every start.
+fn without_numbers(text: &str) -> String {
+    text.chars().filter(|letter| !letter.is_ascii_digit()).collect()
+}
+
+/// Takes the times of the files out of a project: every start writes its files anew.
+fn forget_times(value: &mut Value) {
+    match value {
+        Value::Object(fields) => {
+            fields.remove("modified");
+            fields.values_mut().for_each(forget_times);
+        }
+        Value::Array(items) => items.iter_mut().for_each(forget_times),
+        _ => {}
+    }
 }
 
 /// The most stops of Tab in one dialog or page.
@@ -389,32 +521,107 @@ fn moves(look: &Look, group: NodeKey) -> bool {
     look.kind(group).is_some_and(|kind| is_list(kind) || matches!(kind, Kind::RadioGroup | Kind::TabList | Kind::Toolbar))
 }
 
-/// After each dialog, left with Escape while the focus went round its controls, Space plays again.
-pub fn space_after(cases: &[Case]) -> Vec<String> {
-    cases.iter().flat_map(|case| guarded(case.name, || space(case).into_iter().collect())).collect()
+/// How a dialog is closed before Space is pressed.
+#[derive(Clone, Copy, PartialEq)]
+enum Way {
+    /// With Escape, while the focus went round its controls.
+    Escape,
+    /// With a click on its Cancel or Close.
+    No,
+    /// With a click on its default button.
+    Yes,
 }
 
-fn space(case: &Case) -> Option<String> {
-    let mut d = case.launch_with_panels(SIZE);
+/// Space plays again after each dialog, whichever way it was closed; until then the Timeline's keys do nothing.
+pub fn space_after(cases: &[Case]) -> Vec<String> {
+    let each = |case: &Case| -> Vec<String> {
+        let mut d = case.launch_over(PanelKind::Timeline, SIZE);
+        let ways = [Way::Escape, Way::No, Way::Yes].into_iter().filter(|way| match way {
+            Way::Escape => case.no_escape.is_none(),
+            Way::No => true,
+            Way::Yes => case.no_enter.is_none(),
+        });
+        ways.filter_map(|way| space(&mut d, case, way).err().map(|fault| format!("{}: {fault}", case.name))).collect()
+    };
+    cases.iter().filter(|case| case.no_space.is_none()).flat_map(|case| guarded(case.name, || each(case))).collect()
+}
+
+fn space(d: &mut Laptop, case: &Case, way: Way) -> Result<(), String> {
     d.ok("ui.set", json!({"focused": "Timeline"}));
-    if let Err(why) = case.open(&mut d, SIZE) {
-        return Some(format!("{}: {why}", case.name));
+    if case.open(d, SIZE).is_err() {
+        *d = case.launch_over(PanelKind::Timeline, SIZE);
+        d.ok("ui.set", json!({"focused": "Timeline"}));
+        case.open(d, SIZE)?;
     }
-    d.press("Tab");
-    d.press("Tab");
-    d.press("Escape");
-    if case.find(&d.look()).is_some() {
-        return Some(format!("{}: Escape after Tab leaves it open", case.name));
-    }
+    let closed = match way {
+        Way::Escape => {
+            if let Some(key) = reaches_behind(d, case) {
+                *d = case.launch_over(PanelKind::Timeline, SIZE);
+                return Err(format!("{key} changes the timeline behind it"));
+            }
+            d.press("Tab");
+            d.press("Tab");
+            d.press("Escape");
+            if case.find(&d.look()).is_some() {
+                return Err("Escape after Tab leaves it open".to_owned());
+            }
+            case.finish(d);
+            "Escape"
+        }
+        Way::No => {
+            if !case.leave(d) {
+                return Err("a click on its Cancel or Close leaves it open".to_owned());
+            }
+            "a click on its Cancel or Close"
+        }
+        Way::Yes => {
+            let look = d.look();
+            let button = case.default_button(&look).filter(|button| !look.tree.is_disabled_key(*button) && case.way_out(&look) != Some(*button));
+            let Some(button) = button else { return Ok(()) };
+            d.click_at(look.full(button).center());
+            d.frames(4);
+            // what it does then may be another question, work that holds the keys, or a project with nothing to play
+            let session = &d.app().session;
+            let plays = session.active_sequence().is_some_and(|sequence| sequence.duration().0 > 0);
+            let works = session.jobs.iter().any(|job| !job.progress.finished.load(Ordering::Relaxed));
+            if !plays || works || !d.look().dialogs().is_empty() {
+                d.stop_jobs();
+                *d = case.launch_over(PanelKind::Timeline, SIZE);
+                return Ok(());
+            }
+            "a click on its default button"
+        }
+    };
     // the dialog it was opened from
     if !d.look().dialogs().is_empty() {
         d.press("Escape");
     }
+    d.exec("playhead.set", json!({"time": 0}));
     d.press("Space");
-    // a dialog about the clip in the Source monitor gives the keys back to that one
+    // a dialog about the clip in the Source monitor gives the keys back to that one, and the Export page plays no more
+    // than the part it exports, which may be over
     let app = d.app();
-    let plays = app.playback.playing || app.source_playback.clock.playing;
-    (!plays).then(|| format!("{}: Space plays nothing once it is closed", case.name))
+    let playing = app.playback.playing || app.source_playback.clock.playing;
+    if !playing && app.session.playhead().0 == 0 {
+        return Err(format!("Space plays nothing once {closed} closed it"));
+    }
+    if playing {
+        d.press("Space");
+    }
+    Ok(())
+}
+
+/// The first of some keys of the Timeline that works there while the open dialog holds the window.
+fn reaches_behind(d: &mut Laptop, case: &Case) -> Option<&'static str> {
+    if !case.is_modal(&d.look()) {
+        return None;
+    }
+    let behind = |d: &mut Laptop| (d.document(), d.app().session.playhead());
+    let before = behind(d);
+    ["Delete", "Cmd+K", "ArrowRight"].into_iter().find(|key| {
+        d.press(key);
+        behind(d) != before
+    })
 }
 
 /// The keys that change clips in the Timeline, pressed on the pages that hide it.

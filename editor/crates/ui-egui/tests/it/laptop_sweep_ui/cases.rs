@@ -7,8 +7,10 @@ use std::time::Duration;
 
 use craft::ui::runtime::egui::access::NodeKey;
 use egui::accesskit::Role as Kind;
-use filmcraft_engine::project::{ItemId, ItemKind, Label, MediaRef, TrackItem};
+use egui_kittest::HarnessBuilder;
+use filmcraft_engine::project::{ItemId, ItemKind, Label, MediaIdentity, MediaRef, TrackItem};
 use filmcraft_engine::{Job, JobKind, Session};
+use filmcraft_ui_egui::FilmcraftApp;
 use filmcraft_ui_egui::ai_connect::{self, AiApp};
 use filmcraft_ui_egui::dock::PanelKind;
 use filmcraft_ui_egui::state::MonitorChoice;
@@ -23,7 +25,10 @@ use crate::support::{Drive, builder, demo_session};
 const WAY_OUT: [&str; 5] = ["cancel", "close", "dismiss", "keepWorking", "cancelEdit"];
 const WAY_OUT_NAMES: [&str; 5] = ["Cancel", "Close", "Not Now", "Later", "OK"];
 const DEFAULT: [&str; 9] = ["ok", "apply", "create", "export", "go", "link", "save", "dontSave", "keepWorking"];
-const DEFAULT_NAMES: [&str; 5] = ["Recover", "Update and Restart", "Download", "Check Again", "OK"];
+const DEFAULT_NAMES: [&str; 4] = ["Recover", "Update and Restart", "Download", "OK"];
+/// The keys, or the names without a key, of the buttons beside a default way out that Enter leaves alone: they do something
+/// else than answer the dialog, or something that takes a click.
+const TOOLS: [&str; 6] = ["palette.add", "systemInfo.copy", "jobDialog.quit", "aiConnect.replace", "workspaces.edit.delete", "Check Again"];
 
 /// What opens a dialog.
 #[derive(Clone, Copy)]
@@ -55,6 +60,8 @@ pub struct Case {
     slow: bool,
     /// Its controls work at once, as those of a panel do: Escape only closes it.
     pub live: bool,
+    /// What the key of its default button ends in, when that is none of [`DEFAULT`].
+    yes: Option<&'static str>,
     /// The control that shows once all of it is there, in one that opens before it knows what to say.
     whole: Option<&'static str>,
     /// Ends what keeps it open once its way out was clicked.
@@ -65,6 +72,8 @@ pub struct Case {
     pub no_escape: Option<&'static str>,
     /// Why Tab does not go round its controls.
     pub no_tab: Option<&'static str>,
+    /// Why Space does not play once it is closed.
+    pub no_space: Option<&'static str>,
 }
 
 fn case(name: &'static str, mark: &'static str, open: Open) -> Case {
@@ -79,11 +88,13 @@ fn case(name: &'static str, mark: &'static str, open: Open) -> Case {
         roomy: false,
         slow: false,
         live: false,
+        yes: None,
         whole: None,
         end: |_| {},
         no_enter: None,
         no_escape: None,
         no_tab: None,
+        no_space: None,
     }
 }
 
@@ -130,6 +141,11 @@ impl Case {
         self
     }
 
+    fn yes(mut self, part: &'static str) -> Self {
+        self.yes = Some(part);
+        self
+    }
+
     fn whole(mut self, control: &'static str) -> Self {
         self.whole = Some(control);
         self
@@ -155,6 +171,11 @@ impl Case {
         self
     }
 
+    fn no_space(mut self, why: &'static str) -> Self {
+        self.no_space = Some(why);
+        self
+    }
+
     /// The menu command that opens it.
     pub fn command(&self) -> Option<&'static str> {
         match self.open {
@@ -165,20 +186,16 @@ impl Case {
 
     /// The app on the project the case needs; `drawn` for one that is to render pictures.
     pub fn launch(&self, size: Size, drawn: bool) -> Laptop {
-        let mut b = builder();
-        if self.slow {
-            b = b.with_step_dt(1.0 / 60.0);
-        }
-        let mut d = Laptop::on(self.session, if drawn { b.wgpu() } else { b }, size);
-        if !self.panels && !drawn {
-            d.clear();
-        }
-        d
+        if drawn { Laptop::on(self.session, self.builder().wgpu(), size) } else { self.launch_over(PanelKind::Info, size) }
     }
 
-    /// The app on the project the case needs, with the panels of the Editing workspace in the window.
-    pub fn launch_with_panels(&self, size: Size) -> Laptop {
-        self.panels(true).launch(size, false)
+    /// The same with `panel` in the window, or with all of a workspace when the case needs those.
+    pub fn launch_over(&self, panel: PanelKind, size: Size) -> Laptop {
+        Laptop::showing((!self.panels).then_some(panel), self.session, self.builder(), size)
+    }
+
+    fn builder(&self) -> HarnessBuilder<FilmcraftApp> {
+        if self.slow { builder().with_step_dt(1.0 / 60.0) } else { builder() }
     }
 
     /// Opens it in a window of `size`; the reason when it does not open.
@@ -235,17 +252,44 @@ impl Case {
         self.find(look).is_some_and(|dialog| look.tree.is_modal(dialog))
     }
 
+    /// Its button that leaves it unanswered: Cancel, or Close in one that only tells something.
+    pub fn way_out(&self, look: &Look) -> Option<NodeKey> {
+        button(look, self.find(look)?, &WAY_OUT, &WAY_OUT_NAMES)
+    }
+
+    /// Its button that Enter runs: its OK, or its Close when it has no other.
+    pub fn default_button(&self, look: &Look) -> Option<NodeKey> {
+        let parts = self.yes.as_slice();
+        button(look, self.find(look)?, if parts.is_empty() { &DEFAULT } else { parts }, &DEFAULT_NAMES).or_else(|| self.way_out(look))
+    }
+
+    /// A button beside its way out, in one with no other default button that the sweep knows: it may be that.
+    pub fn unknown_button(&self, look: &Look) -> Option<NodeKey> {
+        let out = self.way_out(look).filter(|out| self.default_button(look) == Some(*out))?;
+        let row = look.full(out).center().y;
+        let known = |node: NodeKey| TOOLS.contains(&if look.key(node).is_empty() { look.name(node) } else { look.key(node) });
+        let beside = |node: &NodeKey| *node != out && (look.full(*node).center().y - row).abs() < 4.0 && !known(*node);
+        buttons(look, self.find(look)?).into_iter().find(beside)
+    }
+
     /// Clicks its way out, or presses Escape in one without; whether it closed.
     pub fn leave(&self, d: &mut Laptop) -> bool {
         let look = d.look();
-        let Some(dialog) = self.find(&look) else { return true };
-        match way_out(&look, dialog) {
+        if self.find(&look).is_none() {
+            return true;
+        }
+        match self.way_out(&look) {
             Some(button) => d.click_at(look.full(button).center()),
             None => d.press("Escape"),
         }
+        self.finish(d);
+        self.find(&d.look()).is_none()
+    }
+
+    /// Ends what may go on after its way out was clicked.
+    pub fn finish(&self, d: &mut Laptop) {
         (self.end)(d);
         d.frames(2);
-        self.find(&d.look()).is_none()
     }
 }
 
@@ -255,18 +299,13 @@ fn invoke(d: &mut Laptop, command: &str, params: Value) -> Result<(), String> {
     if answer["ok"] == json!(true) { Ok(()) } else { Err(format!("{command} is refused: {}", answer["error"])) }
 }
 
-/// The button of `dialog` that leaves it unanswered: Cancel, or Close in one that only tells something.
-pub fn way_out(look: &Look, dialog: NodeKey) -> Option<NodeKey> {
-    button(look, dialog, &WAY_OUT, &WAY_OUT_NAMES)
+fn buttons(look: &Look, dialog: NodeKey) -> Vec<NodeKey> {
+    look.under(dialog).into_iter().filter(|node| matches!(look.kind(*node), Some(Kind::Button | Kind::DefaultButton))).collect()
 }
 
-/// The button of `dialog` that Enter runs: its OK, or its Close when it has no other.
-pub fn default_button(look: &Look, dialog: NodeKey) -> Option<NodeKey> {
-    button(look, dialog, &DEFAULT, &DEFAULT_NAMES).or_else(|| way_out(look, dialog))
-}
-
+/// The first button of `dialog` whose key ends in one of `parts`, or that has no key and one of `names`.
 fn button(look: &Look, dialog: NodeKey, parts: &[&str], names: &[&str]) -> Option<NodeKey> {
-    let buttons: Vec<NodeKey> = look.under(dialog).into_iter().filter(|node| matches!(look.kind(*node), Some(Kind::Button | Kind::DefaultButton))).collect();
+    let buttons = buttons(look, dialog);
     let part = |node: NodeKey| look.key(node).strip_prefix(look.key(dialog)).and_then(|rest| rest.strip_prefix('.'));
     let keyed = parts.iter().find_map(|wanted| buttons.iter().copied().find(|node| part(*node) == Some(*wanted)));
     keyed.or_else(|| names.iter().find_map(|name| buttons.iter().copied().rfind(|node| look.key(*node).is_empty() && look.name(*node) == *name)))
@@ -338,6 +377,12 @@ fn with_effects(dir: &Path) -> Session {
     session.execute("effects.setParam", json!({"clip": clip, "effect": "motion", "param": "rotation", "value": 45.0})).unwrap();
     session.execute("effects.apply", json!({"clips": [clip], "effect": "gaussian_blur"})).unwrap();
     session
+}
+
+/// Shows `panel` as well as the one the window has, for a dialog that opens from it.
+fn show_panel(d: &mut Laptop, panel: PanelKind) {
+    d.ok("ui.panel.show", json!({"panel": panel.id()}));
+    d.frames(3);
 }
 
 fn select_first_clip(d: &mut Laptop) {
@@ -441,7 +486,8 @@ pub fn project() -> Vec<Case> {
         .panels(false)
         .ready(Laptop::change),
         menu("New Offline File", "offlineFile", "file.newOfflineFile"),
-        menu("New Search Bin", "searchBin", "file.newSearchBin"),
+        // with the words the Project panel is searched for: it is refused without any
+        menu("New Search Bin", "searchBin", "file.newSearchBin").ready(|d| d.app().ui.project_panel.main.search = "ocean".to_owned()),
         menu("New Color Matte", "colorMatte", "file.newColorMatte"),
         by("Color of a Form", "formColor", |d| {
             if !d.has("colorMatte.color") {
@@ -485,7 +531,7 @@ pub fn media() -> Vec<Case> {
         // only a file can go offline, and the footage of the demo project is generated
         menu("Make Offline", "makeOffline", "media.makeOffline").on(with_movie).ready(|d| d.pick(&["movie.mov"])),
         menu("Create Proxies", "proxies", "media.createProxies").on(with_movie).ready(|d| d.pick(&["movie.mov"])),
-        menu("Link Media", "linkMedia", "media.linkMedia").on(with_missing_media),
+        menu("Link Media", "linkMedia", "media.linkMedia").on(with_missing_media).no_enter(NO_FILE_YET),
         by("Link Media After a Search", "linkMedia", |d| {
             d.ok("ui.menu.invoke", json!({"id": "media.linkMedia"}));
             d.frames(3);
@@ -495,6 +541,19 @@ pub fn media() -> Vec<Case> {
             d.click("linkMedia.search");
         })
         .on(with_found_media)
+        .panels(false)
+        .no_enter(NO_FILE_YET),
+        by("Review Script Marks", "linkMedia.scriptMarks", |d| {
+            if !d.has("linkMedia.cancel") {
+                d.menu("media.linkMedia");
+            }
+            let (item, found) = (d.item(MOVIE), d.path("Other/movie.mov"));
+            let ctx = d.harness.ctx.clone();
+            let params = json!({"item": item, "force": true, "relinkOthers": false});
+            filmcraft_ui_egui::panels::media_dialogs::locate_answered(&ctx, params, found).expect("Link Media is open");
+            d.frames(4);
+        })
+        .on(with_moved_movie)
         .panels(false),
         menu("Project Manager", "pm", "file.projectManager"),
         menu("Interpret Footage", "colorDialog", "clip.interpretFootage").ready(pick_footage),
@@ -509,18 +568,48 @@ pub fn media() -> Vec<Case> {
             .ready(|d| d.pick(&["A001_C003.mov"])),
         menu("Automate to Sequence", "automate", "clip.automateToSequence").ready(|d| {
             d.exec("file.newSequence", json!({"name": "Auto"}));
+            // something to play once the dialog is closed
+            let item = d.item("Ocean_Sunset.mp4");
+            d.exec("timeline.place", json!({"item": item, "time": 0}));
             pick_two(d);
         }),
     ]
 }
 
+const MOVIE: &str = "movie.mov";
+const NO_FILE_YET: &str = "its Link is off until a file is chosen for the clip";
+
 /// The demo project with a movie file of its own beside the generated footage.
 fn with_movie(dir: &Path) -> Session {
-    let movie = dir.join("movie.mov");
+    let movie = dir.join(MOVIE);
     crate::media_ui::make_movie(&movie, filmcraft_media::DemoScene::OceanSunset, 160, 90, 12);
     let mut session = demo(dir);
     session.execute("file.import", json!({"paths": [movie]})).expect("the movie is imported");
     session
+}
+
+/// The same project once its movie is gone, with a mark of a script on it; another movie of its name lies in a folder `Other`.
+fn with_moved_movie(dir: &Path) -> Session {
+    let mut session = with_movie(dir);
+    let movie = session.project.items.values().find(|item| item.name == MOVIE).unwrap().id.0;
+    mark_script(&mut session, movie);
+    session.execute("file.save", json!({})).unwrap();
+    // the file cannot be moved on Windows while the session reads it
+    drop(session);
+    std::fs::rename(dir.join(MOVIE), dir.join("moved.mov")).unwrap();
+    std::fs::create_dir(dir.join("Other")).unwrap();
+    crate::media_ui::make_movie(&dir.join("Other").join(MOVIE), filmcraft_media::DemoScene::Dunes, 160, 90, 12);
+    let mut session = Session::default();
+    session.execute("file.open", json!({"path": dir.join("Laptop.fcproj")})).expect("the project opens without its movie");
+    session
+}
+
+/// Imports a script and marks its first line as said at the start of `clip`.
+fn mark_script(session: &mut Session, clip: u64) {
+    let script = session.execute("script.importText", json!({"name": SCRIPT, "text": VOWS})).unwrap()["item"].clone();
+    let line = session.execute("script.inspect", json!({"item": script})).unwrap()["document"]["lines"][0]["id"].clone();
+    let take = session.execute("script.addTake", json!({"item": script, "source": clip, "startLine": line, "endLine": line})).unwrap()["take"].clone();
+    session.execute("script.addMark", json!({"item": script, "take": take, "line": line, "sourceTime": 0})).unwrap();
 }
 
 /// The demo project with twelve clips whose files are gone, deep in folders with long names.
@@ -562,6 +651,11 @@ pub fn sequences() -> Vec<Case> {
         menu("Delete Tracks", "deleteTracks", "sequence.deleteTracks"),
         menu("Normalize Mix Track", "normalizeMix", "sequence.normalizeMixTrack"),
         menu("Simplify Sequence", "simplify", "sequence.simplify"),
+        menu("Transcribe Sequence", "transcribe", "sequence.transcribe").ready(|d| {
+            // a build for tests has no speech recognition of its own
+            let transcript = craft_asr::transcribe::Transcript::default();
+            d.app().session.transcriber = Some(Arc::new(craft_asr::transcribe::FixedTranscriber { transcript, id: "test".into() }));
+        }),
         menu("Create Multi-Camera Sequence", "mcam", "clip.createMulticam").ready(pick_two),
         menu("Synchronize Clips", "sync", "clip.synchronize").ready(|d| {
             let clips = [d.video(0).id.0, d.audio(1).id.0];
@@ -628,6 +722,16 @@ pub fn text() -> Vec<Case> {
             let marker = d.exec("markers.add", json!({"frame": 30, "name": "Review"}))["marker"].clone();
             json!({"marker": marker})
         }),
+        by("Color of a Marker", "markerColor", |d| {
+            if !d.has("markerProperties.addColor") {
+                let marker = d.exec("markers.add", json!({"frame": 30, "name": "Review"}))["marker"].clone();
+                d.ok("ui.menu.invoke", json!({"id": "markers.properties", "params": {"marker": marker}}));
+                d.frames(3);
+            }
+            d.click("markerProperties.addColor");
+        })
+        .panels(false)
+        .yes("add"),
         menu("Add Guide", "guides.add", "view.addGuide"),
         menu("Save Guides as Template", "guides.save", "view.guideTemplates.save").ready(add_guide),
         menu("Manage Guides", "guides.manage", "view.guideTemplates.manage").ready(|d| {
@@ -661,7 +765,7 @@ fn click_in(d: &mut Laptop, panel: PanelKind, key: &str) {
 }
 
 /// Selects a title clip, made on the first call.
-fn select_title(d: &mut Laptop) {
+pub fn select_title(d: &mut Laptop) {
     let time = d.video(0).start.0;
     let title =
         d.app().session.active_sequence().unwrap().video_tracks.iter().flat_map(|track| &track.items).find(|item| item.name == "Title").map(|item| item.id.0);
@@ -674,25 +778,35 @@ fn add_guide(d: &mut Laptop) {
     d.frames(2);
 }
 
-/// The dialogs and popovers of effects, colours, the mixer and the header.
-pub fn effects() -> Vec<Case> {
-    vec![
-        by("Save Effect Preset", "savePreset", |d| {
-            for effect in ["motion", "opacity", "time_remap"] {
-                if d.has(&format!("effectControls.effect.{effect}.twirl")) {
-                    d.click(&format!("effectControls.effect.{effect}.twirl"));
-                }
+const EDITOR_ENTER: &str = "an editor that floats beside the clip and follows the selection, with nothing to confirm";
+const EDITOR_ESCAPE: &str = "Escape is the app's while the editor floats beside it; its Close button closes it";
+
+/// The demo project with `effect` on the first strip of the mixer.
+fn with_insert(dir: &Path, effect: &str) -> Session {
+    let mut session = demo(dir);
+    session.execute("mixer.addInsert", json!({"strip": "A1", "effect": effect})).unwrap();
+    session
+}
+
+/// The windows of the effects' own settings: each kind of them, and of the plain list of settings the longest ones.
+pub fn editors() -> Vec<Case> {
+    let editor = |name, mark, session: fn(&Path) -> Session| {
+        let open = |d: &mut Laptop| {
+            if !d.has("mixer.A1.fx.0") {
+                d.click("mixer.showEffects");
             }
-            d.ok("ui.click", json!({"id": "effectControls.effect.gaussian_blur", "button": "right"}));
-            d.frames(3);
-            d.click("effectControls.effect.gaussian_blur.savePreset");
-        })
-        .on(with_effects)
-        .ready(|d| {
-            d.workspace("Effects");
-            select_first_clip(d);
-        })
-        .roomy(),
+            d.click("mixer.A1.fx.0");
+            d.click("mixer.A1.fx.0.edit");
+        };
+        let ready = |d: &mut Laptop| show_panel(d, PanelKind::AudioTrackMixer);
+        by(name, mark, open).on(session).panels(false).ready(ready).roomy().live().no_enter(EDITOR_ENTER).no_escape(EDITOR_ESCAPE)
+    };
+    vec![
+        editor("Graphic Equalizer", "fxEditor.graphic_eq_30", |dir| with_insert(dir, "graphic_eq_30")),
+        editor("Dynamics", "fxEditor.dynamics_rack", |dir| with_insert(dir, "dynamics_rack")),
+        editor("Multiband Compressor", "fxEditor.multiband_compressor", |dir| with_insert(dir, "multiband_compressor")),
+        editor("Multitap Delay", "fxEditor.multitap_delay", |dir| with_insert(dir, "multitap_delay")),
+        editor("Notch Filter", "fxEditor.notch", |dir| with_insert(dir, "notch")),
         by("Parametric Equalizer", "fxEditor.parametric_eq", |d| {
             if d.app().session.state.linked_selection {
                 d.exec("sequence.linkedSelection", json!({"on": false}));
@@ -710,11 +824,35 @@ pub fn effects() -> Vec<Case> {
             session.execute("effects.apply", json!({"clips": [clip], "effect": "parametric_eq"})).unwrap();
             session
         })
-        .ready(|d| d.workspace("Effects"))
+        .panels(false)
+        .ready(|d| show_panel(d, PanelKind::EffectControls))
         .roomy()
         .live()
-        .no_enter("an editor that floats beside the clip and follows the selection, with nothing to confirm")
-        .no_escape("Escape is the app's while the editor floats beside it; its Close button closes it"),
+        .no_enter(EDITOR_ENTER)
+        .no_escape(EDITOR_ESCAPE),
+    ]
+}
+
+/// The other dialogs and popovers of effects, colours, tracks and scripts.
+pub fn effects() -> Vec<Case> {
+    vec![
+        by("Save Effect Preset", "savePreset", |d| {
+            for effect in ["motion", "opacity", "time_remap"] {
+                if d.has(&format!("effectControls.effect.{effect}.twirl")) {
+                    d.click(&format!("effectControls.effect.{effect}.twirl"));
+                }
+            }
+            d.ok("ui.click", json!({"id": "effectControls.effect.gaussian_blur", "button": "right"}));
+            d.frames(3);
+            d.click("effectControls.effect.gaussian_blur.savePreset");
+        })
+        .on(with_effects)
+        .panels(false)
+        .ready(|d| {
+            show_panel(d, PanelKind::EffectControls);
+            select_first_clip(d);
+        })
+        .roomy(),
         menu("Add Custom Color", "labelColor", "colors.addCustomColor").ready(select_first_clip),
         menu("Manage Project Colors", "palette", "colors.manageColors").ready(select_first_clip),
         by("New Project Color", "palette", |d| {
@@ -748,20 +886,46 @@ pub fn effects() -> Vec<Case> {
         .roomy()
         .live(),
         by("Script Settings", "Script settings", |d| d.click("script.settings")).ready(show_script).live(),
-        by("Script Help", "Script help", |d| d.click("script.help")).ready(show_script),
+        by("Script Help", "Script help", |d| d.click("script.help")).ready(show_script).live(),
+        by("Replace a Take", "script.rebind", |d| {
+            let script = d.item(SCRIPT);
+            let document = d.exec("script.inspect", json!({"item": script}))["document"].clone();
+            let (take, line) = (&document["slates"][0]["takes"][0]["id"], &document["lines"][0]["id"]);
+            pick_footage(d);
+            d.ok("ui.click", json!({"id": format!("script.take.{take}.line.{line}"), "button": "right"}));
+            d.frames(3);
+            d.click(&format!("script.take.{take}.rebindSelected"));
+        })
+        .on(with_lost_take)
+        .ready(show_script)
+        .yes("confirm")
+        .roomy(),
     ]
 }
+
+const SCRIPT: &str = "Vows";
+const VOWS: &str = "INT. HALL - DAY\nThe guests take their seats.\nLINH\nI have been waiting for this day.\nMINH\nSo have I.";
 
 /// A script of a few lines in the Lined Script workspace.
 fn show_script(d: &mut Laptop) {
     d.workspace("Lined Script");
-    if d.app().session.project.items.values().any(|item| item.name == "Vows") {
-        return;
-    }
-    let text = "INT. HALL - DAY\nThe guests take their seats.\nLINH\nI have been waiting for this day.\nMINH\nSo have I.";
-    let item = d.exec("script.importText", json!({"name": "Vows", "text": text}))["item"].clone();
-    d.ok("ui.menu.invoke", json!({"id": "script.openPanel", "params": {"item": item}}));
+    let script = d.app().session.project.items.values().find(|item| item.name == SCRIPT).map(|item| json!(item.id.0));
+    let script = script.unwrap_or_else(|| d.exec("script.importText", json!({"name": SCRIPT, "text": VOWS}))["item"].clone());
+    d.ok("ui.menu.invoke", json!({"id": "script.openPanel", "params": {"item": script}}));
     d.frames(4);
+}
+
+/// The demo project with a script whose take has a mark and has lost its clip, which was deleted from the project.
+fn with_lost_take(dir: &Path) -> Session {
+    let mut session = demo(dir);
+    let mut project = (*session.project).clone();
+    let mut media = project.items.values().find_map(|item| item.as_media()).unwrap().clone();
+    media.identity = Some(MediaIdentity { size: 42, fingerprint: 10 });
+    let clip = project.add_item("A004_C002.mov", Label::Iris, ItemKind::Media(Box::new(media)), None).0;
+    session.project = Arc::new(project);
+    mark_script(&mut session, clip);
+    session.execute("project.delete", json!({"items": [clip]})).unwrap();
+    session
 }
 
 /// The pages of Settings, then the other windows about the app.
@@ -927,11 +1091,13 @@ pub fn prompts() -> Vec<Case> {
         menu("Open Demo Project", "openDemoProject", "file.openDemoProject").ready(Laptop::change),
         with("Open Another Project", "openProject", "file.open", |d| json!({"path": d.path("Laptop.fcproj")})).ready(Laptop::change),
         told("Quit", "quit", close_window).ready(Laptop::change),
-        menu("Crash Recovery", "", "file.recover").on(|dir| {
-            crate::dialog_buttons_ui::crash_in(dir);
-            crate::dialog_buttons_ui::crash_in(dir);
-            crate::dialog_buttons_ui::launch_in(dir)
-        }),
+        menu("Crash Recovery", "", "file.recover")
+            .on(|dir| {
+                crate::dialog_buttons_ui::crash_in(dir);
+                crate::dialog_buttons_ui::crash_in(dir);
+                crate::dialog_buttons_ui::launch_in(dir)
+            })
+            .no_space("no project is open yet, so there is nothing to play"),
         told("Error Message", "error", |d| {
             d.app().ui_error = Some("The media cache folder on drive E: cannot be written: there is not enough space on the disk.".into());
             d.frames(3);
@@ -1001,7 +1167,7 @@ pub const FILE_WINDOWS: [&str; 18] = [
 ];
 
 /// Menu commands that have a `…` and no dialog of the app's own to check.
-const ELSEWHERE: [&str; 16] = [
+const ELSEWHERE: [&str; 6] = [
     // the Export page, which `workspaces::pages` looks at
     "file.exportMedia",
     // the same dialog as `file.exportGraphicsTemplate`
@@ -1010,7 +1176,14 @@ const ELSEWHERE: [&str; 16] = [
     "app.checkForUpdates",
     // a web page
     "help.filmcraftHelp",
-    // done at once with the settings of the sequence
+    // writes the settings of other programs; what it tells is the case "AI Apps Connected"
+    "help.connectAiApps",
+    "help.revealLogFiles",
+];
+
+/// Menu commands that have a `…` and ask nothing: they are done at once with the settings of the sequence. The last one is
+/// refused in a build for tests, which has no speech recognition in it; what it may ask is in [`super::notices`].
+const AT_ONCE: [&str; 9] = [
     "file.newAdjustmentLayer",
     "file.newBarsAndTone",
     "file.newBlackVideo",
@@ -1020,26 +1193,62 @@ const ELSEWHERE: [&str; 16] = [
     "markers.addChapter",
     "transcript.createCaptions",
     "transcript.generate",
-    // refused in a build for tests, which has no speech recognition in it
-    "sequence.transcribe",
-    // writes the settings of other programs; what it tells is the case "AI Apps Connected"
-    "help.connectAiApps",
-    "help.revealLogFiles",
 ];
 
-/// The menu commands with a `…` that are neither a case nor known to have no dialog.
+/// The dialogs whose cases go by another mark than their key, and the one that only the app in a browser has.
+const OTHER_KEYS: [&str; 2] = ["jobDialog", "updates.unsupported"];
+
+/// The dialogs that the app's sources open under a key of their own, with the file each is in.
+fn dialogs_in_sources(folder: &Path, found: &mut Vec<(String, String)>) {
+    for entry in std::fs::read_dir(folder).unwrap().map(|entry| entry.unwrap().path()) {
+        if entry.is_dir() {
+            dialogs_in_sources(&entry, found);
+        } else if entry.extension().is_some_and(|kind| kind == "rs") {
+            // git may write the ends of the lines as Windows has them
+            let text = std::fs::read_to_string(&entry).unwrap().replace('\r', "");
+            let text = text.split("#[cfg(test)]\nmod ").next().unwrap_or_default();
+            for (at, _) in ["Dialog::new(", "Prompt::new(", "StandardPrompt::"].into_iter().flat_map(|opener| text.match_indices(opener)) {
+                let call = text[at..].split(";\n").next().unwrap_or_default();
+                let first = ["Dialog::new(ctx, \"", "Dialog::new(\""].into_iter().find_map(|start| call.strip_prefix(start));
+                let key = first.or_else(|| Some(call.split_once("automation_key(\"")?.1)).and_then(|rest| rest.split('"').next());
+                found.extend(key.map(|key| (key.to_owned(), entry.display().to_string())));
+            }
+        }
+    }
+}
+
+/// The menu commands with a `…` that are neither a case nor known to have no dialog, those known so that open one, and the
+/// dialogs in the sources that are no case.
 pub fn missing() -> Vec<String> {
-    let known: Vec<&str> = [clips(), project(), media(), sequences(), text(), effects(), settings(), exports(), prompts()]
-        .concat()
+    let cases = [clips(), project(), media(), sequences(), text(), editors(), effects(), settings(), exports(), prompts()].concat();
+    let mut in_sources = Vec::new();
+    dialogs_in_sources(&Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut in_sources);
+    let known: Vec<&str> = cases
         .iter()
         .filter_map(Case::command)
         .chain(FILE_WINDOWS)
         .chain(ELSEWHERE)
+        .chain(AT_ONCE)
         .chain(filmcraft_ui_egui::links::commands().iter().map(|link| link.id))
         .collect();
     let mut d = Laptop::demo(super::SIZES[0]);
     let menus = d.ok("ui.menu.list", json!({}));
     let texts = |item: &Value| ["id", "label"].map(|key| item[key].as_str().unwrap_or_default().to_owned());
     let asking = menus.as_array().unwrap().iter().map(texts).filter(|[_, label]| label.ends_with('…'));
-    asking.filter(|[id, _]| !known.contains(&id.as_str())).map(|[id, label]| format!("{id} “{label}” is not in the sweep")).collect()
+    let mut faults: Vec<String> =
+        asking.filter(|[id, _]| !known.contains(&id.as_str())).map(|[id, label]| format!("{id} “{label}” is not in the sweep")).collect();
+    for command in AT_ONCE {
+        select_first_clip(&mut d);
+        d.call("ui.menu.invoke", json!({"id": command}));
+        d.frames(5);
+        let look = d.look();
+        faults.extend(look.dialogs().first().map(|dialog| format!("{command} opens {}, which is not in the sweep", look.describe(*dialog))));
+        d.press("Escape");
+    }
+    if in_sources.is_empty() {
+        faults.push("the sources open no dialog".to_owned());
+    }
+    let is_case = |key: &str| OTHER_KEYS.contains(&key) || cases.iter().any(|case| case.mark == key);
+    faults.extend(in_sources.iter().filter(|(key, _)| !is_case(key)).map(|(key, file)| format!("the dialog {key} of {file} is not in the sweep")));
+    faults
 }

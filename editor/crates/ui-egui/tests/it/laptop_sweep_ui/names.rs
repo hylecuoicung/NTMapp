@@ -21,12 +21,9 @@ thread_local! {
     static SEEN: RefCell<BTreeMap<String, String>> = const { RefCell::new(BTreeMap::new()) };
 }
 
-/// The least number of the menu's commands that have to ask for a file: the others need more than a chosen clip.
-const ASKING: usize = 12;
-
 /// Whether this test has the process to itself, as cargo nextest gives it one: the names are a switch for all of it, and
 /// other tests read the original ones.
-fn alone() -> bool {
+pub fn alone() -> bool {
     std::env::var_os("NEXTEST").is_some()
 }
 
@@ -98,16 +95,18 @@ pub fn found() -> Vec<String> {
 /// Opens the file windows of the menus, whose titles and types of files are the app's words; every one is cancelled.
 pub fn in_file_windows() -> Vec<String> {
     let mut d = Laptop::demo(SIZES[0]);
-    let mut asking = 0;
+    let mut faults = Vec::new();
     for command in cases::FILE_WINDOWS {
         let clip = d.video(0);
         d.select(&clip);
         d.exec("project.select", json!({"items": [clip.item.0]}));
         let before = d.files.requests().len();
-        d.call("ui.menu.invoke", json!({"id": command}));
+        let answer = d.call("ui.menu.invoke", json!({"id": command}));
         d.frames(3);
         d.look();
-        asking += usize::from(d.files.requests().len() > before);
+        if d.files.requests().len() == before {
+            faults.push(format!("{command} asks for no file, but answers {answer}, and the status line says {:?}", d.app().ui.status));
+        }
     }
-    if asking < ASKING { vec![format!("only {asking} of {} commands ask for a file", cases::FILE_WINDOWS.len())] } else { Vec::new() }
+    faults
 }

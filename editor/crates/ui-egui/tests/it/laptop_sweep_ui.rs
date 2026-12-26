@@ -11,12 +11,14 @@
 //! [`pictures`] checks nothing: with `NTM_PICTURES=<folder>` set it draws every case into that folder.
 
 mod cases;
+mod crashes;
 mod dialogs;
 mod floated;
 mod keys;
 mod look;
 mod menus;
 mod names;
+mod notices;
 mod pictures;
 mod workspaces;
 
@@ -37,8 +39,8 @@ use filmcraft_ui_egui::dock::PanelKind;
 use filmcraft_ui_egui::framework::{self, HostServices};
 use serde_json::{Value, json};
 
-use crate::support::{Drive, builder, driver, start};
-use look::Look;
+use crate::support::{Drive, builder, driver, egui_rect, start};
+use look::{Look, Scope, roll_to};
 
 /// A window size in points, and the scale Windows shows the points at.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -76,6 +78,13 @@ driver! {
 impl Laptop {
     /// The app on the session `session` makes in a folder of its own.
     fn on(session: fn(&Path) -> Session, b: HarnessBuilder<FilmcraftApp>, size: Size) -> Self {
+        Self::showing(None, session, b, size)
+    }
+
+    /// The same with the panel `only` alone in the window, for a dialog that needs none of the others behind it: a frame
+    /// takes much less time then, and the start, which goes on until every picture is there, most of all.
+    fn showing(only: Option<PanelKind>, session: fn(&Path) -> Session, b: HarnessBuilder<FilmcraftApp>, size: Size) -> Self {
+        crashes::watch();
         names::show();
         let dir = tempfile::tempdir().unwrap();
         let mut session = session(dir.path());
@@ -92,27 +101,32 @@ impl Laptop {
         let (tx, rx) = channel();
         // the languages in Settings are written in their own letters, which the fonts of the tests don't all have
         let b = b.allow_missing_glyphs().with_size(vec2(size.width, size.height)).with_pixels_per_point(size.scale);
+        let alone = only.map(|panel| Layout::new(Some(Node::tabs(vec![panel], 0)), Vec::new()));
+        let first = alone.clone();
         let harness = b.build_eframe(move |cc| {
             let services = HostServices { files: installed, ..HostServices::headless() };
             framework::install_headless_with(&cc.egui_ctx, Arc::new(craft::window::system::NoWindows), services);
-            FilmcraftApp::new(session, &cc.egui_ctx).with_control(rx)
+            let mut app = FilmcraftApp::new(session, &cc.egui_ctx).with_control(rx);
+            if let Some(layout) = first {
+                app.ui.dock = layout;
+            }
+            app
         });
         let mut d = Self { harness, tx, dir, files };
         // set after the start, which reads the theme of the whole suite for an app that keeps its preferences
         let preferences = d.dir.path().join("preferences.json");
         d.app().session.prefs_path = Some(preferences);
-        start(d)
+        let mut d = start(d);
+        if let Some(layout) = alone {
+            d.app().ui.dock = layout;
+            d.frames(2);
+        }
+        d
     }
 
     /// The demo project in a window of `size`.
     fn demo(size: Size) -> Self {
         Self::on(cases::demo, builder(), size)
-    }
-
-    /// Leaves one small panel in the window, for a dialog that needs none behind it: a frame takes much less time then.
-    fn clear(&mut self) {
-        self.app().ui.dock = Layout::new(Some(Node::tabs(vec![PanelKind::Info], 0)), Vec::new());
-        self.frames(2);
     }
 
     fn look(&self) -> Look {
@@ -182,17 +196,21 @@ impl Laptop {
     }
 }
 
-/// Runs one case of a list; a panic in it is one more fault rather than the end of the list.
+/// Runs one case of a list; a panic in it is one more fault rather than the end of the list, and so is one that the app
+/// caught itself.
 fn guarded(what: &str, run: impl FnOnce() -> Vec<String>) -> Vec<String> {
-    catch_unwind(AssertUnwindSafe(run)).unwrap_or_else(|panic| {
-        let said = panic.downcast_ref::<String>().cloned().or_else(|| panic.downcast_ref::<&str>().map(|text| (*text).to_owned()));
-        vec![format!("{what}: stopped: {}", said.unwrap_or_default())]
-    })
+    crashes::watch();
+    let ran = catch_unwind(AssertUnwindSafe(run));
+    let mut panics = crashes::take();
+    let mut faults = ran.unwrap_or_else(|_| vec![format!("{what}: stopped: {}", panics.pop().unwrap_or_default())]);
+    faults.extend(panics.into_iter().map(|said| format!("{what}: the app panicked: {said}")));
+    faults
 }
 
 /// Fails once with everything the sweep found, the texts that name another app at the end.
 fn report(faults: &[String]) {
-    let faults = [faults.to_vec(), names::found()].concat();
+    let panics = crashes::take().into_iter().map(|said| format!("the app panicked: {said}")).collect();
+    let faults = [faults.to_vec(), panics, names::found()].concat();
     assert!(faults.is_empty(), "{} faults:\n{}", faults.len(), faults.join("\n"));
 }
 
@@ -222,6 +240,11 @@ fn laptop_dialogs_of_texts_and_markers() {
 }
 
 #[test]
+fn laptop_dialogs_of_effect_editors() {
+    report(&dialogs::sweep(&cases::editors()));
+}
+
+#[test]
 fn laptop_dialogs_of_effects() {
     report(&dialogs::sweep(&cases::effects()));
 }
@@ -247,9 +270,15 @@ fn laptop_dialogs_are_all_in_the_sweep() {
     report(&cases::missing());
 }
 
+/// In two halves, as these dialogs have the most fields.
 #[test]
 fn laptop_keys_in_dialogs_of_clips() {
-    report(&keys::sweep(&cases::clips()));
+    report(&keys::sweep(&cases::clips()[..8]));
+}
+
+#[test]
+fn laptop_keys_in_more_dialogs_of_clips() {
+    report(&keys::sweep(&cases::clips()[8..]));
 }
 
 #[test]
@@ -258,13 +287,28 @@ fn laptop_keys_in_dialogs_of_the_project() {
 }
 
 #[test]
-fn laptop_keys_in_dialogs_of_media_and_sequences() {
-    report(&keys::sweep(&[cases::media(), cases::sequences()].concat()));
+fn laptop_keys_in_dialogs_of_media_files() {
+    report(&keys::sweep(&cases::media()));
 }
 
 #[test]
-fn laptop_keys_in_dialogs_of_texts_and_effects() {
-    report(&keys::sweep(&[cases::text(), cases::effects()].concat()));
+fn laptop_keys_in_dialogs_of_sequences() {
+    report(&keys::sweep(&cases::sequences()));
+}
+
+#[test]
+fn laptop_keys_in_dialogs_of_texts_and_markers() {
+    report(&keys::sweep(&cases::text()));
+}
+
+#[test]
+fn laptop_keys_in_effect_editors() {
+    report(&keys::sweep(&cases::editors()));
+}
+
+#[test]
+fn laptop_keys_in_dialogs_of_effects() {
+    report(&keys::sweep(&cases::effects()));
 }
 
 #[test]
@@ -273,13 +317,68 @@ fn laptop_keys_in_settings() {
 }
 
 #[test]
-fn laptop_keys_in_dialogs_of_exports_and_the_app() {
-    report(&keys::sweep(&[cases::exports(), cases::prompts()].concat()));
+fn laptop_keys_in_dialogs_of_exports() {
+    report(&keys::sweep(&cases::exports()));
 }
 
 #[test]
-fn laptop_space_plays_after_every_dialog() {
-    report(&keys::space_after(&[cases::clips(), cases::sequences(), cases::settings()].concat()));
+fn laptop_keys_in_dialogs_of_the_app() {
+    report(&keys::sweep(&cases::prompts()));
+}
+
+#[test]
+fn laptop_enter_answers_the_dialogs_of_clips_and_the_project_as_a_click_does() {
+    report(&keys::enter_as_a_click(&[cases::clips(), cases::project()].concat()));
+}
+
+#[test]
+fn laptop_enter_answers_the_dialogs_of_media_sequences_and_texts_as_a_click_does() {
+    report(&keys::enter_as_a_click(&[cases::media(), cases::sequences(), cases::text()].concat()));
+}
+
+#[test]
+fn laptop_enter_answers_the_dialogs_of_effects_and_settings_as_a_click_does() {
+    report(&keys::enter_as_a_click(&[cases::effects(), cases::settings()].concat()));
+}
+
+#[test]
+fn laptop_enter_answers_the_dialogs_of_exports_and_the_app_as_a_click_does() {
+    report(&keys::enter_as_a_click(&[cases::exports(), cases::prompts()].concat()));
+}
+
+#[test]
+fn laptop_space_plays_after_the_dialogs_of_clips() {
+    report(&keys::space_after(&cases::clips()));
+}
+
+#[test]
+fn laptop_space_plays_after_the_dialogs_of_the_project() {
+    report(&keys::space_after(&cases::project()));
+}
+
+#[test]
+fn laptop_space_plays_after_the_dialogs_of_media_and_sequences() {
+    report(&keys::space_after(&[cases::media(), cases::sequences()].concat()));
+}
+
+#[test]
+fn laptop_space_plays_after_the_dialogs_of_texts() {
+    report(&keys::space_after(&cases::text()));
+}
+
+#[test]
+fn laptop_space_plays_after_the_dialogs_of_effects() {
+    report(&keys::space_after(&[cases::editors(), cases::effects()].concat()));
+}
+
+#[test]
+fn laptop_space_plays_after_settings() {
+    report(&keys::space_after(&cases::settings()));
+}
+
+#[test]
+fn laptop_space_plays_after_the_dialogs_of_exports_and_the_app() {
+    report(&keys::space_after(&[cases::exports(), cases::prompts()].concat()));
 }
 
 #[test]
@@ -293,8 +392,13 @@ fn laptop_tab_reaches_every_control_of_the_dialogs_of_media_sequences_and_texts(
 }
 
 #[test]
-fn laptop_tab_reaches_every_control_of_the_other_dialogs() {
-    report(&keys::tab_rounds(&[cases::effects(), cases::settings(), cases::exports(), cases::prompts()].concat()));
+fn laptop_tab_reaches_every_control_of_the_dialogs_of_effects_and_settings() {
+    report(&keys::tab_rounds(&[cases::editors(), cases::effects(), cases::settings()].concat()));
+}
+
+#[test]
+fn laptop_tab_reaches_every_control_of_the_dialogs_of_exports_and_the_app() {
+    report(&keys::tab_rounds(&[cases::exports(), cases::prompts()].concat()));
 }
 
 #[test]
@@ -371,6 +475,27 @@ fn laptop_controls_of_the_program_monitor_keep_to_one_line() {
     }
 }
 
+/// A number field has the keys once it was clicked, but the wheel beside it is the panel's: it changed the size of the title
+/// with every turn, and nothing scrolled.
+#[test]
+fn laptop_wheel_scrolls_past_a_field_that_has_the_keys() {
+    let mut d = Laptop::showing(Some(PanelKind::Properties), cases::demo, builder(), SIZES[1]);
+    cases::select_title(&mut d);
+    d.frames(4);
+    let field = d.look().keyed("graphics.prop.size").expect("a title has a size").raw();
+    assert!(roll_to(&mut d, &Scope { root: &|look| look.keyed("panel.Properties"), wanted: &|_, _| true }, field), "the size comes into view");
+    let place = |d: &mut Laptop| egui_rect(d.expect_rect("graphics.prop.size"));
+    let at = place(&mut d).center();
+    d.click_at(at);
+    let tree = d.look().tree;
+    assert_ne!(Some(tree.focused_key()), tree.root_key(), "a click gives the field the keys");
+    let (title, before) = (d.document(), place(&mut d));
+    let beside = if before.center().y > SIZES[1].height / 2.0 { -90.0 } else { 90.0 };
+    d.wheel(before.center() + vec2(0.0, beside), vec2(0.0, -40.0));
+    assert!(d.document() == title, "the wheel beside the field changes the title");
+    assert!(place(&mut d).min.y < before.min.y, "the wheel beside the field does not scroll the panel");
+}
+
 /// The tests above go through every built-in workspace that is not laid out as another one.
 #[test]
 fn laptop_workspaces_are_all_in_the_sweep() {
@@ -428,8 +553,29 @@ fn laptop_lists_of_the_panels() {
 }
 
 #[test]
+fn laptop_lists_of_the_sections_of_the_panels() {
+    report(&workspaces::lists_of_sections());
+}
+
+/// A number half typed stays with its field however far its panel scrolls.
+#[test]
+fn laptop_typed_numbers_of_the_panels() {
+    report(&workspaces::typed_numbers());
+}
+
+#[test]
 fn laptop_lists_of_the_pages() {
     report(&workspaces::lists_of_pages());
+}
+
+#[test]
+fn laptop_question_about_the_speech_model() {
+    report(&notices::of_the_speech_model());
+}
+
+#[test]
+fn laptop_cards_over_the_window() {
+    report(&notices::cards());
 }
 
 #[test]
@@ -461,6 +607,12 @@ fn laptop_pictures_of_media_and_sequence_dialogs() {
 
 #[test]
 #[ignore = "draws pictures into $NTM_PICTURES for a person to look at"]
+fn laptop_pictures_of_effect_editors() {
+    pictures::dialogs(&cases::editors());
+}
+
+#[test]
+#[ignore = "draws pictures into $NTM_PICTURES for a person to look at"]
 fn laptop_pictures_of_effect_and_settings_dialogs() {
     pictures::dialogs(&[cases::effects(), cases::settings()].concat());
 }
@@ -487,4 +639,10 @@ fn laptop_pictures_of_panels() {
 #[ignore = "draws pictures into $NTM_PICTURES for a person to look at"]
 fn laptop_pictures_of_opened_sections() {
     pictures::opened();
+}
+
+#[test]
+#[ignore = "draws pictures into $NTM_PICTURES for a person to look at"]
+fn laptop_pictures_of_notices() {
+    pictures::notices();
 }

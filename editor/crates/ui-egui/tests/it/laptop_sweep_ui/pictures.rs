@@ -12,7 +12,7 @@ use serde_json::json;
 use super::cases::{self, Case};
 use super::look::{crossed_texts, cut_texts, turn_page, written};
 use super::workspaces::{PAGES, fill_panels, open_all};
-use super::{Laptop, SIZES, Size, guarded};
+use super::{Laptop, SIZES, Size, guarded, notices};
 use crate::support::{Drive, builder, save_render};
 
 const DRAWN: [Size; 2] = [SIZES[0], SIZES[1]];
@@ -109,6 +109,20 @@ pub fn workspaces() {
         cases::trim_takes(&mut d);
         wait_for_program(&mut d);
         draw(&mut d, &dir, size, "takes trimmed");
+    }
+}
+
+/// Draws the question about the speech model where it has much and little room, and the cards over the window.
+pub fn notices() {
+    let Some(dir) = folder() else { return };
+    for size in DRAWN {
+        let mut d = Laptop::on(cases::demo, builder().wgpu(), size);
+        for workspace in ["Editing", "Captions and Graphics"] {
+            notices::ask(&mut d, workspace);
+            draw(&mut d, &dir, size, &format!("speech model {workspace}"));
+        }
+        notices::show_cards(&mut d);
+        draw(&mut d, &dir, size, "cards");
     }
 }
 
