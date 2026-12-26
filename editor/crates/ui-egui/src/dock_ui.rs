@@ -18,7 +18,7 @@ use craft::ui::docking::{
 };
 use craft::ui::menu::PanelRow;
 use craft::ui::patterns::dock::{DockArea, WindowEvents};
-use craft::ui::runtime::commands::{CommandScope, FirePhase, FireSource, Fired};
+use craft::ui::runtime::commands::{CommandAccess as _, CommandScope, CommandSet as _, FirePhase, FireSource, Fired};
 use craft::ui::runtime::overlay::{self, OpenFilter};
 use craft::ui::runtime::windows::{ResizeEdge, WindowAction, WindowFacts, WindowHost, WindowLevel};
 use craft::ui::tabs::{DocumentTabsEvent, PanelTabLook};
@@ -468,7 +468,7 @@ impl FilmcraftApp {
         let focus = self.dock_focus_pass;
         let raise = self.dock_raise_pass;
         let focused = self.ui.focused;
-        let mut panels = FilmPanels { app: self, open, active, seq_events: Vec::new() };
+        let mut panels = FilmPanels { app: self, open, active, seq_events: Vec::new(), groups: Vec::new() };
         let mut area = DockArea::new(DOCK_KEY, Bind::given(workspace), &specs, &mut panels, config).current_panel(focused);
         if let Some(panel) = maximized {
             area = area.maximized(panel);
@@ -480,7 +480,8 @@ impl FilmcraftApp {
             area = area.raise(panel);
         }
         let output = area.show(&mut child);
-        let FilmPanels { seq_events, .. } = panels;
+        let FilmPanels { seq_events, groups, .. } = panels;
+        self.dock_groups = groups;
         // NTMapp: from upstream #6297.
         // Keys pressed in a floating window that nothing there took are the app's: the dock hands
         // them over (a window runs no app input hook of its own), so run them as the main window's.
@@ -643,6 +644,8 @@ struct FilmPanels<'a> {
     active: Option<u64>,
     /// What the sequence tabs reported this pass.
     seq_events: Vec<DocumentTabsEvent<u64>>,
+    /// NTMapp: this pass's `dock_groups`.
+    groups: Vec<(PanelKind, egui::ViewportId, egui::Id)>,
 }
 
 impl FilmPanels<'_> {
@@ -675,12 +678,14 @@ impl FilmPanels<'_> {
 }
 
 impl DockPanels<PanelKind> for FilmPanels<'_> {
-    fn body(&mut self, panel: &PanelKind, ui: &mut egui::Ui, _cx: &mut BodyCx<'_>) {
+    fn body(&mut self, panel: &PanelKind, ui: &mut egui::Ui, cx: &mut BodyCx<'_>) {
         // NTMapp: the keys clicked controls give up in a floating window; the main window's logic pass sees to the
         // docked panels.
-        if ui.ctx().viewport_id() != egui::ViewportId::ROOT {
+        let window = ui.ctx().viewport_id();
+        if window != egui::ViewportId::ROOT {
             self.app.clicked_keys(ui.ctx());
         }
+        self.groups.extend(cx.command_chain().innermost(DockCommands::SCOPE.name()).map(|group| (*panel, window, group)));
         crate::framework::app_style(ui);
         let rect = ui.max_rect();
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect).id_salt(("panel", panel.id())));

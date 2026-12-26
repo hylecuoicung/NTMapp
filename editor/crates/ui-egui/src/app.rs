@@ -127,6 +127,7 @@ impl FilmcraftApp {
             dock_raise: None,
             dock_raise_pass: None,
             dock_key_focus: None,
+            dock_groups: Vec::new(),
             dock_frame_input: false,
             dock_last_frame_input: false,
             dock_forwarded_keys_frame: None,

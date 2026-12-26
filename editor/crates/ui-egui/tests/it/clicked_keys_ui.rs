@@ -3,11 +3,27 @@
 //! and to swallow the rest. That a control reached with Tab keeps its Space is `ui_keyboard_focus.rs`'s, that a list
 //! keeps its arrows is `keyboard_ui.rs`'s; a floating window's keys are `native_windows_ui.rs`'s.
 
+use std::sync::Arc;
+
 use crate::support::{Drive, Launch, demo_footage, driver, egui_rect};
 use egui_kittest::kittest::{By, Queryable as _};
+use filmcraft_ui_egui::dock::{LayoutExt as _, PanelKind};
+use filmcraft_ui_egui::state::Mode;
 use serde_json::json;
 
 driver!(Driver);
+
+/// The keys that move, and what the keymap has them do wherever a panel has no use of its own for them.
+const MOVES: [(&str, &str); 8] = [
+    ("Down", "playhead.nextEdit"),
+    ("Up", "playhead.prevEdit"),
+    ("Right", "playhead.stepForward"),
+    ("Left", "playhead.stepBack"),
+    ("Shift+Right", "playhead.stepForward5"),
+    ("Shift+Left", "playhead.stepBack5"),
+    ("End", "playhead.end"),
+    ("Home", "playhead.start"),
+];
 
 impl Driver {
     /// Clicks with the mouse on the element `id`, `down` points under its middle.
@@ -31,6 +47,75 @@ impl Driver {
     /// The first clip of V1.
     fn first_clip(&mut self) -> filmcraft_project::TrackItem {
         self.app().session.active_sequence().expect("the demo sequence").video_tracks[0].items[0].clone()
+    }
+
+    /// The element that has the keys; empty while none has them.
+    fn keys_on(&mut self) -> String {
+        self.ok("ui.inspect", json!({}))["keyboardFocus"]["elementIds"][0].as_str().unwrap_or_default().to_owned()
+    }
+
+    /// Clicks with the mouse on the first clip of V1, which takes the keys.
+    fn press_clip(&mut self) {
+        let clip = format!("timeline.clip.{}", self.first_clip().id.0);
+        self.press(&clip, 0.0);
+        assert_eq!(self.keys_on(), clip, "premise: the clicked clip has the keys");
+    }
+
+    /// Clicks with the mouse on the tab of `panel`, which takes no keys.
+    fn press_tab(&mut self, panel: PanelKind) {
+        self.press(&format!("panel.tab.{}", panel.id()), 0.0);
+        assert_eq!(self.app().ui.focused, panel, "premise: the panel of the tab is in use");
+    }
+
+    fn press_clip_then_tab(&mut self, panel: PanelKind) {
+        self.press_clip();
+        self.press_tab(panel);
+    }
+
+    /// Drags with the mouse from `from` to the place `x`, `y` of the way across the panel `over`.
+    fn drag_over(&mut self, from: &str, over: PanelKind, (x, y): (f32, f32), modifiers: egui::Modifiers) {
+        let from = egui_rect(self.expect_rect(from)).center();
+        let to = egui_rect(self.expect_rect(&format!("panel.{}", over.id()))).lerp_inside(egui::vec2(x, y));
+        let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers };
+        let then = |d: &mut Self, events: Vec<egui::Event>, frames: usize| {
+            d.harness.input_mut().events.extend(events);
+            d.frames(frames);
+        };
+        then(self, vec![egui::Event::PointerMoved(from)], 1);
+        then(self, vec![egui::Event::ModifiersChanged(modifiers), button(from, true)], 1);
+        for step in 1..=8 {
+            then(self, vec![egui::Event::PointerMoved(from.lerp(to, step as f32 / 8.0))], 1);
+        }
+        self.frames(3);
+        then(self, vec![button(to, false)], 4);
+        then(self, vec![egui::Event::ModifiersChanged(egui::Modifiers::NONE)], 1);
+    }
+
+    /// Drags the tab of `panel` with the mouse to the left third of Program, where it gets a frame of its own.
+    fn dock_beside_program(&mut self, panel: PanelKind) {
+        let frames = self.app().ui.dock.visible_panels().len();
+        self.drag_over(&format!("panel.tab.{}", panel.id()), PanelKind::Program, (0.2, 0.5), egui::Modifiers::NONE);
+        assert_eq!(self.app().ui.dock.visible_panels().len(), frames + 1, "premise: {panel:?} has a frame of its own");
+    }
+
+    /// Checks that every key of [`MOVES`] does what its command does and nothing else, `after` something.
+    fn moves_the_playhead(&mut self, after: &str) {
+        let from = self.app().session.sequence_rate().tick_of(170);
+        let seek = |d: &mut Driver| {
+            d.app().session.set_playhead(from);
+            d.frames(2);
+        };
+        for (key, command) in MOVES {
+            seek(self);
+            self.exec(command, json!({}));
+            let expected = self.app().session.playhead();
+            assert_ne!(expected, from, "premise: {command} moves the playhead");
+            seek(self);
+            let project = self.app().session.project.clone();
+            self.key(key);
+            assert_eq!(self.app().session.playhead(), expected, "{key} after {after} is {command}");
+            assert!(Arc::ptr_eq(&project, &self.app().session.project), "{key} after {after} changes no clip");
+        }
     }
 }
 
@@ -137,31 +222,10 @@ fn move_keys_move_the_playhead_after_a_click_in_the_timeline_or_a_monitor() {
         ("program.scrubBar".to_owned(), 0.0),
         ("tools.Razor".to_owned(), 0.0),
     ];
-    let commands = [
-        ("Down", "playhead.nextEdit"),
-        ("Up", "playhead.prevEdit"),
-        ("Right", "playhead.stepForward"),
-        ("Left", "playhead.stepBack"),
-        ("End", "playhead.end"),
-        ("Home", "playhead.start"),
-    ];
-    let from = d.app().session.sequence_rate().tick_of(170);
-    let seek = |d: &mut Driver| {
-        d.app().session.set_playhead(from);
-        d.frames(2);
-    };
     d.ok("ui.panel.show", json!({"panel": "Effect Controls"}));
     for (id, down) in clicks {
         d.press(&id, down);
-        for (key, command) in commands {
-            seek(&mut d);
-            d.exec(command, json!({}));
-            let expected = d.app().session.playhead();
-            assert_ne!(expected, from, "premise: {command} moves the playhead");
-            seek(&mut d);
-            d.key(key);
-            assert_eq!(d.app().session.playhead(), expected, "{id}: {key} after a click on it is {command}");
-        }
+        d.moves_the_playhead(&format!("a click on {id}"));
     }
 }
 
@@ -174,6 +238,196 @@ fn a_clicked_clip_nudges_with_cmd_right() {
     d.key("Cmd+Right");
     let step = d.app().session.sequence_rate().frame_duration();
     assert_eq!(d.app().session.active_sequence().unwrap().find_item(clip.id).unwrap().1.start, clip.start + step);
+}
+
+/// A click on the tab of a panel leaves the keys with the clip clicked before it, which has no use for them any more now
+/// that another panel is in use.
+#[test]
+fn move_keys_move_the_playhead_after_a_click_on_the_tab_of_another_panel() {
+    let (mut d, _) = demo();
+    for panel in [PanelKind::EffectControls, PanelKind::Project, PanelKind::Effects, PanelKind::Info] {
+        d.press_clip_then_tab(panel);
+        d.moves_the_playhead(&format!("a clip and the tab of {panel:?}"));
+    }
+}
+
+/// So does the Window menu, which brings a panel to the front as its shortcut does.
+#[test]
+fn move_keys_move_the_playhead_after_a_panel_was_picked_in_the_window_menu() {
+    let (mut d, _) = demo();
+    for panel in [PanelKind::EffectControls, PanelKind::Effects] {
+        d.press_clip();
+        d.press("menu.Window", 0.0);
+        d.frames(3);
+        d.press(&format!("menu.window.panel.{}", panel.id()), 0.0);
+        d.frames(3);
+        assert_eq!(d.app().ui.focused, panel, "premise: the picked panel is in use");
+        d.moves_the_playhead(&format!("a clip and {panel:?} in the Window menu"));
+    }
+}
+
+/// So does a panel dragged by its tab to a place of its own.
+#[test]
+fn move_keys_move_the_playhead_after_a_panel_was_docked_with_the_mouse() {
+    for panel in [PanelKind::EffectControls, PanelKind::Project] {
+        let (mut d, _) = demo();
+        d.press_clip_then_tab(panel);
+        d.dock_beside_program(panel);
+        d.moves_the_playhead(&format!("a clip and a drag of {panel:?}"));
+        d.press_clip_then_tab(panel);
+        d.moves_the_playhead(&format!("a clip and the tab of {panel:?} in its new place"));
+    }
+}
+
+/// And one torn off with Ctrl into a window, and docked again by the bar of that window.
+#[test]
+fn move_keys_move_the_playhead_after_a_panel_was_torn_off_and_docked_again() {
+    let (mut d, _) = demo();
+    d.press_clip_then_tab(PanelKind::EffectControls);
+    let ctrl = egui::Modifiers { ctrl: true, command: true, ..egui::Modifiers::NONE };
+    d.drag_over("panel.tab.EffectControls", PanelKind::Program, (0.5, 0.5), ctrl);
+    assert_eq!(d.app().ui.dock.floating.len(), 1, "premise: the panel has a window");
+    d.moves_the_playhead("a clip and a panel that was torn off");
+    d.drag_over("panel.float.0.move", PanelKind::Program, (0.2, 0.5), egui::Modifiers::NONE);
+    assert!(d.app().ui.dock.floating.is_empty(), "premise: it is docked again");
+    d.moves_the_playhead("a clip and a panel that was docked again");
+}
+
+/// So does a page picked in the header, whose tab takes the keys.
+#[test]
+fn move_keys_move_the_playhead_after_a_page_was_picked_in_the_header() {
+    let (mut d, _) = demo();
+    for page in ["import", "edit"] {
+        d.press(&format!("header.mode.{page}"), 0.0);
+        assert_eq!(d.keys_on(), format!("header.mode.{page}"), "premise: the tab of the page has the keys");
+    }
+    d.press_tab(PanelKind::Project);
+    d.moves_the_playhead("the Edit page and the tab of Project");
+    assert_eq!(d.app().ui.mode, Mode::Edit, "the page stays");
+}
+
+/// So does a click on a disabled control, the pan knob of a track with no clip under the playhead: the framework gives the
+/// keys to the first gutter between the panels, which moved with them.
+#[test]
+fn move_keys_move_the_playhead_after_a_click_on_a_disabled_control() {
+    let (mut d, _) = demo();
+    d.press_tab(PanelKind::AudioClipMixer);
+    d.press("clipMixer.A3.pan", 0.0);
+    let gutter = "dock.gutter.";
+    assert_eq!(d.keys_on(), gutter, "premise: a gutter has the keys");
+    let place = d.expect_rect(gutter);
+    d.moves_the_playhead("a disabled knob");
+    assert_eq!(d.expect_rect(gutter), place, "the panels keep their size");
+}
+
+/// The keys go to the commands of the panel in use: in History, Left undoes and Right redoes.
+#[test]
+fn arrows_after_a_clip_undo_and_redo_in_history() {
+    let (mut d, _) = demo();
+    let clip = d.first_clip();
+    d.press_clip();
+    d.key("Cmd+Right");
+    let start = |d: &mut Driver| d.app().session.active_sequence().unwrap().find_item(clip.id).unwrap().1.start;
+    let nudged = start(&mut d);
+    assert_ne!(nudged, clip.start, "premise: the clip moved");
+    d.ok("ui.panel.show", json!({"panel": "History"}));
+    d.frames(2);
+    let playhead = d.app().session.playhead();
+    d.key("Left");
+    assert_eq!(start(&mut d), clip.start, "Left undoes the move");
+    d.key("Right");
+    assert_eq!(start(&mut d), nudged, "Right redoes it");
+    assert_eq!(d.app().session.playhead(), playhead, "the playhead stays");
+}
+
+/// What was clicked in the panel that is in use keeps its keys, although a clip had them before: a keyframe goes to the next
+/// one with Right, a row of an effect to the last one with End.
+#[test]
+fn a_keyframe_and_a_row_of_effect_controls_that_were_clicked_keep_their_keys() {
+    let (mut d, _) = demo();
+    let clip = d.first_clip().id.0;
+    for seconds in [1.0, 2.0, 3.0] {
+        d.exec("playhead.set", json!({"seconds": seconds}));
+        d.exec("effects.addKeyframe", json!({"clip": clip, "effect": "motion", "param": "scale"}));
+    }
+    d.press_clip_then_tab(PanelKind::EffectControls);
+    let keyframes = d.ids("effectControls.motion.scale.keyframe.");
+    d.press(&keyframes[1], 0.0);
+    let times: Vec<_> = d.first_clip().effect("motion").unwrap().param("scale").unwrap().keyframes.iter().map(|key| key.time).collect();
+    let selected = |d: &mut Driver| d.app().ui.keyframe_selection.iter().map(|key| key.time).collect::<Vec<_>>();
+    assert_eq!(selected(&mut d), [times[1]], "premise: the click selects the keyframe");
+    let playhead = d.app().session.playhead();
+    d.key("Right");
+    assert_eq!(selected(&mut d), [times[2]], "Right selects the next keyframe");
+    d.key("Left");
+    assert_eq!(selected(&mut d), [times[1]], "Left selects the one before");
+    let row = "effectControls.effect.motion";
+    d.press(row, 0.0);
+    assert_eq!(d.keys_on(), row, "premise: the clicked row has the keys");
+    d.key("End");
+    assert_ne!(d.keys_on(), row, "End goes to the last row");
+    d.key("Home");
+    assert_eq!(d.app().session.playhead(), playhead, "the playhead stays");
+}
+
+/// So does an item in Project.
+#[test]
+fn a_bin_that_was_clicked_in_project_keeps_its_arrows() {
+    let (mut d, _) = demo();
+    let bin = format!("project.bin.{}", demo_footage(d.app()).0);
+    d.press_clip_then_tab(PanelKind::Project);
+    d.press(&bin, 0.0);
+    let playhead = d.app().session.playhead();
+    d.key("Down");
+    let next = d.keys_on();
+    assert!(next.starts_with("project.bin.") && next != bin, "Down goes from {bin} to the next bin: {next}");
+    d.key("Up");
+    assert_eq!(d.keys_on(), bin, "and Up back");
+    d.press_tab(PanelKind::Project);
+    d.key("Down");
+    assert_eq!(d.keys_on(), next, "also after a click on the tab of Project itself");
+    assert_eq!(d.app().session.playhead(), playhead, "the playhead stays");
+    d.press_tab(PanelKind::EffectControls);
+    d.moves_the_playhead("a bin and the tab of Effect Controls");
+}
+
+/// Text that is typed in one panel keeps the arrows after a click on the tab of another.
+#[test]
+fn arrows_stay_with_a_text_field_after_a_click_on_the_tab_of_another_panel() {
+    let (mut d, _) = demo();
+    d.press("project.search", 0.0);
+    d.press_tab(PanelKind::EffectControls);
+    assert!(d.harness.ctx.text_edit_focused(), "premise: the field still has the keys");
+    let from = d.app().session.sequence_rate().tick_of(170);
+    d.app().session.set_playhead(from);
+    for (key, _) in MOVES {
+        d.key(key);
+        assert_eq!(d.app().session.playhead(), from, "{key} is the text's");
+    }
+}
+
+/// A strip of tabs that Tab or a screen reader went to walks its tabs with the arrows, until the mouse is used again.
+#[test]
+fn a_tab_strip_reached_without_the_mouse_keeps_its_arrows() {
+    let (mut d, _) = demo();
+    d.press_clip();
+    let reached = (0..60).any(|_| {
+        d.key("Tab");
+        d.keys_on() == "panel.tab.Source"
+    });
+    assert!(reached, "premise: Tab gets to the tabs");
+    let playhead = d.app().session.playhead();
+    d.key("Right");
+    assert_eq!(d.keys_on(), "panel.tab.EffectControls", "after Tab, Right goes to the next tab");
+    d.press_clip();
+    d.harness.get(By::new().predicate(|node| node.author_id() == Some("panel.tab.Source"))).focus();
+    d.frames(3);
+    assert_eq!(d.keys_on(), "panel.tab.Source", "premise: a screen reader goes to the tab");
+    d.key("Right");
+    assert_eq!(d.keys_on(), "panel.tab.EffectControls", "and Right to the next one");
+    assert_eq!(d.app().session.playhead(), playhead, "the playhead stays");
+    d.press_tab(PanelKind::Project);
+    d.moves_the_playhead("a strip of tabs and a click on a tab of another");
 }
 
 /// Alt or F10 puts the keys on the menu bar, where the arrows open and walk the menus.

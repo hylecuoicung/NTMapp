@@ -4,8 +4,10 @@
 //! a list row. That control reads a plain Space as another press of itself, and in the Timeline and the monitors it
 //! takes the arrows, Home, End and the page keys too, mostly to do nothing with them. An editor expects the transport
 //! there, so a clicked control's Space, and in those panels its move keys, are claimed for the commands the keymap
-//! gives them. Text being typed keeps its keys, and so does a control that Tab or a screen reader went to, the menu
-//! bar, and the arrows of a control that moves something with them ([`ArrowControls`]).
+//! gives them. So are the move keys of any control outside the panel in use, in another panel, in the header or between the
+//! panels: a click on a panel's tab, its shortcut and a move of it leave the keys where they were, and a click on a
+//! disabled control gives them to a gutter. Text being typed keeps its keys, and so does a control that Tab or a screen
+//! reader went to, the menu bar, and the arrows of a control that moves something with them ([`ArrowControls`]).
 
 use std::sync::LazyLock;
 
@@ -210,10 +212,12 @@ impl FilmcraftApp {
                 self.fire_key(ctx, &chord, place);
             }
         }
-        let focused = focus::focused_rec(ctx);
+        let (focused, before) = (focus::focused_rec(ctx), held.stop);
         held.follow(ctx, focused.as_ref().map(|rec| (rec.stop.id, rec.stop.part)));
+        // In the pass after the keys moved nobody can say in which panel they are.
+        let left_behind = held.stop == before && self.left_behind(ctx);
         if let Some(rec) = focused.filter(|rec| !held.by_keys && self.gives_up_keys(ctx, rec)) {
-            held.claimed = self.given_up(ctx, &rec);
+            held.claimed = self.given_up(ctx, &rec, left_behind);
             for chord in &held.claimed {
                 keys::claim(ctx, rec.stop.id, *chord);
             }
@@ -236,13 +240,13 @@ impl FilmcraftApp {
     }
 
     /// The presses of the clicked control `rec` that go to the keymap's commands: its Space, and its moves where it
-    /// gives them up. One it declares for itself stays with it.
-    fn given_up(&self, ctx: &egui::Context, rec: &StopRec) -> Vec<Chord> {
+    /// gives them up or was `left_behind`. One it declares for itself stays with it.
+    fn given_up(&self, ctx: &egui::Context, rec: &StopRec, left_behind: bool) -> Vec<Chord> {
         let keys = &rec.stop.keys;
         let beside = in_window_above(ctx);
         // A slider has no use for Space, but in a window of its own it keeps it from the commands.
         let space = rec.stop.role.space || keys.activate.space() || beside;
-        let moves = self.gives_up_moves(rec) && !beside;
+        let moves = (left_behind || self.gives_up_moves(rec)) && !beside;
         let arrows = moves && !self.arrow_controls.0.contains(&rec.stop.id);
         let asked = CHORDS.iter().filter(|chord| match chord.key {
             Key::Space => space,
@@ -264,6 +268,13 @@ impl FilmcraftApp {
                 PanelKind::EffectControls => ruler,
                 _ => false,
             }
+    }
+
+    /// Whether what has the keys of this window is outside the panel in use, so that those that move are not meant for it.
+    fn left_behind(&self, ctx: &egui::Context) -> bool {
+        let (panel, window) = (self.ui.focused, ctx.viewport_id());
+        let mut in_use = self.dock_groups.iter().filter(|(shown, shown_in, _)| (*shown, *shown_in) == (panel, window));
+        self.ui.mode == Mode::Edit && !in_use.any(|(.., group)| commands::focus_within(ctx, *group))
     }
 
     /// The command the keymap gives `chord` in the focused panel. One that cannot run now is passed over, as it is for

@@ -765,6 +765,36 @@ fn space_and_arrows_work_after_a_click_on_a_clip_in_a_floating_timeline() {
     }
 }
 
+/// NTMapp: with a panel in a window of its own in use, what was clicked there keeps its arrows, while the clip that was
+/// clicked before in the main window gives them up, also once the panel is docked again.
+#[test]
+fn arrows_belong_to_the_panel_in_use_in_whichever_window_it_is() {
+    let arrows = [egui::Key::ArrowLeft, egui::Key::ArrowRight];
+    let mut d = Driver::new(5);
+    open_demo_sequence(&mut d);
+    d.float("Project", [900.0, 120.0, 680.0, 420.0]);
+    let clip = d.app().session.active_sequence().unwrap().video_tracks[0].items[0].id.0;
+    let at = rect(&d.element(&format!("timeline.clip.{clip}"))).center();
+    click_in(&mut d, false, at);
+    let bin = rect(&d.elements("project.bin.")[0]).center();
+    click_in(&mut d, true, bin);
+    assert_eq!(d.app().ui.focused, filmcraft_ui_egui::dock::PanelKind::Project, "premise: the click on a bin puts its panel in use");
+    let playhead = d.app().session.playhead();
+    for pressed in [true, false] {
+        tap_key(&mut d, true, egui::Key::ArrowDown, pressed, false);
+    }
+    d.frames(2);
+    assert_eq!(d.app().session.playhead(), playhead, "Down goes to the next bin");
+    for key in arrows {
+        assert_key(&mut d, false, key, false);
+    }
+    d.ok("ui.menu.invoke", json!({"id": "window.panel.dock", "params": {"panel": "Project"}}));
+    d.frames(4);
+    for key in arrows {
+        assert_key(&mut d, false, key, false);
+    }
+}
+
 /// NTMapp: a new title with its settings in Properties, and the fonts for its list, which is empty until they are found.
 fn show_a_title(d: &mut Driver) -> filmcraft_project::ClipId {
     open_demo_sequence(d);
