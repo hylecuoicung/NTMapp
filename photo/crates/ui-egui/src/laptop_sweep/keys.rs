@@ -10,6 +10,7 @@ use super::SMALL;
 use super::desk::{Desk, Front, Kept};
 use super::dialogs::{answers as buttons, subject};
 use super::look::{Look, Part};
+use super::names::coded;
 use super::openers::{asking, share, takes_enter};
 use super::report::Report;
 use super::tour::{Opened, Stop, open, tour};
@@ -21,6 +22,22 @@ const PARTS: usize = 16;
 const ENTER_ELSE: &[(&str, Option<Touch>, &str)] = &[
     ("edit.findAndReplaceText", None, "it finds the next place, as in Photoshop, and the dialog stays"),
     ("edit.keyboardShortcuts", Some(Touch::Row), "it begins to change the shortcut of the command in the row"),
+];
+
+/// The dialogs whose confirming button is off until a person chose or typed something, after which click (`None`: always),
+/// and what they wait for.
+const WAITS: &[(&str, Option<Touch>, &str)] = &[
+    ("Delete Crop Preset (Crop bar)", None, "a preset that is picked"),
+    ("Divide Slice (Slice Select bar)", Some(Touch::Tick), "one of the two ways to divide it"),
+    ("Merge Channels (Channels panel)", None, "a document for each of the channels"),
+    ("file.export.dataSetsAsFiles", None, "a folder"),
+    ("file.import.variableDataSets", None, "a file"),
+    ("file.new", Some(Touch::Tab), "a preset of one's own on the tab Saved"),
+    ("file.scripts.loadFilesIntoStack", None, "files"),
+    ("file.scripts.statistics", None, "files"),
+    ("view.newGuideLayout", Some(Touch::Tick), "columns, rows or a margin"),
+    ("workspace.delete", None, "a workspace that is not the one in use"),
+    ("workspace.new", None, "a name"),
 ];
 
 /// The commands that have done something by the time they ask, and what: Esc cancels the question, not that.
@@ -103,6 +120,11 @@ impl Touch {
         if matches!(self, Touch::Radio | Touch::Tab) { fit.next().or(first) } else { first }
     }
 
+    /// What it is done on below `top`, for a report.
+    pub(super) fn on(self, look: &Look, top: usize) -> String {
+        self.target(look, top).map(Part::title).unwrap_or_default()
+    }
+
     /// Whether there is something below `top` it can be done on.
     pub(super) fn possible(self, look: &Look, top: usize) -> bool {
         self == Touch::Nothing || self.target(look, top).is_some()
@@ -182,12 +204,12 @@ pub(super) fn able(answers: &[&Part]) -> bool {
 
 /// Everything the window tells a person in words: where a refusal shows. Without "Preview 40 ms", which RAW Develop says
 /// whenever a preview is done: it is no answer to a key.
-fn told(desk: &mut Desk, viewport: ViewportId) -> HashSet<String> {
+pub(super) fn told(desk: &mut Desk, viewport: ViewportId) -> HashSet<String> {
     let words = [Role::Label, Role::Heading, Role::Paragraph, Role::Status, Role::Alert];
     let look = desk.look(viewport);
     let mut told: HashSet<String> = look.parts.into_iter().filter(|part| words.contains(&part.role)).map(|part| part.name).collect();
     told.retain(|text| !(text.starts_with("Preview ") && text.contains(" ms")));
-    told.insert(desk.state().ui.status.clone());
+    told.insert(desk.says());
     told
 }
 
@@ -212,28 +234,34 @@ fn esc(desk: &mut Desk, begun: &Begun, touch: Touch, stop: &Stop<'_>, report: &m
 /// open and says why.
 fn enter(desk: &mut Desk, begun: &Begun, touch: Touch, stop: &Stop<'_>, report: &mut Report) {
     let (screen, after, subject) = (desk.screen, touch.after(), &subject(stop.opener));
-    let (closed, before, handed) = (desk.look(begun.viewport), told(desk, begun.viewport), desk.handed_over());
+    let (open, before, handed) = (desk.popups(begun.viewport), told(desk, begun.viewport), desk.handed_over());
     press(desk, begun.viewport, Key::Enter);
     if desk.front() != Some(begun.front) || desk.handed_over() > handed {
-        let ui = &desk.state().ui;
-        if touch == Touch::Nothing && ui.status_error {
-            report.note(subject, &screen, &format!("Enter runs it as it opened, and the app says: {}", ui.status));
+        if desk.state().ui.status_error {
+            let said = desk.says();
+            let line = format!("Enter runs it{after}, and the app says: {said}");
+            if coded(&said) { report.fault(subject, &screen, &line) } else { report.note(subject, &screen, &line) }
         }
         return;
     }
     let look = desk.look(begun.viewport);
-    if !entries(&look, &closed, ENTRIES).is_empty() {
-        return report.fault(subject, &screen, &format!("Enter opens a drop-down list instead of confirming{after}"));
+    if desk.popups(begun.viewport).iter().any(|(id, _)| !open.iter().any(|(before, _)| before == id)) {
+        return report.fault(subject, &screen, &format!("Enter opens a list or a menu instead of confirming{after}"));
     }
     let now = told(desk, begun.viewport);
     let new: Vec<&str> = now.difference(&before).map(String::as_str).collect();
-    let able = able(&buttons(&look, desk.part_of(begun.front, &look)));
+    let answering = buttons(&look, desk.part_of(begun.front, &look));
+    let states: Vec<String> = answering.iter().map(|part| format!("{} {}", part.title(), if part.enabled { "on" } else { "off" })).collect();
+    let able = able(&answering);
     let keyboard = look.focused().map_or_else(|| "nothing".to_owned(), Part::title);
     press(desk, begun.viewport, Key::Enter);
     if desk.front() != Some(begun.front) {
         report.fault(subject, &screen, &format!("Enter confirms it only when it is pressed twice{after}"));
     } else if !able {
-        report.note(subject, &screen, &format!("Enter does nothing{after}; the button that confirms it is disabled"));
+        let states = states.join(", ");
+        let line = format!("Enter does nothing{after}; the button that confirms it is disabled; the keyboard is on {keyboard}; {states}");
+        let waits = WAITS.iter().any(|(id, only, _)| stop.opener.id == *id && only.is_none_or(|only| only == touch));
+        if waits { report.note(subject, &screen, &line) } else { report.fault(subject, &screen, &line) }
     } else if new.is_empty() {
         report.fault(subject, &screen, &format!("Enter does nothing{after}; the keyboard is on {keyboard}"));
     } else {

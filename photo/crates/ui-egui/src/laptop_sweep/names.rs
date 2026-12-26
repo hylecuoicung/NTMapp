@@ -39,13 +39,30 @@ fn original(text: &str) -> bool {
     ntm_brand::product_names(&rest) != rest
 }
 
-/// What `node` tells a person that gives an original project's name: its words, its hint and its tooltip.
-pub(super) fn originals(node: &Node) -> Vec<String> {
-    let texts = [node.label(), node.value(), node.placeholder(), node.description(), node.tooltip()];
-    texts.into_iter().flatten().filter(|text| original(text)).map(str::to_owned).collect()
+/// Words people read that are written like a parameter's name. "tT" is the sign for small capitals in the type bars.
+const WORDS: &[&str] = &["sRGB", "scRGB", "eciRGB", "macOS", "iPhone", "iPad", "iMac", "kHz", "kB", "dB", "pH", "xRite", "tT"];
+
+/// What the checks bring about themselves, so that nothing is printed on the printer of the person who runs them.
+const OURS: &str = "PHOTOCRAFT_NO_PRINT";
+
+/// Whether `text` is one developer's to another: it quotes a parameter, has the name of one ("useOpenDocuments"), or gives
+/// the number a layer has inside the app ("layer 13"), where people read its name ("Layer 1").
+pub(super) fn coded(text: &str) -> bool {
+    let named = |word: &str| word.starts_with(|c: char| c.is_ascii_lowercase()) && word.contains(|c: char| c.is_ascii_uppercase()) && !WORDS.contains(&word);
+    // The credits name people by their accounts, which begin with "@".
+    let words = || text.split_whitespace().filter(|word| !word.starts_with('@')).flat_map(|word| word.split(|c: char| !c.is_alphanumeric()));
+    let numbered = || text.split("layer ").skip(1).any(|rest| rest.starts_with(|c: char| c.is_ascii_digit()));
+    !text.contains(OURS) && (text.contains('`') || text.contains("invalid parameters") || words().any(named) || numbered())
 }
 
-/// The texts seen so far that give an original project's name, each told once.
+/// What `node` tells a person that is not for them, an original project's name or a developer's words: in its text, its
+/// hint and its tooltip.
+pub(super) fn wrong(node: &Node) -> Vec<String> {
+    let texts = [node.label(), node.value(), node.placeholder(), node.description(), node.tooltip()];
+    texts.into_iter().flatten().filter(|text| original(text) || coded(text)).map(str::to_owned).collect()
+}
+
+/// The texts seen so far that are not for the person at the app, each told once.
 #[derive(Default)]
 pub(super) struct Originals {
     seen: BTreeSet<String>,
@@ -53,9 +70,9 @@ pub(super) struct Originals {
 }
 
 impl Originals {
-    /// Takes in what a window says, and keeps the texts with an original project's name.
+    /// Takes in what a window says, and keeps the texts with an original project's name or a developer's words.
     pub(super) fn read<'a>(&mut self, texts: impl IntoIterator<Item = &'a str>) {
-        for text in texts.into_iter().filter(|text| original(text)) {
+        for text in texts.into_iter().filter(|text| original(text) || coded(text)) {
             if self.seen.insert(text.to_owned()) {
                 self.new.push(text.to_owned());
             }

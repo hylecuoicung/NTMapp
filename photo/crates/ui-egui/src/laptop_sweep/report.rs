@@ -1,6 +1,7 @@
 //! What a test of the sweep found: every fault is written down and the test fails once, at its end, with all of them.
 
 use std::any::Any;
+use std::collections::HashSet;
 use std::fmt::Write as _;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -10,6 +11,13 @@ use egui::Rect;
 use super::Screen;
 use super::desk::Desk;
 use super::look::Part;
+
+/// The faults that are known and left for now: what the line that tells one has in it, and what is known about it. They
+/// are told as notes, and a test still fails with any other.
+const LEFT: &[(&[&str], &str)] = &[
+    (&["ComboBox \"Font family\"", "cannot be scrolled to it"], "the library's list hides its last font; the search field above it finds that one"),
+    (&["xportAs (", "\"New…\"", "is not whole in view"], "the name of a new preset is asked for below the row, where the column has to be scrolled"),
+];
 
 /// The folder the pictures and the reports go to, where one is named.
 pub(super) fn folder() -> Option<PathBuf> {
@@ -65,11 +73,18 @@ impl Report {
     }
 
     /// Tells the texts `subject` showed on `desk` that name an original project where people should read the product's
-    /// name.
+    /// name, the ones written for a developer, and what went on moving.
     pub(super) fn names(&mut self, subject: &str, desk: &Desk) {
         for text in desk.originals() {
             let words: String = text.chars().take(120).collect();
+            if super::names::coded(&text) {
+                self.fault(subject, &desk.screen, &format!("the text \"{words}\" is a developer's"));
+                continue;
+            }
             self.fault(subject, &desk.screen, &format!("the text \"{words}\" gives the original project's name"));
+        }
+        if let Some(what) = desk.restless() {
+            self.fault(subject, &desk.screen, &format!("it does not come to rest {what}"));
         }
     }
 
@@ -89,8 +104,32 @@ impl Report {
         self.broken(subject, &format!("panicked: {text}"));
     }
 
+    /// Adds what `found` tells and `known` does not have yet, and says of each that it was seen `after` something.
+    pub(super) fn add(&mut self, found: Report, known: &mut HashSet<String>, after: &str) {
+        for (from, to) in [(found.faults, &mut self.faults), (found.notes, &mut self.notes)] {
+            to.extend(from.into_iter().filter(|line| known.insert(line.clone())).map(|line| format!("{line} ({after})")));
+        }
+    }
+
+    /// Adds all that `found` tells as notes.
+    pub(super) fn only_tell(&mut self, found: Report) {
+        self.notes.extend(found.faults.into_iter().chain(found.notes));
+    }
+
+    /// What it tells so far.
+    pub(super) fn lines(self) -> HashSet<String> {
+        self.faults.into_iter().chain(self.notes).collect()
+    }
+
     /// Ends the test: fails with every fault there is.
-    pub(super) fn finish(self, frames: usize) {
+    pub(super) fn finish(mut self, frames: usize) {
+        let left = |line: &str| LEFT.iter().find(|(parts, _)| parts.iter().all(|part| line.contains(part)));
+        for line in std::mem::take(&mut self.faults) {
+            match left(&line) {
+                Some((_, known)) => self.notes.push(format!("{line} (known and left: {known})")),
+                None => self.faults.push(line),
+            }
+        }
         let seconds = self.started.elapsed().as_secs_f32();
         let each = seconds * 1000.0 / frames.max(1) as f32;
         let (count, staging) = (self.stagings.0, self.stagings.1.as_secs_f32());

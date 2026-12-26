@@ -52,6 +52,12 @@ filter = 'package(photocraft-automation) & test(/^mcp_wait::/)'
 test-group = 'heavy-filter'
 threads-required = "num-test-threads"
 
+# NTMapp: the laptop sweep notes what a person has to judge (a control only the wheel brings into view, a dialog that is
+# slow), and nextest prints nothing of a test that passes unless it is told to.
+[[profile.default.overrides]]
+filter = 'package(photocraft-ui-egui) & test(/^laptop_sweep::/)'
+success-output = "immediate"
+
 # CI (`--profile ci`, .github/workflows/ci.yml). Collect all failures in one integration run
 # instead of exposing one regression per rebuild. A hanging test still terminates, and every
 # failure is repeated at the end of the log. The default profile's GPU override still applies.

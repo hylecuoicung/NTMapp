@@ -4,11 +4,13 @@
 use craft::behavior::kurbo::Point;
 use craft::draw::ui::crop::CropRatio;
 use craft::draw::ui::shape_drag::ShapeKind;
+use photocraft_doc::LayerContent;
 use photocraft_raw::testgen::{DngSpec, mosaic, scene};
 use serde_json::{Value, json};
 
 use crate::dialogs::local_adjust;
 use crate::state::Tool;
+use crate::update_install::dialog::{InstallDialog, View};
 use crate::{PhotocraftApp, menus};
 
 /// What a button that opened nothing answers.
@@ -58,10 +60,11 @@ pub(super) fn takes_enter(id: &str) -> bool {
     }
 }
 
-/// The menus' commands, each once, that `wanted` says yes to by their label.
+/// The menus' commands, each once, that `wanted` says yes to by their label. A row without a menu is there for its key
+/// and for the list of shortcuts.
 fn commands(app: &PhotocraftApp, wanted: impl Fn(&str) -> bool) -> Vec<Opener> {
     let mut found: Vec<Opener> = Vec::new();
-    for row in menus::base_rows(app) {
+    for row in menus::base_rows(app).into_iter().filter(|row| !row.path.is_empty()) {
         let id = row.command.id;
         if !id.is_empty() && wanted(&row.label) && !NOT_RUN.iter().any(|(not, _)| *not == id) && !found.iter().any(|opener| opener.id == id) {
             let label = format!("{} ▸ {}", row.path.join(" ▸ "), row.label);
@@ -102,11 +105,20 @@ fn command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, params: Value
     menus::invoke(app, ctx, id, params).map(drop)
 }
 
-/// The question a click with a painting tool asks on a layer that has no pixels of its own.
-fn rasterize(app: &mut PhotocraftApp, question: crate::rasterize_prompt::Kind) -> Result<(), String> {
-    let layer = app.session.active().and_then(|st| st.active_layer).ok_or("no layer is active")?;
-    crate::rasterize_prompt::open(app, question, layer, Tool::Brush, [20.0, 20.0, 1.0]);
+/// The question a click with a painting tool asks on a type layer, which has no pixels of its own.
+fn rasterize_type(app: &mut PhotocraftApp) -> Result<(), String> {
+    let layer = app.session.active().and_then(|st| st.doc.layer(st.active_layer?)).ok_or("no layer is active")?;
+    if !matches!(layer.content, LayerContent::Text(_)) {
+        return Err("the active layer has no type".into());
+    }
+    let layer = layer.id;
+    crate::rasterize_prompt::open(app, crate::rasterize_prompt::Kind::Type, layer, Tool::Brush, [20.0, 20.0, 1.0]);
     Ok(())
+}
+
+/// The window of an update of the app.
+fn update(app: &mut PhotocraftApp, view: View) {
+    app.framework.dialogs.open(InstallDialog::new(view));
 }
 
 /// The dialog a click with a shape tool opens.
@@ -187,7 +199,20 @@ const DIRECT: &[(&str, Run)] = &[
     }),
     ("Create Rectangle (click with the Rectangle tool)", |app, _| shape(app, ShapeKind::Rectangle)),
     ("Create Polygon (click with the Polygon tool)", |app, _| shape(app, ShapeKind::Polygon)),
-    ("Rasterize type layer (click with the Brush)", |app, _| rasterize(app, crate::rasterize_prompt::Kind::Type)),
+    ("Rasterize type layer (click with the Brush)", |app, _| rasterize_type(app)),
+    ("Files that do not open", |app, _| {
+        let long = "Couldn't open Summer holidays 2026, the long version with every photo of the first week.psd: the file ends too early";
+        app.show_open_failure_alerts(vec![long.to_owned(); 6]);
+        Ok(())
+    }),
+    ("The update waits for unsaved work", |app, _| {
+        update(app, View::SaveFirst);
+        Ok(())
+    }),
+    ("The update failed", |app, _| {
+        update(app, View::Failed("The update to 0.99.0 was stopped before it finished, probably by security software on this computer.".into()));
+        Ok(())
+    }),
     ("Assign Profile with layers", |app, _| {
         crate::dialogs::assign_profile_layers_alert::open(app);
         Ok(())

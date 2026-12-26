@@ -6,7 +6,7 @@ use egui::{Key, Modifiers, ViewportId};
 use serde_json::json;
 
 use super::desk::{Desk, Front};
-use super::dialogs::contents;
+use super::dialogs::{Known, contents};
 use super::keys::Touch;
 use super::look::{CLOSE, Look, Part};
 use super::openers::raw_photos;
@@ -82,7 +82,7 @@ fn fits(desk: &mut Desk, screen: Screen, report: &mut Report) {
         if !look.window.expand(CLOSE).contains_rect(window.laid) {
             report.fault(&subject, &screen, &format!("it lies at {} and reaches out of the window {}", place(window.laid), place(look.window)));
         }
-        contents(desk, &subject, viewport, &look, top, report);
+        contents(desk, &subject, viewport, &look, top, &Known::new(), report);
         desk.key(viewport, Key::Escape, Modifiers::NONE);
         report.checked += 1;
     }
@@ -104,14 +104,17 @@ fn answers(desk: &mut Desk, (name, button, open): (&str, &str, Open), report: &m
             }
             let ready = desk.look(viewport);
             let keyboard = ready.focused().map_or_else(|| "nothing".to_owned(), Part::title);
-            let able = |part: &Part| part.is_control() && part.name == button && part.enabled;
-            let answers = key == Key::Escape || ready.find(id).is_some_and(|at| ready.below(at).iter().any(able));
+            let confirming: Vec<&Part> =
+                ready.find(id).map_or(Vec::new(), |at| ready.below(at).iter().filter(|part| part.is_control() && part.name == button).collect());
+            if confirming.is_empty() {
+                report.fault(&subject, &screen, &format!("it has no button {button}{}", touch.after()));
+            }
+            let answers = key == Key::Escape || confirming.iter().any(|part| part.enabled);
             desk.key(viewport, key, Modifiers::NONE);
             desk.frames(2);
             let gone = desk.look(viewport).find(id).is_none();
             if !desk.is_open(front) {
-                let status = desk.state().ui.status.clone();
-                let how = format!("{key:?}{} closes RAW Develop, with the keyboard on {keyboard}, able: {answers}, status: {status}", touch.after());
+                let how = format!("{key:?}{} closes RAW Develop, with the keyboard on {keyboard}, able: {answers}, status: {}", touch.after(), desk.says());
                 return report.fault(&subject, &screen, &how);
             }
             if gone != answers {

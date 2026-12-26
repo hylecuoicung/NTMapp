@@ -67,7 +67,7 @@ fn invoke(desk: &mut Desk, id: &str) -> Result<(), String> {
     crate::menus::invoke(desk.state(), &ctx, id, json!({})).map(drop)
 }
 
-fn take(desk: &mut Desk, tool: Tool) {
+pub(super) fn take(desk: &mut Desk, tool: Tool) {
     crate::tool_memory::select(desk.state(), tool);
     desk.frames(SETTLING);
 }
@@ -335,7 +335,7 @@ pub(super) fn begin(desk: &mut Desk, pending: &Pending, report: &mut Report) -> 
 }
 
 /// The options bar. A bar for what is pending stands inside it.
-fn options(look: &Look) -> Option<usize> {
+pub(super) fn options(look: &Look) -> Option<usize> {
     look.parts.iter().position(|part| part.role == Role::Group && part.name == "Options")
 }
 
@@ -344,6 +344,8 @@ fn options(look: &Look) -> Option<usize> {
 pub(super) fn turned(desk: &mut Desk, viewport: ViewportId, at: Pos2, step: Vec2, hidden: Vec<Part>) -> Vec<Part> {
     let mut hidden: Vec<Hidden> = hidden.into_iter().map(Hidden::new).collect();
     let mut look = desk.look(viewport);
+    // What is in view now would go out of it with the first turn.
+    hidden.retain_mut(|hidden| !hidden.found(&look));
     for _ in 0..TURNS {
         if hidden.is_empty() {
             break;
@@ -489,7 +491,13 @@ fn answers(desk: &mut Desk, pending: &Pending, report: &mut Report) {
             let Some(before) = begin(desk, pending, report) else { return };
             let look = desk.rest(ViewportId::ROOT);
             let Some(top) = options(&look).filter(|&top| touch.possible(&look, top)) else { break };
-            if !touch.apply(desk, ViewportId::ROOT, &look, top) || !pending.is_open(desk.state()) {
+            if !touch.apply(desk, ViewportId::ROOT, &look, top) {
+                report.fault(pending.name, &screen, &format!("nothing was picked from the drop-down list: {}", touch.on(&look, top)));
+                break;
+            }
+            if !pending.is_open(desk.state()) {
+                let change = before.difference(&desk.kept()).unwrap_or("nothing changed");
+                report.fault(pending.name, &screen, &format!("it ends{}, and {change}: {}", touch.after(), touch.on(&look, top)));
                 break;
             }
             // In a field of the options bar the first Enter enters the value and the first Esc gives it up. The brush

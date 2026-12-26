@@ -10,6 +10,7 @@ use std::time::Instant;
 use craft::host::ScriptedFiles;
 use craft::print::Printer;
 use craft::ui::dialog::DialogId;
+use craft::ui::runtime::overlay;
 use craft::ui::runtime::windows::WindowHost;
 use craft::window::system::FakeSystem;
 use eframe::egui_wgpu::RenderState;
@@ -55,6 +56,8 @@ struct Framed {
     shown: HashMap<NodeId, Rect>,
     /// What it painted.
     painted: Vec<ClippedShape>,
+    /// The menus, lists and boxes that are open over it.
+    popups: Vec<(Id, Rect)>,
     /// The running frame showed it.
     alive: bool,
 }
@@ -106,6 +109,11 @@ type Device = Rc<RefCell<Option<RenderState>>>;
 /// Where [`Desk::frame`] notes which window the running frame gives its input.
 fn given_input() -> Id {
     Id::unique("laptop sweep: the window with the input")
+}
+
+/// The menus, lists and boxes that are open over the window `ctx` runs a pass of, or over the main window between passes.
+fn popups(ctx: &egui::Context) -> Vec<(Id, Rect)> {
+    overlay::open_popups(ctx).into_iter().map(|(id, _, own)| (id, own)).collect()
 }
 
 /// The bounds `update` tells the platform, by node.
@@ -160,6 +168,7 @@ fn framed_windows(device: Device) -> Windows {
                 events: Vec::new(),
                 shown: HashMap::new(),
                 painted: Vec::new(),
+                popups: Vec::new(),
                 alive: true,
             });
             window.alive = true;
@@ -169,10 +178,15 @@ fn framed_windows(device: Device) -> Windows {
             (size, viewports, events)
         };
         let input = egui::RawInput { viewport_id: id, viewports, screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)), events, ..Default::default() };
-        let mut output = ctx.run_ui(input, |ui| (viewport.viewport_ui_cb)(ui));
+        let mut open = Vec::new();
+        let mut output = ctx.run_ui(input, |ui| {
+            (viewport.viewport_ui_cb)(ui);
+            open = popups(ui.ctx());
+        });
         let mut all = shared.borrow_mut();
         if let Some(window) = all.get_mut(&id) {
             window.painted = std::mem::take(&mut output.shapes);
+            window.popups = open;
             if let Some(update) = &output.platform_output.accesskit_update {
                 window.shown = told(update);
             }
@@ -256,6 +270,8 @@ pub(super) struct Desk {
     copies: HashMap<&'static str, Copies>,
     /// The texts looked at so far that do not give the product's name.
     originals: RefCell<Originals>,
+    /// The first part that went on moving when a window was to come to rest.
+    restless: RefCell<Option<String>>,
 }
 
 fn services(files: &Arc<ScriptedFiles>, links: &Rc<Cell<usize>>) -> crate::Services {
@@ -327,7 +343,19 @@ impl Desk {
             app(ctx, Session::new(), hooks, &drawn_with)
         });
         app.ctx.set_embed_viewports(false);
-        let mut desk = Self { app, windows, device, system, files, links, screen, frames: 0, copies: HashMap::new(), originals: RefCell::default() };
+        let mut desk = Self {
+            app,
+            windows,
+            device,
+            system,
+            files,
+            links,
+            screen,
+            frames: 0,
+            copies: HashMap::new(),
+            originals: RefCell::default(),
+            restless: RefCell::default(),
+        };
         desk.frames(2);
         desk
     }
@@ -374,7 +402,7 @@ impl Desk {
             ViewportInfo {
                 inner_rect: Some(Rect::from_min_max(self.origin(), work.max)),
                 outer_rect: Some(work),
-                focused: Some(windows.is_empty()),
+                focused: Some(self.main_has_keys()),
                 native_pixels_per_point: Some(self.screen.scale),
                 minimized: Some(false),
                 maximized: Some(true),
@@ -383,6 +411,12 @@ impl Desk {
             },
         );
         infos
+    }
+
+    /// Whether the main window has the keyboard: also with other windows open while what is in front is drawn in it, where
+    /// a person clicks. The framework closes a list as soon as no window of the app has the keyboard.
+    fn main_has_keys(&self) -> bool {
+        self.windows.borrow().is_empty() || matches!(self.front(), Some(Front::Palette | Front::Shortcuts | Front::FindReplace))
     }
 
     /// One frame with `events` as the input of the window `to`.
@@ -396,10 +430,10 @@ impl Desk {
             }
         });
         let infos = self.infos();
-        let alone = self.windows.borrow().is_empty();
+        let main = self.main_has_keys();
         let input = self.app.input_mut();
         input.viewports = infos;
-        input.focused = alone;
+        input.focused = main;
         if to == ViewportId::ROOT {
             input.events.extend(events);
         } else if let Some(window) = self.windows.borrow_mut().get_mut(&to) {
@@ -424,16 +458,30 @@ impl Desk {
     pub(super) fn rest(&mut self, viewport: ViewportId) -> Look {
         self.frames(2);
         let mut look = self.look(viewport);
+        let mut moved = None;
         for _ in 0..REST {
             self.frames(1);
             let next = self.look(viewport);
-            let still = next.same_places(&look);
+            moved = next.moved(&look);
             look = next;
-            if still {
+            if moved.is_none() {
                 break;
             }
         }
+        if let Some(moved) = moved {
+            self.restless.borrow_mut().get_or_insert(format!("at {}: {moved}", self.screen.name()));
+        }
         look
+    }
+
+    /// What did not come to rest since the last call.
+    pub(super) fn restless(&self) -> Option<String> {
+        self.restless.borrow_mut().take()
+    }
+
+    /// Takes the pointer out of the window `viewport`, so that nothing is under it and no tooltip opens.
+    pub(super) fn point_away(&mut self, viewport: ViewportId) {
+        self.frame(viewport, vec![Event::PointerGone]);
     }
 
     /// What the window `viewport` shows.
@@ -483,6 +531,14 @@ impl Desk {
         std::iter::once(ViewportId::ROOT).chain(self.windows.borrow().keys().copied()).collect()
     }
 
+    /// The menus, lists and boxes that are open over the window `viewport`, and where they are, the newest last.
+    pub(super) fn popups(&self, viewport: ViewportId) -> Vec<(Id, Rect)> {
+        if viewport == ViewportId::ROOT {
+            return popups(&self.app.ctx);
+        }
+        self.windows.borrow().get(&viewport).map(|window| window.popups.clone()).unwrap_or_default()
+    }
+
     /// The whole window `viewport`, title bar and borders included; `None` for the main window.
     pub(super) fn outer(&self, viewport: ViewportId) -> Option<Rect> {
         self.windows.borrow().get(&viewport).map(Framed::outer)
@@ -530,10 +586,15 @@ impl Desk {
     pub(super) fn window_of(&self, front: Front) -> ViewportId {
         let Front::Hosted(id) = front else { return ViewportId::ROOT };
         let windows = self.windows.borrow();
-        if windows.is_empty() || self.look(ViewportId::ROOT).find(id.accesskit_id()).is_some() {
+        let main = self.look(ViewportId::ROOT);
+        if windows.is_empty() || main.find(id.accesskit_id()).is_some() {
             return ViewportId::ROOT;
         }
         let named = WindowHost::of(&self.app.ctx).viewport_of(id).filter(|viewport| windows.contains_key(viewport));
+        // The Color Picker and About have no part that goes by the dialog's id.
+        if named.is_none() && main.front_window().is_some() {
+            return ViewportId::ROOT;
+        }
         let newest = windows.iter().max_by_key(|(_, window)| window.number).map(|(&viewport, _)| viewport);
         named.or(newest).unwrap_or(ViewportId::ROOT)
     }
@@ -545,6 +606,11 @@ impl Desk {
             Front::FindReplace | Front::Shortcuts | Front::Palette => None,
         };
         own.or_else(|| look.front_window()).unwrap_or(0)
+    }
+
+    /// What the status bar says, as a person reads it.
+    pub(super) fn says(&self) -> String {
+        crate::i18n::named(&self.app.state().ui.status).into_owned()
     }
 
     /// The number of file windows asked of the system plus the links given to the browser.
@@ -562,6 +628,25 @@ impl Desk {
     /// The pointer goes to `at` and clicks there.
     pub(super) fn click(&mut self, viewport: ViewportId, at: Pos2) {
         self.drag(viewport, &[at]);
+    }
+
+    /// A click with the right button at `at`.
+    pub(super) fn right_click(&mut self, viewport: ViewportId, at: Pos2) {
+        self.frame(viewport, vec![Event::PointerMoved(at)]);
+        for pressed in [true, false] {
+            self.frame(viewport, vec![Event::PointerButton { pos: at, button: PointerButton::Secondary, pressed, modifiers: Modifiers::NONE }]);
+        }
+    }
+
+    /// Writes `text` in the field that has the keyboard, in place of what stands in it.
+    pub(super) fn write(&mut self, viewport: ViewportId, text: &str) {
+        self.key(viewport, Key::A, Modifiers::CTRL.plus(Modifiers::COMMAND));
+        if text.is_empty() {
+            self.key(viewport, Key::Delete, Modifiers::NONE);
+        } else {
+            self.frame(viewport, vec![Event::Text(text.to_owned())]);
+        }
+        self.frames(1);
     }
 
     /// The pointer presses at the first of `points`, visits the others and lets go at the last.
@@ -622,25 +707,30 @@ impl Desk {
         }
     }
 
+    /// Cancels the dialog `front`.
+    pub(super) fn cancel(&mut self, front: Front) {
+        let ctx = self.ctx();
+        let app = self.app.state_mut();
+        match front {
+            Front::Hosted(id) => {
+                app.framework.dialogs.cancel_by_id(&ctx, id);
+            }
+            Front::Palette => app.ui.palette.open = false,
+            Front::Shortcuts => {
+                crate::prefs_ui::shortcuts::cancel(app);
+            }
+            Front::FindReplace => {
+                let _closed = crate::dialogs::find_replace_ui::close(app);
+            }
+        }
+        self.frames(2);
+    }
+
     /// Cancels every dialog that is open.
     pub(super) fn clear(&mut self) {
         for _ in 0..8 {
             let Some(front) = self.front() else { break };
-            let ctx = self.ctx();
-            let app = self.app.state_mut();
-            match front {
-                Front::Hosted(id) => {
-                    app.framework.dialogs.cancel_by_id(&ctx, id);
-                }
-                Front::Palette => app.ui.palette.open = false,
-                Front::Shortcuts => {
-                    crate::prefs_ui::shortcuts::cancel(app);
-                }
-                Front::FindReplace => {
-                    let _closed = crate::dialogs::find_replace_ui::close(app);
-                }
-            }
-            self.frames(2);
+            self.cancel(front);
         }
     }
 

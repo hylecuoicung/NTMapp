@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 
-use egui::accesskit::{Node, NodeId, Role, TreeUpdate};
+use egui::accesskit::{Node, NodeId, Role, Toggled, TreeUpdate};
 use egui::emath::TSTransform;
 use egui::epaint::ClippedShape;
 use egui::{Pos2, Rect, Shape, pos2};
@@ -64,6 +64,14 @@ pub(super) struct Part {
     pub(super) numeric: bool,
     /// It opens a menu or a list.
     pub(super) opens: bool,
+    /// It is ticked, pressed in, or the chosen one of its kind.
+    pub(super) on: bool,
+    /// It is pressed in or let out, and stays so.
+    pub(super) toggles: bool,
+    /// It is a section that is folded.
+    pub(super) folded: bool,
+    /// The text or the number that stands in it.
+    pub(super) value: String,
 }
 
 impl Part {
@@ -110,7 +118,7 @@ pub(super) struct Look {
     index: HashMap<NodeId, usize>,
     /// What has the keyboard; the root where nothing has.
     focus: Option<NodeId>,
-    /// The texts, tooltips included, that give an original project's name.
+    /// The texts, tooltips included, that are not for the person at the app.
     pub(super) originals: Vec<String>,
 }
 
@@ -146,7 +154,7 @@ impl Look {
             let Some(node) = nodes.get(&id).filter(|node| !node.is_hidden() && !look.index.contains_key(&id)) else { continue };
             let laid = node.bounds().map_or(Rect::NOTHING, rect);
             let at = look.parts.len();
-            look.originals.extend(names::originals(node));
+            look.originals.extend(names::wrong(node));
             look.index.insert(id, at);
             look.parts.push(Part {
                 id,
@@ -158,6 +166,10 @@ impl Look {
                 enabled: !node.is_disabled(),
                 numeric: node.numeric_value().is_some(),
                 opens: node.has_popup().is_some(),
+                on: node.is_selected() == Some(true) || node.toggled() == Some(Toggled::True),
+                toggles: node.toggled().is_some(),
+                folded: node.is_expanded() == Some(false),
+                value: node.value().unwrap_or_default().to_owned(),
             });
             pending.extend(node.children().iter().rev().map(|child| (*child, Some(at))));
         }
@@ -221,10 +233,21 @@ impl Look {
 
     /// Whether the two looks have the same parts at the same places.
     pub(super) fn same_places(&self, other: &Look) -> bool {
+        self.moved(other).is_none()
+    }
+
+    /// What is at another place than in `before`, or was not there.
+    pub(super) fn moved(&self, before: &Look) -> Option<String> {
         let near = |a: Rect, b: Rect| a == b || (a.min.distance(b.min) < 0.5 && a.max.distance(b.max) < 0.5);
-        self.window == other.window
-            && self.parts.len() == other.parts.len()
-            && self.parts.iter().zip(&other.parts).all(|(a, b)| a.id == b.id && near(a.laid, b.laid) && near(a.shown, b.shown))
+        if self.window != before.window {
+            return Some(format!("the window, from {:?} to {:?}", before.window, self.window));
+        }
+        let other = self.parts.iter().zip(&before.parts).find(|(a, b)| a.id != b.id || !near(a.laid, b.laid) || !near(a.shown, b.shown));
+        match other {
+            Some((now, then)) => Some(format!("{} at {:?}, where {} was at {:?}", now.title(), now.shown, then.title(), then.shown)),
+            None if self.parts.len() != before.parts.len() => Some(format!("{} parts, where there were {}", self.parts.len(), before.parts.len())),
+            None => None,
+        }
     }
 }
 

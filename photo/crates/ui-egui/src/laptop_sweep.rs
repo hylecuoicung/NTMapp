@@ -4,45 +4,69 @@
 //!
 //! - [`dialogs`]: each dialog lies inside the window, the buttons that answer it are in view, and everything else in it
 //!   can be scrolled to.
+//! - [`choices`]: that holds after each choice in it, too: a tick, a tab, a section folded out, an entry of a drop-down
+//!   list, and for the dialogs its buttons bring up.
 //! - [`keys`]: Enter answers each dialog with its default button and Esc cancels it without a trace, untouched and after
 //!   a click into a field, on a slider, on a list, and in a frame the dialog's own window draws twice.
+//! - [`tab`]: Tab goes round the controls of each dialog and does not leave it.
+//! - [`values`]: Enter after a name, an empty field, a 0 or a number far too large does it or says what is wrong.
 //! - [`raw`]: the same for the windows RAW Develop opens over itself, which are not dialogs of the app's.
 //! - [`tools`]: each tool's options bar and the toolbar can be reached, the Layers panel shows a layer, and what a tool
 //!   leaves pending (a crop, a transform, a path) shows its Apply and Cancel and obeys Enter and Esc.
 //! - [`menus`]: each menu and submenu lies inside the window and can be scrolled to its last command.
+//! - [`context`]: so does each menu under the right button, on the canvas, on a tool's button and in the panels.
+//! - [`lists`]: so does what a click opens over a dialog, a panel or an options bar.
 //! - [`panels`]: each panel opens inside the window, and its controls and its menu can be scrolled to.
-//! - [`names`]: whatever the others look at gives the product's own name, and not "PhotoCraft".
+//! - [`properties`]: so can the controls of the Properties panel for each kind of layer.
+//! - [`names`]: whatever the others look at gives the product's own name, and not "PhotoCraft", and is written for the
+//!   person at the app, and not for a developer.
 //! - [`pictures_gpu_tests`]: pictures of all of it to look at, saved to the folder `$NTM_PICTURES` names. Those tests are
 //!   ignored unless they are asked for, and do nothing without the folder.
 //!
 //! Every test goes on after a fault and fails once, at its end, with one line for each:
-//! `command | screen | control, its place, the part of it in view | what is wrong`.
+//! `command | screen | control, its place, the part of it in view | what is wrong`. What a person has to judge is a note
+//! in the same words: `.config/nextest.toml` has a passing test print its notes, too.
 //!
 //! ```text
 //! cargo nextest run -p photocraft-ui-egui --lib -E 'test(laptop)'
 //! NTM_PICTURES=/tmp/pictures cargo nextest run -p photocraft-ui-egui --lib --run-ignored all -E 'test(laptop)'
 //! ```
 //!
-//! What it does not see: how a thing looks (the pictures are for that), text the app draws on the canvas, and the
-//! system's own file windows, which are answered with Cancel.
+//! What it does not see:
+//! - how a thing looks (the pictures are for that), and text the app draws on the canvas;
+//! - the Home screen, the documents' tabs, the status bar and the bar that floats over the canvas;
+//! - the menus and submenus that are off on the documents [`menus`] opens: each is noted;
+//! - the system's own file windows, which are answered with Cancel, and so what a dialog shows of a chosen file;
+//! - choices that only go wrong together: [`choices`], [`keys`], [`tab`] and [`values`] make one after the other at the
+//!   smallest strict size, two of the entries of a long drop-down list stand for all of them, and a dialog with more
+//!   choices than are made is noted;
+//! - the commands [`openers`] names as not run, and what needs a device, a scanner or the network.
+//!
+//! The faults that are known and left are listed in [`report`], and a test tells them as notes.
 
 use craft::behavior::{Monitor, MonitorKey};
 use egui::{Rect, Vec2, pos2, vec2};
 
+mod choices;
+mod context;
 mod desk;
 mod dialogs;
 mod keys;
+mod lists;
 mod look;
 mod menus;
 mod names;
 mod openers;
 mod panels;
 mod pictures_gpu_tests;
+mod properties;
 mod raw;
 mod report;
 mod scenes;
+mod tab;
 mod tools;
 mod tour;
+mod values;
 
 /// A laptop's screen, and the size the content of the app's maximized window has on it.
 #[derive(Clone, Copy, Debug)]
