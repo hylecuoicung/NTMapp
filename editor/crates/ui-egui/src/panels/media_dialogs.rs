@@ -478,7 +478,7 @@ impl LinkMedia {
             self.dialog.set_candidates(candidates, selected);
         }
         if let Some(message) = update.message {
-            self.dialog.set_message(message);
+            self.dialog.set_message(crate::i18n::named(&message).into_owned());
         }
         if let Some(item) = update.skip {
             self.skipped.push(item);
@@ -836,6 +836,8 @@ fn relink_to(app: &mut FilmcraftApp, mut params: Value, path: String) -> Update 
         Err(e) => {
             let message = e.to_string();
             let review = message.contains(filmcraft_engine::relink::SCRIPT_MARKS_RELINK_REVIEW).then_some(params);
+            // NTMapp: the question says it. The engine's answer, which tells a script how to go on, stood in red behind it.
+            let message = if review.is_some() { String::new() } else { message };
             Update { message: Some(message), review, ..Update::default() }
         }
     }

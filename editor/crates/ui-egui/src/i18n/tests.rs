@@ -29,6 +29,22 @@ impl Drop for English {
     }
 }
 
+/// A refusal of the engine is shown without the command's id, also inside another sentence; other messages stay as they
+/// are.
+#[test]
+fn a_refusal_is_shown_without_the_command() {
+    let refused = |cmd: &str, msg: &str| filmcraft_engine::EngineError::BadParams { cmd: cmd.into(), msg: msg.into() }.to_string();
+    let disabled = filmcraft_engine::EngineError::Disabled("file.save".into(), "no project is open".into()).to_string();
+    for (text, shown) in [
+        (refused("media.relink", "the file is gone"), "The file is gone"),
+        (format!("Save failed: {}", refused("file.save", "no such folder")), "Save failed: no such folder"),
+        (disabled, "No project is open"),
+        ("Saved a.fcproj".to_owned(), "Saved a.fcproj"),
+    ] {
+        assert_eq!(named(&text), shown, "{text}");
+    }
+}
+
 /// Every embedded catalog, with its code and drawing language.
 fn translated() -> impl Iterator<Item = (&'static str, Lang)> {
     EMBEDDED.iter().map(|(code, _, _)| (*code, code_lang(code).unwrap_or_else(|| panic!("{code} is offered"))))

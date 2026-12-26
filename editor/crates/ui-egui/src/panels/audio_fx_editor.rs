@@ -236,33 +236,50 @@ fn hosted_dynamics(ui: &mut egui::Ui, view: &FxView, edits: &mut Vec<FxEdit>) {
     });
 }
 
+/// NTMapp: how many bands of the multiband compressor stand beside each other, and how wide each is. The four did not fit a
+/// laptop's window: the last one was cut, and its sliders had no length to drag along. They share what a dialog may take of
+/// the window, four fifths of its width, and stand two and two where that is too little for their rows.
+fn bands_beside(ui: &egui::Ui) -> (usize, craft::ui::contract::LeastWidth) {
+    /// A graph's own width, with the end of the number fields under it, and the least that keeps a row on one line.
+    const WIDEST: f32 = 248.0;
+    const LEAST: f32 = 236.0;
+    /// The dialog's edges and scroll bar and the gaps between the bands.
+    const AROUND: f32 = 60.0;
+    let room = ui.ctx().content_rect().width() * 0.8 - AROUND;
+    let beside = if room / 4.0 < LEAST { 2 } else { 4 };
+    (beside, craft::ui::contract::LeastWidth::Points((room / beside as f32).min(WIDEST) as u16))
+}
+
 fn hosted_multiband(ui: &mut egui::Ui, view: &FxView, edits: &mut Vec<FxEdit>) {
     use craft::ui::contract::{Show as _, ShowContainer as _};
     use craft::ui::display::Text;
     use craft::ui::layout_components::{Row, Stack};
+    let (beside, width) = bands_beside(ui);
     Stack::new().show(ui, |ui, _| {
         hosted_crossovers(ui, view, edits);
-        Row::new().show(ui, |ui, _| {
-            for band in 1..=4 {
-                Stack::new().show(ui, |ui, _| {
-                    Text::new(tlf!("Band {n}", n = band)).show(ui);
-                    hosted_transfer(ui, view, band - 1, format!("fxEditor.{}.curve.{band}", view.inst.effect));
-                    Row::new().show(ui, |ui, _| {
-                        hosted_toggle(ui, view, edits, &format!("b{band}_solo"), tl!("Solo"));
-                        hosted_toggle(ui, view, edits, &format!("b{band}_bypass"), tl!("Bypass"));
+        for bands in [1, 2, 3, 4].chunks(beside) {
+            Row::new().show(ui, |ui, _| {
+                for &band in bands {
+                    Stack::new().width(width).show(ui, |ui, _| {
+                        Text::new(tlf!("Band {n}", n = band)).show(ui);
+                        hosted_transfer(ui, view, band - 1, format!("fxEditor.{}.curve.{band}", view.inst.effect));
+                        Row::new().show(ui, |ui, _| {
+                            hosted_toggle(ui, view, edits, &format!("b{band}_solo"), tl!("Solo"));
+                            hosted_toggle(ui, view, edits, &format!("b{band}_bypass"), tl!("Bypass"));
+                        });
+                        for (suffix, label, log) in [
+                            ("threshold", tl!("Thr"), false),
+                            ("ratio", tl!("Ratio"), false),
+                            ("attack", tl!("Att"), true),
+                            ("release", tl!("Rel"), true),
+                            ("gain", tl!("Gain"), false),
+                        ] {
+                            hosted_field(ui, view, edits, &format!("b{band}_{suffix}"), label, log);
+                        }
                     });
-                    for (suffix, label, log) in [
-                        ("threshold", tl!("Thr"), false),
-                        ("ratio", tl!("Ratio"), false),
-                        ("attack", tl!("Att"), true),
-                        ("release", tl!("Rel"), true),
-                        ("gain", tl!("Gain"), false),
-                    ] {
-                        hosted_field(ui, view, edits, &format!("b{band}_{suffix}"), label, log);
-                    }
-                });
-            }
-        });
+                }
+            });
+        }
         Row::new().show(ui, |ui, _| {
             hosted_field(ui, view, edits, "output", tl!("Output Gain"), false);
             hosted_toggle(ui, view, edits, "lim_on", tl!("Limiter"));

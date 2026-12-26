@@ -92,7 +92,9 @@ pub(super) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: egui::Rect) 
     // the notice stands above the transcript, in place of the invitation to transcribe while there is none
     let running = filmcraft_engine::transcript::running_job(&app.session);
     if running.is_some() || app.ui.speech_download.is_some() {
-        Stack::new().pad(Pad::Regular).fill_width().gap(Gap::Item).show(&mut child, |ui, _| {
+        // NTMapp: the question about the speech model, with its licences, is taller than the panel in a laptop's window: it
+        // scrolls there, so that its buttons can be reached
+        Stack::new().pad(Pad::Regular).fill_width().gap(Gap::Item).scroll(Scroll::vertical()).show(&mut child, |ui, _| {
             if let Some(id) = running {
                 transcribing(app, ui, id);
             }

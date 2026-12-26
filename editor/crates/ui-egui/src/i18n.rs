@@ -127,10 +127,35 @@ fn product_names() -> bool {
 }
 
 /// NTMapp: a message that reaches the interface as it is (an engine error, what an import could
-/// not keep) as people should read it: with this build's product names ([`show_product_names`]).
-/// Text from [`t`] and its siblings has them already.
+/// not keep) as people should read it: without a command's id ([`for_people`]) and with this build's
+/// product names ([`show_product_names`]). Text from [`t`] and its siblings has them already.
 pub fn named(text: &str) -> std::borrow::Cow<'_, str> {
-    if product_names() { ntm_brand::product_names(text) } else { ntm_brand::rebrand(text) }
+    use std::borrow::Cow;
+    fn product(text: &str) -> Cow<'_, str> {
+        if product_names() { ntm_brand::product_names(text) } else { ntm_brand::rebrand(text) }
+    }
+    match for_people(text) {
+        Cow::Borrowed(text) => product(text),
+        Cow::Owned(text) => Cow::Owned(product(&text).into_owned()),
+    }
+}
+
+/// NTMapp: the engine begins a refusal with the id of the command, which is for scripts and agents:
+/// they get it whole. A person reads what is wrong: "invalid parameters for `media.relink`: the file
+/// is gone" says "The file is gone".
+fn for_people(text: &str) -> std::borrow::Cow<'_, str> {
+    use std::borrow::Cow;
+    const REFUSALS: [(&str, &str); 2] = [("invalid parameters for `", "`: "), ("command `", "` is not available right now: ")];
+    let refused = REFUSALS.iter().find_map(|(start, end)| {
+        let (before, rest) = text.split_once(start)?;
+        Some((before, rest.split_once(end)?.1))
+    });
+    let Some((before, why)) = refused else { return Cow::Borrowed(text) };
+    let mut letters = why.chars();
+    match letters.next().filter(|_| before.is_empty()) {
+        Some(first) => Cow::Owned(first.to_uppercase().chain(letters).collect()),
+        None => Cow::Owned(format!("{before}{why}")),
+    }
 }
 
 /// `text` as this build's brand shows it: the sources and the catalogs spell the default brand's
