@@ -1,11 +1,12 @@
 //! NTMapp: Space, the arrows, Home and End work the transport wherever the mouse clicked last (upstream issues #6444 and
 //! #6310). A click puts the keys on what it lands on, and that control used to read Space as another press of itself
 //! and to swallow the rest. That a control reached with Tab keeps its Space is `ui_keyboard_focus.rs`'s, that a list
-//! keeps its arrows is `keyboard_ui.rs`'s; a floating window's keys are `native_windows_ui.rs`'s.
+//! keeps its arrows is `keyboard_ui.rs`'s; a floating window's keys are `native_windows_ui.rs`'s, and what moves on the
+//! Program picture with the arrows is `transform_handles_ui.rs`'s and `masks_ui.rs`'s.
 
 use std::sync::Arc;
 
-use crate::support::{Drive, Launch, demo_footage, driver, egui_rect};
+use crate::support::{Drive, Launch, click_an_empty_place, demo_footage, driver, egui_rect};
 use egui_kittest::kittest::{By, Queryable as _};
 use filmcraft_ui_egui::dock::{LayoutExt as _, PanelKind};
 use filmcraft_ui_egui::state::Mode;
@@ -430,6 +431,35 @@ fn a_tab_strip_reached_without_the_mouse_keeps_its_arrows() {
     d.moves_the_playhead("a strip of tabs and a click on a tab of another");
 }
 
+/// Where a click lands on nothing that takes the keys, no control has them. The framework gives the arrows to the first
+/// canvas of the window then, a monitor's picture or the Timeline, which has no use for them.
+#[test]
+fn move_keys_move_the_playhead_while_no_control_has_the_keys() {
+    let (mut d, _) = demo();
+    let nobody = |d: &mut Driver, after: &str| {
+        assert!(d.harness.ctx.memory(|memory| memory.focused()).is_none(), "premise: no control has the keys after {after}");
+        d.moves_the_playhead(after);
+    };
+    nobody(&mut d, "the start");
+    d.press_tab(PanelKind::EffectControls);
+    nobody(&mut d, "the start and the tab of Effect Controls");
+    d.press_clip();
+    click_an_empty_place(&mut d);
+    nobody(&mut d, "a clip and an empty place of Info");
+    d.press_tab(PanelKind::Project);
+    let bin = demo_footage(d.app()).0;
+    d.press(&format!("project.bin.{bin}"), 0.0);
+    d.press_tab(PanelKind::Effects);
+    nobody(&mut d, "a bin that another tab covers");
+    // without a monitor the Timeline is the first canvas
+    d.ok("ui.panel.close", json!({"panel": "Program"}));
+    d.press_tab(PanelKind::EffectControls);
+    let empty = egui_rect(d.expect_rect("timeline.tracks")).lerp_inside(egui::vec2(0.95, 0.95));
+    d.ok("ui.click", json!({"x": empty.x, "y": empty.y}));
+    d.frames(2);
+    nobody(&mut d, "an empty place of the tracks, with no monitor");
+}
+
 /// Alt or F10 puts the keys on the menu bar, where the arrows open and walk the menus.
 #[test]
 fn an_arrow_after_f10_opens_a_menu_and_leaves_the_playhead() {
@@ -450,6 +480,20 @@ fn an_arrow_after_f10_opens_a_menu_and_leaves_the_playhead() {
     d.press(&format!("timeline.clip.{clip}"), 0.0);
     d.key("Left");
     assert!(d.app().session.playhead() < playhead, "after a click on a clip they are the transport's again");
+}
+
+/// So it does while no control had the keys before.
+#[test]
+fn an_arrow_after_f10_opens_a_menu_while_no_control_has_the_keys() {
+    let (mut d, _) = demo();
+    click_an_empty_place(&mut d);
+    let from = d.app().session.sequence_rate().tick_of(170);
+    d.app().session.set_playhead(from);
+    for key in ["F10", "Right", "Down", "Down", "Up"] {
+        d.key(key);
+        assert_eq!(d.app().session.playhead(), from, "{key} is the menu bar's");
+    }
+    assert_eq!(craft::ui::runtime::overlay::open_popups(&d.harness.ctx).len(), 1, "a menu is open");
 }
 
 /// Tab in a dialog says nothing about the clip that has the keys again once the dialog is gone.

@@ -795,6 +795,21 @@ fn arrows_belong_to_the_panel_in_use_in_whichever_window_it_is() {
     }
 }
 
+/// NTMapp: while no control has the keys of a monitor's own window, its picture gets the arrows and does nothing with them:
+/// they step the playhead, as in the main window.
+#[test]
+fn arrows_step_frames_in_a_floating_monitor_before_a_click() {
+    let mut d = Driver::new(5);
+    open_demo_sequence(&mut d);
+    d.ok("ui.panel.show", json!({"panel": "Program"}));
+    d.float("Program", [900.0, 120.0, 680.0, 420.0]);
+    assert_eq!(d.app().ui.focused, filmcraft_ui_egui::dock::PanelKind::Program, "premise: the monitor is in use");
+    WINDOW.with(|w| w.borrow_mut().focused = true);
+    for key in [egui::Key::ArrowLeft, egui::Key::ArrowRight] {
+        assert_key(&mut d, true, key, false);
+    }
+}
+
 /// NTMapp: a new title with its settings in Properties, and the fonts for its list, which is empty until they are found.
 fn show_a_title(d: &mut Driver) -> filmcraft_project::ClipId {
     open_demo_sequence(d);

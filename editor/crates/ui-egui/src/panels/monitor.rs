@@ -428,6 +428,8 @@ fn picture_canvas(app: &mut FilmcraftApp, ui: &mut egui::Ui, picture: PicturePas
             }
         })
         .output;
+    // NTMapp: while no control has the keys the arrows are this canvas's, which has no use for them.
+    crate::app::clicked_keys::note_canvas(&ctx, output.response.id);
     if !reference && !cinema {
         // The canvas reports every press its tool region receives as a background press; a hosted
         // Selection or Type tool lets go of the layers itself on a click on empty picture (its

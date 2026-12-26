@@ -139,7 +139,7 @@ pub(crate) fn canvas_controls(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     // NTMapp: the arrows move the selected points, or the Bézier handle clicked last; with neither they are the playhead's.
     let handle = focus::focused_rec(ui.ctx()).filter(|rec| rec.stop.id == overlay).and_then(|rec| rec.stop.part);
     let on_handle = handle.is_some_and(|part| [PartKey::new("in_handle"), PartKey::new("out_handle")].contains(&part.key));
-    app.arrow_controls.note(overlay, on_handle || !app.ui.mask_vertices.anchors.is_empty());
+    app.arrow_controls.note_unfocused(ui.ctx(), overlay, on_handle || !app.ui.mask_vertices.anchors.is_empty());
     for event in out.edit.events {
         let event = event
             .map(|paths| paths.first().and_then(|p| p.subpaths.first()).map_or(Value::Null, |sub| filmcraft_engine::masks::path_to_json(&mask_path_of(sub))));

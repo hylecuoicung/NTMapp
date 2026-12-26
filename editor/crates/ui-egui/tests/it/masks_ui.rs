@@ -5,7 +5,7 @@
 //!
 //! With `FILMCRAFT_UI_SHOTS=<dir>` the test also renders the UI with wgpu and writes PNGs there.
 
-use crate::support::{Drive, Launch, builder, demo_session, driver, reveal_in_effect_controls, save_settled_shot, with_shots};
+use crate::support::{Drive, Launch, builder, click_an_empty_place, demo_session, driver, reveal_in_effect_controls, save_settled_shot, with_shots};
 use serde_json::{Value, json};
 
 /// The key of the Effect Controls pen toggle, whose on state is the armed pen.
@@ -230,6 +230,40 @@ fn arrows_move_the_clicked_mask_point_and_not_the_playhead() {
     let after = press(&mut d, "Right");
     assert_eq!(d.app().session.playhead(), playhead + step, "after the scrub bar Right steps a frame");
     assert_eq!(after["path"], path, "and leaves the mask alone");
+}
+
+/// NTMapp: while no control has the keys the arrows of the window are the mask's too, for its selected points only: with none
+/// selected they step frames.
+#[test]
+fn arrows_move_a_selected_mask_point_while_no_control_has_the_keys() {
+    let mut d = Driver::demo();
+    let seq = d.exec("sequence.inspect", json!({}));
+    let clip = &seq["video"][0]["items"][0];
+    let (id, start, dur) = (clip["clip"].as_u64().unwrap(), clip["start"].as_i64().unwrap(), clip["duration"].as_i64().unwrap());
+    d.exec("playhead.set", json!({"time": start + dur / 2}));
+    d.exec("timeline.select", json!({"clips": [id]}));
+    d.exec("masks.add", json!({"clip": id, "effect": "opacity", "shape": "ellipse", "center": [960, 540], "size": [600, 400]}));
+    d.frames(3);
+    let step = d.app().session.sequence_rate().frame_duration();
+    let right = |d: &mut Driver| {
+        click_an_empty_place(d);
+        assert!(d.has("program.mask.vertex.1"), "premise: the mask shows");
+        let before = (d.masks()[0].clone(), d.app().session.playhead());
+        d.ok("ui.key", json!({"key": "Right"}));
+        d.frames(2);
+        (before, (d.masks()[0].clone(), d.app().session.playhead()))
+    };
+
+    let ((mask, playhead), after) = right(&mut d);
+    assert_eq!(after, (mask, playhead + step), "with no point selected Right steps a frame");
+
+    let (x, y) = d.center("program.mask.vertex.1");
+    d.ok("ui.click", json!({"x": x, "y": y}));
+    d.frames(2);
+    let ((mask, playhead), (moved, then)) = right(&mut d);
+    assert_eq!(then, playhead, "with one selected the playhead stays");
+    assert!(v0(&moved, 1).0 > v0(&mask, 1).0, "and Right moves the point: {:?}", v0(&moved, 1));
+    assert_eq!(v0(&moved, 0), v0(&mask, 0), "the other points stay");
 }
 
 /// A vertex deletion, by the overlay or by a command while other vertices are selected, must not

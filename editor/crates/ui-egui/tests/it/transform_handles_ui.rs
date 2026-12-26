@@ -8,7 +8,7 @@
 
 use std::sync::mpsc::channel;
 
-use crate::support::{Drive, demo_session, driver, save_settled_shot, start};
+use crate::support::{Drive, click_an_empty_place, demo_session, driver, save_settled_shot, start};
 use filmcraft_project::{ClipId, ParamValue};
 use filmcraft_time::Tick;
 use filmcraft_ui_egui::FilmcraftApp;
@@ -586,6 +586,22 @@ fn clear_in_effect_controls_removes_a_shown_transition() {
 /// Motion box they step frames, as in Premiere.
 #[test]
 fn arrows_move_the_transform_and_corner_pin_boxes_and_step_frames_after_the_motion_box() {
+    // with the mouse: a click by a script picks the corner as a key would, and the arrows then move the corner alone
+    right_moves_the_box_after(|d, control| {
+        let (x, y) = d.center(&format!("{control}.handle.0"));
+        d.ok("ui.click", json!({"x": x, "y": y}));
+        d.frames(2);
+    });
+}
+
+/// NTMapp: the same while no control has the keys: the box that shows gets the arrows of the window then.
+#[test]
+fn arrows_do_the_same_to_the_boxes_while_no_control_has_the_keys() {
+    right_moves_the_box_after(|d, _| click_an_empty_place(d));
+}
+
+/// Presses Right with the box of each effect shown, after a `click` that is told which box it is.
+fn right_moves_the_box_after(click: fn(&mut Driver, &str)) {
     let mut d = Driver::demo();
     let (clip, _) = d.first_clip();
     d.exec("effects.setParam", json!({"clip": clip, "effect": "motion", "param": "scale", "value": 50.0}));
@@ -598,10 +614,8 @@ fn arrows_move_the_transform_and_corner_pin_boxes_and_step_frames_after_the_moti
     {
         d.exec("effects.select", json!({"clip": clip, "effect": effect}));
         d.frames(3);
-        // with the mouse: a click by a script picks the corner as a key would, and the arrows then move the corner alone
-        let (x, y) = d.center(&format!("{control}.handle.0"));
-        d.ok("ui.click", json!({"x": x, "y": y}));
-        d.frames(2);
+        click(&mut d, control);
+        assert!(d.find(control).is_some(), "premise: the box of {effect} shows");
         let (at, playhead) = (d.point(clip, effect, param), d.app().session.playhead());
         d.ok("ui.key", json!({"key": "Right"}));
         d.frames(3);

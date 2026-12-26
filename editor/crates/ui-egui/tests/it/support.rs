@@ -349,6 +349,16 @@ pub fn pointer_drag<D: Drive>(d: &mut D, from: egui::Pos2, to: egui::Pos2, steps
     d.frames(2);
 }
 
+/// NTMapp: clicks with the mouse on an empty place of the panel Info, after which no control has the keys.
+pub fn click_an_empty_place<D: Drive>(d: &mut D) {
+    d.ok("ui.panel.show", json!({"panel": "Info"}));
+    d.frames(3);
+    let [x, y, w, h] = d.expect_rect("panel.Info");
+    d.ok("ui.click", json!({"x": x + w * 0.5, "y": y + h * 0.9}));
+    d.frames(2);
+    assert!(d.parts().0.ctx.memory(|memory| memory.focused()).is_none(), "premise: no control has the keys");
+}
+
 /// Every text shape drawn in the last frame.
 pub fn painted_texts(h: &AppHarness) -> Vec<egui::epaint::TextShape> {
     fn walk(s: &egui::Shape, out: &mut Vec<egui::epaint::TextShape>) {

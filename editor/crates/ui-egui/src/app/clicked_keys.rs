@@ -6,8 +6,10 @@
 //! there, so a clicked control's Space, and in those panels its move keys, are claimed for the commands the keymap
 //! gives them. So are the move keys of any control outside the panel in use, in another panel, in the header or between the
 //! panels: a click on a panel's tab, its shortcut and a move of it leave the keys where they were, and a click on a
-//! disabled control gives them to a gutter. Text being typed keeps its keys, and so does a control that Tab or a screen
-//! reader went to, the menu bar, and the arrows of a control that moves something with them ([`ArrowControls`]).
+//! disabled control gives them to a gutter. While no control has the keys, as after a click on an empty place, the
+//! framework gives the arrows to the first canvas of the window, a monitor's picture, which does nothing with them: those
+//! are claimed too. Text being typed keeps its keys, and so does a control that Tab or a screen reader went to, the menu
+//! bar, and the arrows of a control that moves something with them ([`ArrowControls`]).
 
 use std::sync::LazyLock;
 
@@ -16,7 +18,7 @@ use craft::font_manager::picker::FontPickerOutput;
 use craft::keymap::{Active, Chord, CommandRef, Key, Lookup, Mods};
 use craft::ui::form::SliderFieldOutput;
 use craft::ui::runtime::commands::{self, FirePhase, FireSource, Fired};
-use craft::ui::runtime::focus::{self, ActivateKeys, FocusTarget, KeepKeys, StopRec};
+use craft::ui::runtime::focus::{self, ActivateKeys, FocusTarget, KeepKeys, NudgeMods, StopRec};
 use craft::ui::runtime::keys::{self, PartRef};
 use craft::ui::runtime::overlay::{self, OpenFilter};
 use egui::accesskit::Action;
@@ -52,6 +54,21 @@ impl ArrowControls {
             self.0.remove(&id);
         }
     }
+
+    /// [`note`](Self::note) for one that moves with the arrows while no control has the keys, too.
+    pub(crate) fn note_unfocused(&mut self, ctx: &egui::Context, id: egui::Id, uses: bool) {
+        self.note(id, uses);
+        with_key_focus(ctx, |held| held.arrows_used |= uses);
+    }
+}
+
+/// Notes the canvas `id` that this pass shows, for the arrows the framework gives it while no control has the keys.
+pub(crate) fn note_canvas(ctx: &egui::Context, id: egui::Id) {
+    with_key_focus(ctx, |held| {
+        if !held.canvases.contains(&id) {
+            held.canvases.push(id);
+        }
+    });
 }
 
 /// The passes after a pick in which the framework may still give the keys back to the field of the list.
@@ -135,8 +152,14 @@ pub(crate) fn is_picked(ctx: &egui::Context, font: &FontPickerOutput) -> bool {
 struct KeyFocus {
     /// The control that had the keys.
     stop: Option<(egui::Id, Option<PartRef>)>,
-    /// The presses claimed from it.
+    /// Whom the presses are claimed from: that control, or the canvases while no control has the keys.
+    owners: Vec<egui::Id>,
+    /// The presses claimed from them.
     claimed: Vec<Chord>,
+    /// The canvases shown since that pass ([`note_canvas`]).
+    canvases: Vec<egui::Id>,
+    /// Whether something shown on them moves with the arrows while no control has the keys.
+    arrows_used: bool,
     /// Tab or a screen reader brought them there: the control keeps its keys.
     by_keys: bool,
     /// While a dialog has the keys: what `by_keys` was before it, which holds again once it gave them back.
@@ -190,6 +213,12 @@ fn key_focus(ctx: &egui::Context) -> egui::Id {
     egui::Id::unique("filmcraft.clicked_keys").with(ctx.viewport_id())
 }
 
+/// Changes the [`KeyFocus`] of the window that is drawn now.
+fn with_key_focus(ctx: &egui::Context, change: impl FnOnce(&mut KeyFocus)) {
+    let at = key_focus(ctx);
+    ctx.data_mut(|data| change(data.get_temp_mut_or_default(at)));
+}
+
 /// Whether Tab or a screen reader took the keys of this window where they are, not a click.
 fn by_keys(ctx: &egui::Context) -> bool {
     ctx.data(|data| data.get_temp::<KeyFocus>(key_focus(ctx))).is_some_and(|held| held.by_keys)
@@ -206,9 +235,8 @@ impl FilmcraftApp {
             return;
         }
         held.pass = pass;
-        let claimed = std::mem::take(&mut held.claimed);
-        if let Some((owner, _)) = held.stop {
-            while let Some((chord, place)) = keys::take_first_claimed_placed(ctx, owner, &claimed) {
+        for owner in &held.owners {
+            while let Some((chord, place)) = keys::take_first_claimed_placed(ctx, *owner, &held.claimed) {
                 self.fire_key(ctx, &chord, place);
             }
         }
@@ -216,21 +244,30 @@ impl FilmcraftApp {
         held.follow(ctx, focused.as_ref().map(|rec| (rec.stop.id, rec.stop.part)));
         // In the pass after the keys moved nobody can say in which panel they are.
         let left_behind = held.stop == before && self.left_behind(ctx);
-        if let Some(rec) = focused.filter(|rec| !held.by_keys && self.gives_up_keys(ctx, rec)) {
-            held.claimed = self.given_up(ctx, &rec, left_behind);
+        let (canvases, arrows_used) = (std::mem::take(&mut held.canvases), std::mem::take(&mut held.arrows_used));
+        (held.owners, held.claimed) = match &focused {
+            Some(rec) if !held.by_keys && self.gives_up_keys(ctx, rec) => (vec![rec.stop.id], self.given_up(ctx, rec, left_behind)),
+            None if !arrows_used && self.ui.mode == Mode::Edit && self.keys_are_free(ctx) => (canvases, self.left_to_canvas(ctx)),
+            _ => Default::default(),
+        };
+        for owner in &held.owners {
             for chord in &held.claimed {
-                keys::claim(ctx, rec.stop.id, *chord);
+                keys::claim(ctx, *owner, *chord);
             }
         }
         ctx.data_mut(|data| data.insert_temp(at, held));
     }
 
-    /// Whether the clicked control `rec` gives up keys at all: nobody types, and no dialog, menu or drag has them. An
-    /// audio effect's editor stands open while the sound plays, so its Space is the transport's.
+    /// Whether the clicked control `rec` gives up keys at all.
     fn gives_up_keys(&self, ctx: &egui::Context, rec: &StopRec) -> bool {
         let stop = &rec.stop;
-        !(stop.host || stop.text || focus::takes_letters(&stop.keys))
-            && !ctx.text_edit_focused()
+        !(stop.host || stop.text || focus::takes_letters(&stop.keys)) && self.keys_are_free(ctx)
+    }
+
+    /// Whether nobody types, and no dialog, menu or drag has the keys. An audio effect's editor stands open while the sound
+    /// plays, so its Space is the transport's.
+    fn keys_are_free(&self, ctx: &egui::Context) -> bool {
+        !ctx.text_edit_focused()
             && self.ui.gfx_edit.is_none()
             && matches!(self.ui.mode, Mode::Edit | Mode::Export)
             && !ctx.input(|input| input.pointer.any_down())
@@ -254,6 +291,12 @@ impl FilmcraftApp {
             _ => moves,
         });
         asked.filter(|chord| !keys.claims_chord(chord) && self.key_command(ctx, chord).is_some()).copied().collect()
+    }
+
+    /// The presses the framework gives a canvas while no control has the keys: the arrows, alone or with Shift.
+    fn left_to_canvas(&self, ctx: &egui::Context) -> Vec<Chord> {
+        let arrows = CHORDS.iter().filter(|chord| matches!(chord.key, Key::Left | Key::Right | Key::Up | Key::Down) && NudgeMods::STEPS.contains(chord.mods));
+        arrows.filter(|chord| self.key_command(ctx, chord).is_some()).copied().collect()
     }
 
     /// Whether the clicked control `rec` gives up the keys that move: in the Timeline, the monitors and the tools it

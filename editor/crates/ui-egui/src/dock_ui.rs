@@ -693,6 +693,11 @@ impl DockPanels<PanelKind> for FilmPanels<'_> {
         // The Timeline is FilmCraft's document view: Tab stays in egui for it; the edit chords run as commands.
         if *panel == PanelKind::Timeline {
             crate::framework::host_canvas(ui.ctx(), child.scope_id());
+            // NTMapp: while no control has the keys the arrows are this canvas's, where no monitor shows. A window of its own
+            // hands them on (`run_forwarded_keys`).
+            if window == egui::ViewportId::ROOT {
+                crate::app::clicked_keys::note_canvas(ui.ctx(), child.scope_id());
+            }
         }
         panels::show(self.app, &mut child, *panel, rect);
         // The body fills its frame; allocating it lets a floated panel take its full size.
