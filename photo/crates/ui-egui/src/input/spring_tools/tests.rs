@@ -176,6 +176,92 @@ fn the_newest_letter_wins_and_release_restores_the_original() {
     assert_eq!(h.state().ui.tool, Tool::Brush);
 }
 
+/// NTMapp: a slow frame takes in everything that happened since the last one: `events` in one frame, then the frame that
+/// runs the commands of their keys.
+fn in_one_frame(h: &mut Harness<'static, Box<PhotocraftApp>>, events: Vec<Event>) {
+    h.input_mut().events.extend(events);
+    h.run_steps(2);
+}
+
+fn letter(key: Key, pressed: bool) -> Event {
+    Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE }
+}
+
+/// `harness` with the Move tool on a layer that can be painted, and the pointer resting on it.
+fn over_a_layer() -> (Harness<'static, Box<PhotocraftApp>>, Event) {
+    let mut h = harness(Tool::Move);
+    h.state_mut().run("layer.new.layer", json!({"name": "Paint"})).unwrap();
+    h.run_steps(2);
+    move_to(&mut h, 150.0, 120.0);
+    let pos = screen(&mut h, 150.0, 120.0);
+    (h, Event::PointerButton { pos, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE })
+}
+
+/// The rest of a stroke whose press is down: a way, and the button up. Returns the tool afterwards.
+fn finish_stroke(h: &mut Harness<'static, Box<PhotocraftApp>>) -> Tool {
+    move_to(h, 180.0, 140.0);
+    move_to(h, 210.0, 150.0);
+    let p = screen(h, 210.0, 150.0);
+    button(h, p, false, Modifiers::NONE);
+    h.run_steps(3);
+    assert_eq!(h.state().ui.spring, None, "nothing is left to give back");
+    h.state().ui.tool
+}
+
+/// NTMapp: the letter was up before the canvas was pressed, however few frames there were for it: a tap.
+#[test]
+fn a_letter_let_go_before_the_press_was_tapped() {
+    // The whole tap and the press in one frame.
+    let (mut h, press) = over_a_layer();
+    in_one_frame(&mut h, vec![letter(Key::B, true), letter(Key::B, false), press]);
+    assert_eq!(h.state().ui.tool, Tool::Brush);
+    let steps = |h: &Harness<'static, Box<PhotocraftApp>>| format!("{:?}", h.state().session.active().unwrap().history.entries());
+    let tool = finish_stroke(&mut h);
+    assert_eq!(tool, Tool::Brush, "tapped, then pressed, in one frame; history {}", steps(&h));
+
+    // The letter came down in a frame of its own.
+    let (mut h, press) = over_a_layer();
+    down(&mut h, Key::B);
+    in_one_frame(&mut h, vec![letter(Key::B, false), press]);
+    assert_eq!(h.state().ui.tool, Tool::Brush);
+    let tool = finish_stroke(&mut h);
+    assert_eq!(tool, Tool::Brush, "let go, then pressed, in one frame; history {}", steps(&h));
+}
+
+/// NTMapp: a stroke that was under way when the letter came down is no use of the letter's tool.
+#[test]
+fn a_letter_tapped_during_a_stroke_was_tapped() {
+    let (mut h, press) = over_a_layer();
+    in_one_frame(&mut h, vec![press]);
+    down(&mut h, Key::B);
+    up(&mut h, Key::B);
+    assert_eq!(finish_stroke(&mut h), Tool::Brush);
+}
+
+/// NTMapp: the other order in the same few frames: the canvas was pressed while the letter was down.
+#[test]
+fn a_letter_let_go_after_the_press_was_held() {
+    // The whole hold and the press in one frame.
+    let (mut h, press) = over_a_layer();
+    in_one_frame(&mut h, vec![letter(Key::B, true), press, letter(Key::B, false)]);
+    assert_eq!(h.state().ui.tool, Tool::Brush);
+    assert_eq!(finish_stroke(&mut h), Tool::Move, "down, pressed, up, in one frame");
+
+    // The letter came down in a frame of its own.
+    let (mut h, press) = over_a_layer();
+    down(&mut h, Key::B);
+    in_one_frame(&mut h, vec![press, letter(Key::B, false)]);
+    assert_eq!(h.state().ui.tool, Tool::Brush);
+    assert_eq!(finish_stroke(&mut h), Tool::Move, "pressed, then let go, in one frame");
+
+    // The letter goes up in a frame of its own.
+    let (mut h, press) = over_a_layer();
+    in_one_frame(&mut h, vec![letter(Key::B, true), press]);
+    up(&mut h, Key::B);
+    assert_eq!(h.state().ui.tool, Tool::Brush);
+    assert_eq!(finish_stroke(&mut h), Tool::Move, "down and pressed in one frame, then up");
+}
+
 /// A tool picked another way while a letter is held (here, as the toolbar would) stands: the release
 /// doesn't take it back.
 #[test]

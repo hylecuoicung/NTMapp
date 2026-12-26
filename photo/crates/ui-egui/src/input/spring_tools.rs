@@ -1,9 +1,9 @@
 //! Spring-loaded tool keys (#2672): hold a tool's letter for a temporary tool.
 //!
 //! A tool letter switches tools when its command fires (`shortcut_dispatch::run_fired`). If the key is
-//! then held for [`SPRING_HOLD_SECS`] or longer, or the canvas is used while it is down, the switch
+//! then held for [`SPRING_HOLD_SECS`] or longer, or the canvas is pressed while it is down, the switch
 //! was only temporary: releasing the key gives back the tool in effect before the press, with its
-//! options. A quick tap with no canvas use stays a permanent switch.
+//! options. A quick tap with no press on the canvas stays a permanent switch.
 //!
 //! - ⇧+letter (cycling the group) and ⌥+letter never spring; nor do letters while typing in a
 //!   field, editing type or under a modal dialog, which never reach the tool keys.
@@ -99,11 +99,18 @@ pub fn holds(app: &PhotocraftApp, tool: Tool) -> bool {
     app.ui.tool == tool && app.ui.spring.as_ref().is_some_and(|s| s.tool == tool)
 }
 
-/// The canvas was pressed: a held letter's tool becomes temporary.
-pub fn note_canvas_press(app: &mut PhotocraftApp) {
-    if let Some(s) = app.ui.spring.as_mut().filter(|s| !s.released) {
-        s.used = true;
-    }
+/// A canvas was pressed: a held letter's tool becomes temporary, once [`tick`] knows which letters are held. `own` is
+/// the active document's canvas with no dialog over it; elsewhere only a press that begins a gesture counts.
+// NTMapp: a slow frame takes in a whole tap and the press after it. A frame's press is the last thing in it, and the
+// commands of its keys run in the next one, so a letter that came up before the press still looks held here.
+pub fn note_canvas_press(ctx: &egui::Context, own: bool) {
+    let frame = ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT);
+    ctx.data_mut(|d| d.insert_temp(last_press(), (frame, own)));
+}
+
+/// Where the latest press on a canvas is kept: the main window's frame that took it, and whether it was the `own` one.
+fn last_press() -> egui::Id {
+    egui::Id::unique("photocraft.spring_tools.last_press")
 }
 
 /// Once a pass, after the fired commands ran ([`released`] has taken the letters that came up): give the previous
@@ -119,7 +126,11 @@ pub fn tick(app: &mut PhotocraftApp, ctx: &egui::Context) {
     let in_gesture = crate::canvas::tools::in_gesture(app);
     let dragging = in_gesture || button;
     if !s.released {
-        if in_gesture {
+        // NTMapp: the letters still down now that the keys of the press's frame have run were down when it came. A drag
+        // that goes on is no sign of that: it can have begun after the letter came up, or before it went down.
+        let now = ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT);
+        let press = ctx.data(|d| d.get_temp::<(u64, bool)>(last_press()));
+        if !s.keys.is_empty() && press.is_some_and(|(at, own)| at + 1 == now && (own || in_gesture)) {
             s.used = true;
         }
         let Some(up) = s.up.filter(|_| s.keys.is_empty()) else {

@@ -436,6 +436,26 @@ fn move_tool_in_b() -> Desktop {
     desktop
 }
 
+/// NTMapp: a slow frame takes in a tool letter and a press on the canvas. In a window of its own too, their order tells
+/// whether the letter was tapped before the press or held during it.
+#[test]
+fn a_tool_letter_and_a_press_in_one_frame_of_a_floating_window() {
+    for (up_first, stays) in [(true, Tool::Brush), (false, Tool::Move)] {
+        let mut desktop = move_tool_in_b();
+        let (at, viewport) = (desktop.at(true, [150.0, 150.0]), desktop.viewport(true));
+        let letter = |pressed| Event::Key { key: egui::Key::B, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE };
+        let button = |pressed| Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+        desktop.event(true, Event::PointerMoved(at));
+        let events = if up_first { [letter(true), letter(false), button(true)] } else { [letter(true), button(true), letter(false)] };
+        desktop.host.borrow_mut().events.insert(viewport, events.to_vec());
+        desktop.steps(4);
+        assert_eq!(desktop.h.state().ui.tool, Tool::Brush, "up first {up_first}: the button is down");
+        desktop.event(true, button(false));
+        desktop.steps(3);
+        assert_eq!(desktop.h.state().ui.tool, stays, "up first {up_first}");
+    }
+}
+
 /// NTMapp: a Free Transform dragged in a window of its own goes by whole pixels as well.
 #[test]
 fn a_free_transform_in_a_floating_window_moves_by_whole_pixels() {
