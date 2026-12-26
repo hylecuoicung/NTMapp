@@ -29,6 +29,10 @@ revisions of craft-libs.
 - `src/contract/lazy.rs`, `src/runtime/lazy.rs` and `src/runtime/layout_memory.rs`, from craft-libs
   #10019: a program that reads the screen through Windows accessibility no longer closes the app
   when a panel changes.
+- `src/contract/mount.rs` and `src/contract/overlay/host.rs`, our own: Esc counts in a dialog with a window
+  of its own, and in a menu opened from a panel that floats in one, also in a frame that window draws
+  twice. The second pass, which has no input, wiped the Esc of the first. `photo/vendor/craft-ui-contract`
+  has the same patch, and Photo's tests cover it.
 
 ## When the folder can go
 
