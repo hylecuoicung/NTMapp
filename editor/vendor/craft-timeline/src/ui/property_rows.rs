@@ -21,7 +21,7 @@ use craft_ui::layout_components::Stack;
 use craft_ui::primitives::{IconSpec, Mirror, PaintShape, RectSide, RuleKind, TextRun};
 use craft_ui::runtime::env::{Env, Label, with_env};
 use craft_ui::style::{ComponentStyle, Stateful, StyleColor, StyleCx, TextLook, TypeRole, UiTokens};
-use egui::{CornerRadius, Rect, Response, Ui, Vec2, pos2, vec2};
+use egui::{CornerRadius, Id, Pos2, Rect, Response, Ui, Vec2, pos2, vec2};
 
 use super::keyframes::{KeyGroup, KeyframeId, KeyframeLane, KeyframeLaneOutput, KeyframeMark, KeyframeWords};
 use super::stack::set_event;
@@ -384,20 +384,40 @@ impl<'a> PropertyRows<'a> {
             // The controls and lanes are shown over the rows' cells, clipped to the collection.
             let previous_clip = ui.clip_rect();
             ui.set_clip_rect(previous_clip.intersect(clip));
+            let mut shown_rows: Vec<RowCells> = Vec::with_capacity(response.shown.len() + 1);
             for at in &response.shown {
                 let Some(index) = rows.iter().position(|row| row.key == at.key) else { continue };
-                let row = &rows[index];
                 let cell_of = |column: &ColumnKey| at.cells.iter().find(|(key, _)| key == column).map(|(_, rect)| *rect);
-                let (Some(list), lane) = (cell_of(&LIST), cell_of(&LANE)) else { continue };
-                lane_left = lane_left.or(lane.map(|lane| lane.left()));
+                shown_rows.extend(cell_of(&LIST).map(|list| RowCells { index, list, lane: cell_of(&LANE), away: false }));
+            }
+            // NTMapp: the row that had the keyboard in the last pass is shown just past the edge when the list scrolled it
+            // away: its field keeps the number being typed, and still enters it when the keyboard leaves.
+            let held_id = response.response.id.with("propertyRows.held");
+            let held = ui.data(|data| data.get_temp::<KeyboardRow>(held_id));
+            let held_at = held.and_then(|held| rows.iter().position(|row| row.key == held.row));
+            if let (Some(held), Some(index)) = (held, held_at)
+                && shown_rows.iter().all(|shown| shown.index != index)
+            {
+                let above = shown_rows.first().is_some_and(|first| index < first.index);
+                let cells = RowCells { index, ..held.cells }.past(clip, above);
+                shown_rows.insert(if above { 0 } else { shown_rows.len() }, cells);
+            }
+            for &RowCells { index, list, lane, away } in &shown_rows {
+                let row = &rows[index];
+                lane_left = lane_left.or(lane.filter(|_| !away).map(|lane| lane.left()));
                 let places = Places::of(list, row, &sizes, needs[index], Env::of(ui).view().direction().is_rtl());
                 show_controls(ui, row, &places, &words, &key_words, &mut |event| added.push((row.key, event)));
                 for (part, rect) in places.host_cells(row, list, lane) {
-                    Stack::new().enabled(row.enabled).show_at(ui, rect, |ui, _| cell(ui, row.key, part));
+                    // NTMapp: the cell and what the host shows in it go by the row, see `keyed`.
+                    let cell_id = ("propertyRows.cell", row.key, part as u8);
+                    Stack::new().id_salt(cell_id).enabled(row.enabled).show_at(ui, rect, |ui, _| cell(ui, row.key, part));
                 }
-                if let (RowKind::Property { .. }, Some(lane)) = (&row.kind, lane) {
+                if let (RowKind::Property { .. }, Some(lane), false) = (&row.kind, lane, away) {
                     // The lane is `<row key>.lane`; its keys sit under the row, `<row key>.keyframe.<tail>`.
-                    let lane_view = KeyframeLane::new(row.label.clone(), row.keys, selection).group(&group).enabled(row.enabled);
+                    let lane_view = KeyframeLane::new(row.label.clone(), row.keys, selection)
+                        .id_salt(("propertyRows.lane", row.key)) // NTMapp: by the row, see `keyed`
+                        .group(&group)
+                        .enabled(row.enabled);
                     let lane_view = match &row.automation_key {
                         Some(key) => lane_view.automation_key(format!("{key}.lane")).parts_key(Arc::clone(key)),
                         None => lane_view,
@@ -417,6 +437,24 @@ impl<'a> PropertyRows<'a> {
                 }
             }
             ui.set_clip_rect(previous_clip);
+            // A run that only measures shows no control, so it cannot tell which row has the keyboard.
+            if !craft_ui::runtime::measure::active(ui.ctx()) {
+                let now = ui.memory(|memory| memory.focused()).and_then(|control| {
+                    let cells = if held.is_some_and(|held| held.control == control) {
+                        shown_rows.iter().find(|shown| Some(shown.index) == held_at)
+                    } else {
+                        let at = shown_at(ui, control)?;
+                        shown_rows.iter().find(|shown| shown.holds(at))
+                    };
+                    cells.map(|&cells| KeyboardRow { control, row: rows[cells.index].key, cells })
+                });
+                ui.data_mut(|data| match now {
+                    Some(now) => {
+                        data.insert_temp(held_id, now);
+                    }
+                    None => data.remove::<KeyboardRow>(held_id),
+                });
+            }
             if let Some(marquee) = gathered.marquee.take() {
                 let resolved = group.resolve(&marquee, std::mem::take(&mut gathered.places));
                 let lane_select = gathered.keys.select.take();
@@ -445,6 +483,47 @@ impl<'a> PropertyRows<'a> {
         };
         PropertyRowsOutput { items, keys, context_opener, list_width }
     }
+}
+
+/// Where a row's two cells stand in a pass.
+#[derive(Clone, Copy)]
+struct RowCells {
+    /// The row's place in the rows.
+    index: usize,
+    list: Rect,
+    lane: Option<Rect>,
+    /// The list has scrolled the row out of view, and it is shown for the keyboard alone.
+    away: bool,
+}
+
+impl RowCells {
+    /// The cells moved just past the edge of `view`: over its top when `above`, else under its foot.
+    fn past(self, view: Rect, above: bool) -> Self {
+        let down = if above { view.top() - self.list.bottom() } else { view.bottom() - self.list.top() };
+        let moved = |cell: Rect| cell.translate(vec2(0.0, down));
+        RowCells { list: moved(self.list), lane: self.lane.map(moved), away: true, ..self }
+    }
+
+    /// Whether the point `at` lies in one of the cells.
+    fn holds(&self, at: Pos2) -> bool {
+        self.list.contains(at) || self.lane.is_some_and(|lane| lane.contains(at))
+    }
+}
+
+/// The row with the control that has the keyboard, kept for the next pass.
+#[derive(Clone, Copy)]
+struct KeyboardRow {
+    control: Id,
+    row: RowKey,
+    /// Where the row stood.
+    cells: RowCells,
+}
+
+/// The middle of `control`, when this pass has shown it on the layer of `ui`.
+fn shown_at(ui: &Ui, control: Id) -> Option<Pos2> {
+    let layer = ui.layer_id();
+    let shown = ui.ctx().viewport(|viewport| viewport.this_pass.widgets.get(control).copied());
+    shown.filter(|shown| shown.layer_id == layer).map(|shown| shown.rect.center())
 }
 
 /// The lanes' outputs of one pass, merged: the first `Some` of each field, since at most one lane holds a press.
@@ -712,7 +791,12 @@ impl Places {
 }
 
 /// `component` keyed `<row key>.<part>` when the row has an automation key.
+///
+/// NTMapp: its id is made of the row's key and the part. The controls of all rows stand side by side in one `Ui`, and
+/// only the rows in view are there: an id counted by its place among them went to the next row's control when the list
+/// scrolled, and the keyboard and a half-typed number with it.
 fn keyed<C: Props>(component: C, row: &PropertyRowInfo<'_>, part: &str) -> C {
+    let component = component.id_salt(("propertyRows.part", row.key, part));
     match &row.automation_key {
         Some(key) => component.automation_key(format!("{key}.{part}")),
         None => component,
