@@ -473,7 +473,7 @@ fn export_as_files(s: &mut Session, p: &Value) -> Result<Value> {
     let mut made_dir = false;
     let report = export_data_sets_report_with(s, p, |name, bytes| {
         if !made_dir {
-            std::fs::create_dir_all(&dir).map_err(|e| EngineError::Other(format!("mkdir `{dir}`: {e}")))?;
+            std::fs::create_dir_all(&dir).map_err(|e| EngineError::Other(format!("cannot create the folder {dir}: {e}")))?;
             made_dir = true;
         }
         crate::file_cmds::write_file(&format!("{dir}/{name}"), bytes)

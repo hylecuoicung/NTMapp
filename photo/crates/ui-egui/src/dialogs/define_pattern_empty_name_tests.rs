@@ -90,7 +90,9 @@ fn empty_or_blank_brush_preset_name_does_nothing_and_keeps_the_dialog() {
         let id = open(&mut app, "edit.defineBrushPreset");
         set_name(&mut app, id, name);
         let before = app.session.tools.presets.len();
-        assert!(crate::dialogs::testing::confirm(&mut app, id).is_err(), "{name:?}");
+        // NTMapp: the dialog says why under the name.
+        let refusal = crate::dialogs::testing::confirm(&mut app, id).unwrap_err();
+        assert!(!refusal.is_empty(), "{name:?}");
         assert!(still_open(&app, id), "{name:?}: dialog stays open");
         assert_eq!(alerts(&app), 0, "{name:?}: no alert");
         assert_eq!(app.session.tools.presets.len(), before, "{name:?}: no preset");

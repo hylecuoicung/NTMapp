@@ -49,10 +49,18 @@ pub(crate) fn waits_for_transform(app: &PhotocraftApp, source: Option<&str>) -> 
 }
 
 /// The `ParamFamily::check` of the dialog: OK is refused, and the dialog stays open, while a document source waits for
-/// the open Free Transform or no file type is ticked.
+/// the open Free Transform, a folder is missing or no file type is ticked.
 pub(crate) fn check(app: &mut PhotocraftApp, result: &ParamResult) -> Result<(), Label> {
     if waits_for_transform(app, result.fields.text("source")) {
         return Err(Label::from(tl!("Commit or cancel the transform first")));
+    }
+    // NTMapp: as Batch does, instead of closing with what the command answers a script.
+    let blank = |folder: &str| result.fields.text(folder).is_none_or(|path| path.trim().is_empty());
+    if result.fields.text("source") == Some("folder") && blank("input") {
+        return Err(Label::from(tl!("You must choose a source folder.")));
+    }
+    if blank("output") {
+        return Err(Label::from(tl!("You must choose a destination folder.")));
     }
     if FORMATS.iter().any(|format| result.fields.bool(&format!("{format}/enabled")) == Some(true)) {
         Ok(())

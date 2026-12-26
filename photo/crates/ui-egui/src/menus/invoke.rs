@@ -268,6 +268,10 @@ fn invoke_early_commands(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str,
         let committed = crate::crop_ui::apply(app);
         return Some(Ok(json!({"committed": committed})));
     }
+    // NTMapp: the engine's answer names the numbers a script passes.
+    if id == "image.crop" && params.as_object().is_none_or(serde_json::Map::is_empty) && app.session.active().is_some_and(|st| st.doc.selection.is_none()) {
+        return Some(Err(tl!("Make a selection to crop to, or use the Crop tool.").into()));
+    }
     if let Some(result) = crate::panel_docking::command(app, id, params) {
         return Some(result);
     }

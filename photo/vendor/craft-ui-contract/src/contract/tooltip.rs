@@ -189,6 +189,10 @@ pub(crate) fn run(core: &super::CxCore<'_>, input: TipIn<'_>) {
     };
     let member_pressed =
         core.member_tip.as_ref().filter(|member| part.as_ref().is_some_and(|tip| tip.part == member.part)).map(|member| member.pressed);
+    // NTMapp: a drop-down field is pressed on a part of it, and that press did not hide the tip: it came up over the
+    // list. While what a component opened is open its tip stays away, whatever opened it.
+    let opened = core.state.flags.contains(Flags::OPEN) || core.results.values().any(|result| result.flags.contains(Flags::OPEN));
+    let part_pressed = core.results.values().any(|result| result.press.phase.is_press());
     let keyboard = core.state.flags.contains(Flags::FOCUS_VISIBLE);
     let (spec, rect, hovered, subject) = match &part {
         Some(part) => (Some(part.spec), part.rect, part.hovered || keyboard, Some(part.part)),
@@ -221,7 +225,7 @@ pub(crate) fn run(core: &super::CxCore<'_>, input: TipIn<'_>) {
         spec,
         at_pointer: false,
         wants_input: hovered,
-        pressed: member_pressed.unwrap_or_else(|| core.press.phase.is_press()),
+        pressed: opened || member_pressed.unwrap_or_else(|| core.press.phase.is_press() || part_pressed),
         subject,
         describes: subject.is_none().then_some(core.id),
     };
@@ -339,7 +343,12 @@ fn show_tip(call: TipCall<'_>) {
     } else if pressed && !at_pointer {
         state.dismissed = true;
     }
-    let suppressed = pressed || state.dismissed || overlay_blocks(ctx, screen.center()) || pointer::press_captured(ctx) || drag::running(ctx);
+    let suppressed = pressed
+        || state.dismissed
+        || overlay_blocks(ctx, screen.center())
+        || hangs_open(ctx, screen)
+        || pointer::press_captured(ctx)
+        || drag::running(ctx);
     if wants {
         state.since.get_or_insert(now);
     } else {
@@ -409,6 +418,13 @@ fn overlay_motion() -> motion::MotionSpec {
 /// An open menu blocks the tooltips of what lies outside it; its own rows keep theirs.
 fn overlay_blocks(ctx: &egui::Context, at: egui::Pos2) -> bool {
     crate::runtime::overlay::class_open_away_from(ctx, OwnerClass::Menu, at)
+}
+
+/// NTMapp: whether a popup that hangs from the control at `rect` is open. A button whose popover the app opens itself (Add
+/// or generate images, in the toolbar) does not count as open, and its tip stayed over the popover.
+fn hangs_open(ctx: &egui::Context, rect: Rect) -> bool {
+    let same = |from: Rect| from.min.distance(rect.min) < 1.0 && from.max.distance(rect.max) < 1.0;
+    crate::runtime::overlay::open_popups(ctx).into_iter().any(|(_, from, _)| same(from))
 }
 
 /// The look of a tooltip card.

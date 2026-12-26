@@ -1085,6 +1085,12 @@ pub(crate) fn command_params(command: &str, fields: &DialogFields) -> Value {
         map.insert("centerX".into(), json!(x / 100.0));
         map.insert("centerY".into(), json!(y / 100.0));
     }
+    // NTMapp: until a color is picked in the image, Localized Color Clusters is the plain color range, as in Select >
+    // Color Range. The command refuses it without a place, and OK closed the dialog with that error.
+    let picked = |key: &str| map.get(key).and_then(Value::as_array).is_some_and(|points| !points.is_empty());
+    if command == rows::REPLACE_COLOR && !picked("points") && !picked("subtractPoints") {
+        map.remove("localized");
+    }
     // NTMapp: from upstream #26843.
     crate::blur_pins::sync_selected_pin_payload(command, fields, &mut map);
     if command == crate::dialogs::contact_sheet_ui::COMMAND {
@@ -1162,6 +1168,8 @@ pub(crate) fn validate_lens_blur_document(app: &PhotocraftApp, command: &str, ca
 
 /// The held-OK check: Match Color's destination and Lens Blur's depth channel document captured at open still hold.
 pub(crate) fn check(app: &mut PhotocraftApp, result: &ParamResult) -> Result<(), Label> {
+    // NTMapp: Install Plug-in without a file.
+    crate::menus::view_cmds::dialogs::chosen_check(app, result)?;
     let destination = crate::dialogs::params::captured(app, &result.key);
     let fields = fields_map(&result.fields);
     crate::dialogs::define_name::check(app, &result.key, &fields)?;

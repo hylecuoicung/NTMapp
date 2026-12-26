@@ -72,7 +72,7 @@ pub(super) fn source_folder() -> tempfile::TempDir {
 
 /// The options of the list row `key`, as their labels.
 fn labels(key: &str) -> Vec<String> {
-    let rows = super::rows(".".into());
+    let rows = super::rows(String::new(), ".");
     let row = rows.iter().find(|p| p.key == key).unwrap_or_else(|| panic!("a {key} row"));
     let ParamKind::Choice { options, .. } = &row.kind else { panic!("{key} is a list") };
     options.iter().map(|(_, label)| label.as_str().to_owned()).collect()
@@ -112,13 +112,14 @@ fn edge_lists_the_reference_entries_in_order() {
     assert_eq!(labels("edge"), ["Edge Extension", "Transparency", "Black Color", "White Color"]);
 }
 
-/// OK sends the params the form sent before the layout: the same keys.
+/// OK sends the params the form sent before the layout: the same keys. NTMapp: the source folder starts empty when no
+/// document has one.
 #[test]
 fn ok_runs_the_command_with_the_same_params() {
     let (mut h, id) = opened();
     assert_eq!(
         params(&h, id),
-        json!({"input": ".", "output": "./corrected", "format": "psd", "matchBestProfile": true, "profilePath": "", "correctDistortion": true, "correctVignette": false, "correctCA": false, "autoScale": true, "edge": "transparency"})
+        json!({"input": "", "output": "./corrected", "format": "psd", "matchBestProfile": true, "profilePath": "", "correctDistortion": true, "correctVignette": false, "correctCA": false, "autoScale": true, "edge": "transparency"})
     );
     let sources = source_folder();
     let results = tempfile::tempdir().unwrap();

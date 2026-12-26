@@ -15,8 +15,8 @@ fn blank(fields: &Map<String, Value>) -> bool {
     fields.get("name").is_none_or(|n| n.as_str().is_none_or(|s| s.trim().is_empty()))
 }
 
-/// The held-OK check: an empty or blank name keeps the dialog open. Pattern says why in an alert;
-/// Brush Preset does nothing visible (its OK stays drawn enabled).
+/// The held-OK check: an empty or blank name keeps the dialog open. Pattern says why in an alert.
+/// NTMapp: Brush Preset says why under the name; OK did nothing that a person could see.
 pub(crate) fn check(app: &mut PhotocraftApp, command: &str, fields: &Map<String, Value>) -> Result<(), Label> {
     if !matches!(command, PATTERN | BRUSH_PRESET) || !blank(fields) {
         return Ok(());
@@ -26,5 +26,5 @@ pub(crate) fn check(app: &mut PhotocraftApp, command: &str, fields: &Map<String,
         super::alerts::show(app, Alert::new(tl!("Pattern Name"), message.clone()));
         return Err(Label::from(message));
     }
-    Err(Label::from(String::new()))
+    Err(Label::from(tl!("You must name the brush.")))
 }

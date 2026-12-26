@@ -26,7 +26,7 @@ use crate::pickers::{FaceKind, SelectFace};
 use crate::popover::Popover;
 use crate::primitives::FacePaint;
 use crate::runtime::env::{Env, EnvView, Label};
-use crate::runtime::focus::Initial;
+use crate::runtime::focus::{ActivateKeys, Initial, KeyUse};
 use crate::runtime::memory::StageAccess;
 use crate::runtime::overlay::CloseReason;
 use crate::style::{ComponentStyle, FocusLook, StyleCx, SurfaceLook, UiTokens};
@@ -128,7 +128,7 @@ impl<K: Value> Outcome for PresetPickerOutput<K> {
     }
 }
 
-/// A field that shows the current preset and opens its presets. A click, Enter, Space or Alt+Down opens the popover
+/// A field that shows the current preset and opens its presets. A click, Space or Alt+Down opens the popover
 /// with the browser; a click or Enter picks a preset and closes, and Escape closes and keeps the value.
 ///
 /// - **Value.** The binding holds the picked preset's key, or none while the value is no preset of `rows`; the field
@@ -672,7 +672,7 @@ struct PickerFace<'a, K: Value + Eq + Hash + 'static> {
 #[derive(Debug)]
 struct FaceOutput<K> {
     edit: EditResponse<Option<K>>,
-    /// A click on the face, Enter or Space toggles the popover; Alt+Down opens it.
+    /// A click on the face or Space toggles the popover; Alt+Down opens it.
     toggle: bool,
     edit_requested: bool,
 }
@@ -766,6 +766,9 @@ impl<K: Value + Eq + Hash + 'static> PickerFace<'_, K> {
 
 impl<K: Value + Eq + Hash + 'static> Component for PickerFace<'_, K> {
     const ROLE: Role = Role::COMBO_BOX;
+    // NTMapp: Space alone, so that Enter after a pick is the dialog's, as after a pick from a drop-down list. It opened
+    // the presets again.
+    const KEYS: KeyUse = KeyUse::of(Self::INPUT).with_activate(ActivateKeys::Space);
     type Style = PresetPickerStyle;
     type Output = FaceOutput<K>;
 
@@ -811,7 +814,7 @@ impl<K: Value + Eq + Hash + 'static> Component for PickerFace<'_, K> {
         cx.part(FACE, rect)
             .sense(Sense::CLICK | Sense::HOVER | Sense::TAKE_FOCUS)
             .priority(HitPriority::new(HitLevel::Body, 0))
-            .pointer_only("Enter, Space and Alt+Down open the presets");
+            .pointer_only("Space and Alt+Down open the presets");
         if self.edit_face {
             let (thumb, _) = cx.flow.take_start(cx.content_rect.height());
             cx.part(THUMB, thumb)
@@ -825,7 +828,7 @@ impl<K: Value + Eq + Hash + 'static> Component for PickerFace<'_, K> {
         Some(self.value.reborrow())
     }
 
-    /// A click on the face, Enter and Space toggle the popover; Alt+Down opens it.
+    /// A click on the face and Space toggle the popover; Alt+Down opens it.
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
         let clicked = matches!(cx.part(FACE).press.phase, PressPhase::Release { click: true, .. });
         let keyed = cx.activation().is_some_and(|activation| activation.by_key);

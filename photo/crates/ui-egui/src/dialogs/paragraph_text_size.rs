@@ -24,6 +24,7 @@
 
 use craft::ui::dialog::DialogId;
 use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, Param, ParamDialog, ParamResult};
+use craft::ui::runtime::env::Label;
 use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
@@ -81,6 +82,16 @@ fn open_with(app: &mut PhotocraftApp, at: [f64; 2], w: f64, h: f64, centred: boo
     });
     let fields = DialogFields::from_pairs([(WIDTH, FieldValue::Number(w)), (HEIGHT, FieldValue::Number(h))]);
     params::open_param_unsaved(app, KEY, fields, captured, build(w, h))
+}
+
+/// NTMapp: OK on a box without a width or a height says so under the rows and leaves the dialog open. It closed, and the
+/// status bar showed what the command answers a script.
+pub fn check(_app: &mut PhotocraftApp, result: &ParamResult) -> Result<(), Label> {
+    if [WIDTH, HEIGHT].iter().all(|field| result.fields.number(field).is_some_and(|length| length > 0.0)) {
+        Ok(())
+    } else {
+        Err(Label::from(tl!("Width and Height must be greater than 0.")))
+    }
 }
 
 /// OK: create the paragraph text the dialog sized, the same layer a plain drag of the same box

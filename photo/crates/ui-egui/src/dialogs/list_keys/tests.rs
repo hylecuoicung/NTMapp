@@ -80,6 +80,26 @@ fn enter_confirms_after_a_pick_from_a_drop_down_list() {
     assert_eq!(steps(&h), before + 1, "and the filter ran");
 }
 
+/// NTMapp: so did a pick from the presets of Gradient Map. They are the library's preset field, which the pattern and brush
+/// presets of other dialogs open from, too.
+#[test]
+fn enter_confirms_after_a_pick_from_the_presets() {
+    let mut h = app();
+    let before = steps(&h);
+    ask(&mut h, "image.adjustments.gradientMap");
+    let field = h.query_all_by_role(Role::ComboBox).find(|field| field.accesskit_node().label().is_some_and(|label| label.starts_with("Preset")));
+    field.expect("the presets").click();
+    h.run_steps(4);
+    assert_eq!(lists_open(&h), 1, "a click opens the presets");
+    h.query_all_by_label("Foreground to Background").last().expect("the preset").click();
+    h.run_steps(4);
+    assert!(h.state().dialog_open() && lists_open(&h) == 0, "a pick closes the presets and not the dialog");
+    press(&mut h, Key::Enter);
+    assert_eq!(lists_open(&h), 0, "Enter opens no presets");
+    assert!(!h.state().dialog_open(), "Enter confirms");
+    assert_eq!(steps(&h), before + 1, "and the adjustment ran");
+}
+
 /// An open list keeps its keys: Enter picks the row the keyboard is on, and the next Enter confirms.
 #[test]
 fn enter_in_an_open_list_picks_a_row_and_the_dialog_stays() {

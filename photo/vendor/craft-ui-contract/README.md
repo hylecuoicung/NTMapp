@@ -52,6 +52,8 @@ revisions of craft-libs.
   the Esc of the first. `../craft-ui-panels` has the same fix for the dialog's buttons and Enter.
 - `src/contract/overlay/host.rs`, our own: the same for Esc in a menu opened from a panel that floats in a
   window of its own. A menu taller than the screen draws every frame twice while it scrolls by itself.
+- `src/contract/tooltip.rs`, our own: the tip of a drop-down field or of a button with a popover no longer
+  comes up over the open list or popover.
 
 ## When the folder can go
 

@@ -106,6 +106,21 @@ fn escape_drops_a_drawn_frame_while_a_bar_control_has_the_keyboard() {
     assert_eq!(size(&h), CANVAS);
 }
 
+/// Keyboard Shortcuts is none of the dialogs the framework counts. With the keyboard on one of its controls, here the tab
+/// that was clicked, Enter is still its own: OK.
+#[test]
+fn enter_in_keyboard_shortcuts_crops_nothing_behind_it() {
+    let mut h = app();
+    draw(&mut h);
+    crate::prefs_ui::open_shortcuts(h.state_mut(), 0);
+    h.run_steps(4);
+    h.get_by_role_and_label(egui::accesskit::Role::Tab, "Menus").click();
+    h.run_steps(4);
+    press(&mut h, Key::Enter);
+    assert_eq!(size(&h), CANVAS, "Enter cropped the picture behind the dialog");
+    assert!(!crate::prefs_ui::shortcuts_open(h.state()), "Enter is OK");
+}
+
 /// An open list keeps its keys: Enter picks the row the keyboard is on and crops nothing.
 #[test]
 fn enter_in_the_open_list_picks_a_row() {

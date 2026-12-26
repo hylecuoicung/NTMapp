@@ -82,6 +82,9 @@ fn background_blocks(id: &str, has_selection: bool) -> bool {
             // The Background can't go into a group (#12866, measured on the canvas menu).
             | "layer.new.groupFromLayers"
             | "layer.lockLayers"
+            // NTMapp: the Layers panel opens no name field on the Background, so this did nothing. "Layer from
+            // Background…" asks for a name.
+            | "layer.renameLayer"
             | "layer.maskAllObjects"
             | "edit.puppetWarp"
             | "edit.perspectiveWarp"
@@ -91,9 +94,10 @@ fn background_blocks(id: &str, has_selection: bool) -> bool {
 /// Commands that only apply to some layer kinds.
 fn kind_blocks(id: &str, l: &Layer) -> bool {
     let c = &l.content;
+    // NTMapp: `type.rasterize` and `shape.rasterize`, the engine's own rows in the same menu, were on for every layer.
     match id {
-        "layer.rasterize.type" | "layer.rasterize.rasterizeType" => !matches!(c, LayerContent::Text(_)),
-        "layer.rasterize.shape" | "layer.rasterize.rasterizeShape" => !matches!(c, LayerContent::Shape(_)),
+        "layer.rasterize.type" | "layer.rasterize.rasterizeType" | "type.rasterize" => !matches!(c, LayerContent::Text(_)),
+        "layer.rasterize.shape" | "layer.rasterize.rasterizeShape" | "shape.rasterize" => !matches!(c, LayerContent::Shape(_)),
         "layer.rasterize.fillContent" => !matches!(c, LayerContent::Fill(_)),
         "layer.rasterize.smartObject" => !matches!(c, LayerContent::Smart(_)),
         "layer.rasterize.vectorMask" => l.vector_mask.is_none(),
@@ -470,6 +474,7 @@ mod tests {
                     ("layer.rasterize.layer", true),
                     ("layer.combineShapes.unite", true),
                     ("layer.delete.hiddenLayers", true),
+                    ("layer.renameLayer", true),
                     ("layer.layerStyle.globalLight", false), // no Background rule of its own; the engine greys it (#14681)
                 ],
             ),
@@ -501,7 +506,10 @@ mod tests {
                     ("layer.mergeDown", false),
                     ("edit.freeTransform", false),
                     ("layer.flattenImage", false),
+                    ("layer.renameLayer", false),
                     ("layer.rasterize.type", true),
+                    ("type.rasterize", true),
+                    ("shape.rasterize", true),
                     ("layer.layerStyle.copyLayerStyle", true),
                 ],
             ),

@@ -41,7 +41,7 @@ impl CanvasKeys {
 
 /// Before the frame reads its input.
 pub(crate) fn before_input(app: &mut PhotocraftApp, ctx: &egui::Context, raw: &egui::RawInput) {
-    let under_dialog = app.dialog_open();
+    let under_dialog = crate::crop_ui::enter::under_dialog(app);
     let popups = overlay::open_popups(ctx);
     // The Alt of an Alt+Tab is no lone Alt: it goes up as the window loses the keyboard, or is still down as the window
     // gets it back, and the Tab never came here.
@@ -99,7 +99,7 @@ pub(crate) fn before_input(app: &mut PhotocraftApp, ctx: &egui::Context, raw: &e
 /// Whether the press at `at` left the keyboard on a control outside the picture, with no typing or choosing under way.
 fn left_on_a_control(app: &PhotocraftApp, ctx: &egui::Context, at: Pos2) -> bool {
     let Some(idx) = app.session.active_index() else { return false };
-    if app.ui.chrome.home.is_some() || app.dialog_open() || app.ui.text_edit.is_some() || ctx.text_edit_focused() {
+    if app.ui.chrome.home.is_some() || crate::crop_ui::enter::under_dialog(app) || app.ui.text_edit.is_some() || ctx.text_edit_focused() {
         return false;
     }
     if app.ui.canvas_tool_menu.is_some() || !overlay::open_popups(ctx).is_empty() || !focus::has_any(ctx) {

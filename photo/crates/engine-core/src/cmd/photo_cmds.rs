@@ -367,7 +367,10 @@ fn load_sources(s: &Session, p: &Value, cmd: &str, budget: Option<usize>) -> Res
         src.add(&mut load, name, &doc, encoded, cmd)?;
     }
     if src.out.is_empty() {
-        return Err(bad(cmd, "pass \"paths\" (files or a folder) or \"useOpenDocuments\": true"));
+        // NTMapp: the dialogs always name a folder, and people read this.
+        let folder = p.get("paths").or_else(|| p.get("input")).and_then(Value::as_str).is_some_and(|dir| !dir.trim().is_empty());
+        let why = if folder { "there are no images in this folder" } else { "pass \"paths\" (files or a folder) or \"useOpenDocuments\": true" };
+        return Err(bad(cmd, why));
     }
     let Some(fmt) = src.fmt else { return Err(bad(cmd, "no readable image sources")) };
     Ok((src.out, fmt, src.icc))

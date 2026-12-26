@@ -111,6 +111,20 @@ fn with_a_mode_picked() -> App {
     h
 }
 
+/// Keyboard Shortcuts is none of the dialogs the framework counts. After a click in it the arrows are still its own.
+#[test]
+fn arrows_in_keyboard_shortcuts_leave_the_layer_behind_it_alone() {
+    let mut h = harness();
+    let before = layer_left(&h);
+    crate::prefs_ui::open_shortcuts(h.state_mut(), 0);
+    h.run_steps(4);
+    let tab = h.get_by_role_and_label(egui::accesskit::Role::Tab, "Menus").rect().center();
+    click(&mut h, tab);
+    h.key_press(Key::ArrowRight);
+    h.run_steps(3);
+    assert_eq!(layer_left(&h), before, "the arrow moved the layer behind the dialog");
+}
+
 /// The window loses the keyboard to another program, or gets it back, in one batch with `events`.
 fn window_focused(h: &mut App, focused: bool, events: &[Event]) {
     h.input_mut().events.extend(events.iter().cloned());

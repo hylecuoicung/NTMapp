@@ -5,6 +5,23 @@ fn lang(code: &str) -> Lang {
     Lang::from_code(code).unwrap_or_else(|| panic!("{code} registered and embedded"))
 }
 
+/// A refusal of the engine is shown without the command's id, also inside another sentence; other messages stay as they
+/// are.
+#[test]
+fn a_refusal_is_shown_without_the_command() {
+    let refused = |cmd: &str, msg: &str| photocraft_engine::EngineError::BadParams { cmd: cmd.into(), msg: msg.into() }.to_string();
+    let disabled = photocraft_engine::EngineError::Disabled("file.save".into(), "no document is open".into()).to_string();
+    for (text, shown) in [
+        (refused("file.new", "the image is too large"), "The image is too large"),
+        (format!("Save failed: {}", refused("file.save", "no such folder")), "Save failed: no such folder"),
+        (disabled, "No document is open"),
+        ("Saved a.psd".to_owned(), "Saved a.psd"),
+    ] {
+        assert_eq!(for_people(&text), shown, "{text}");
+        assert!(!named(&text).contains("file."), "{text}");
+    }
+}
+
 #[test]
 fn hindi_tags_resolve() {
     if !needs_catalogs() {

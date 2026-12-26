@@ -13,8 +13,9 @@ use craft::draw::ui::slice::{
 use craft::theme::Srgba;
 use craft::ui::canvas::ToolHostResponse;
 use craft::ui::contract::Show as _;
-use craft::ui::dialog::{DialogId, DialogResult, StackDialog as _};
+use craft::ui::dialog::{DialogId, DialogResult, HoldsOk as _, StackDialog as _};
 use craft::ui::runtime::commands::{CommandRef, CommandSet as _, CommandState};
+use craft::ui::runtime::env::Label;
 use photocraft_doc::SliceOrigin;
 use photocraft_doc::slices::{self, ResolvedSlice};
 use serde::{Deserialize, Serialize};
@@ -410,7 +411,7 @@ pub(crate) fn open_options(app: &mut PhotocraftApp) -> Result<DialogId, String> 
 /// Opens Divide Slice for the selected slice. A refusal is the `Err` text.
 pub(crate) fn open_divide(app: &mut PhotocraftApp) -> Result<DialogId, String> {
     let target = selected_target(app).ok_or("select a slice first")?;
-    let id = app.framework.dialogs.open(DivideSlicesDialog::new(DivideSlices::new(Some(DivideBy::Count(2)), None)));
+    let id = app.framework.dialogs.open(DivideSlicesDialog::new(DivideSlices::new(Some(DivideBy::Count(2)), None)).held_ok());
     app.ui.slices.divide = Some((id, target));
     Ok(id)
 }
@@ -468,8 +469,42 @@ fn take_options(app: &mut PhotocraftApp) {
     }
 }
 
+/// NTMapp: whether the slice can be cut so, or what OK says under the rows. The dialog closed on a division the slice
+/// cannot take, and the status bar showed what the command answers a script.
+fn divisible(app: &PhotocraftApp, target: SliceTarget, divide: DivideSlices) -> Result<(), Label> {
+    let rect = match target {
+        SliceTarget::Stored(id) => app.session.active().and_then(|st| st.doc.slices.get(id)).map(|slice| slice.rect),
+        SliceTarget::Auto(n) => resolved(app, n).map(|slice| slice.rect),
+    };
+    // The command says that the slice is gone.
+    let Some(rect) = rect else { return Ok(()) };
+    let parts = |by: Option<DivideBy>, length: u32| match by {
+        Some(DivideBy::Count(n)) => i64::from(n),
+        Some(DivideBy::Size(px)) => (f64::from(length) / px.round().max(1.0)).ceil() as i64,
+        _ => 1,
+    };
+    let (rows, columns) = (parts(divide.rows, rect.height()), parts(divide.columns, rect.width()));
+    let most = i64::from(photocraft_engine::slice_cmds::MAX_DIVIDE_PARTS);
+    let refusal = if rows * columns < 2 {
+        tl!("Divide the slice into two or more parts.").to_owned()
+    } else if rows > i64::from(rect.height()) || columns > i64::from(rect.width()) {
+        tl!("The slice is too small to divide that many times.").to_owned()
+    } else if rows * columns > most {
+        tl!("A slice can be divided into {count} parts at most.").replace("{count}", &most.to_string())
+    } else {
+        return Ok(());
+    };
+    Err(Label::from(refusal))
+}
+
 fn take_divide(app: &mut PhotocraftApp) {
     let Some((id, target)) = app.ui.slices.divide else { return };
+    if let Some(divide) = app.framework.dialogs.get_mut_by_id::<DivideSlicesDialog>(id).and_then(|dialog| dialog.take_ok()) {
+        let judged = divisible(app, target, divide);
+        if let Some(dialog) = app.framework.dialogs.get_mut_by_id::<DivideSlicesDialog>(id) {
+            dialog.answer_ok(judged);
+        }
+    }
     match app.framework.dialogs.take_by_id::<DivideSlicesDialog>(id) {
         Some(DialogResult::Ok(divide)) => {
             app.ui.slices.divide = None;

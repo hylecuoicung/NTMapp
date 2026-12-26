@@ -299,6 +299,9 @@ fn open_exr_parts(app: &mut PhotocraftApp, path: &str) -> Result<Value, String> 
 pub(super) fn params_for(app: &mut PhotocraftApp, id: &str) -> Option<(Vec<Param>, DialogFields)> {
     let doc = app.session.active().map(|d| (d.doc.size.width, d.doc.size.height, d.doc.name.clone()));
     let dir = crate::dialogs::file_forms::default_dir(app);
+    // NTMapp: photos are read from the document's own folder or from the one a person picks, and not from wherever the
+    // app was started or from all their pictures.
+    let photos = crate::dialogs::file_forms::own_dir(app).unwrap_or_default();
     let plain = |rows: Vec<Param>| Some((rows, DialogFields::new()));
     match id {
         "layer.videoLayers.interpretFootage" => {
@@ -457,25 +460,18 @@ pub(super) fn params_for(app: &mut PhotocraftApp, id: &str) -> Option<(Vec<Param
             let base = stem(&name);
             // A selected adjustment is a common use case, but existing no-selection exports
             // continue to bake the entire visible stack. The scope remains explicit in the UI.
-            let selected_adjustments = app.session.active().is_some_and(|st| {
-                let chosen = st.selected_layers();
-                !chosen.is_empty()
-                    && chosen.iter().all(|id| {
-                        st.doc.layers.iter().any(|root| root.id == *id)
-                            && st.doc.layer(*id).is_some_and(|layer| layer.visible && matches!(layer.content, photocraft_doc::LayerContent::Adjustment(_)))
-                    })
-            });
-            let scope = if selected_adjustments { "selected" } else { "all" };
+            let scope = if adjustments_selected(app) { "selected" } else { "all" };
             plain(vec![
                 Param::new("path", tl!("File"), ParamKind::text(format!("{dir}/{base}.cube"))),
-                Param::new("size", tl!("Grid Size"), ParamKind::int(Some(2), Some(256), 33)),
+                // NTMapp: the field took grids the command refuses.
+                Param::new("size", tl!("Grid Size"), ParamKind::int(Some(2), Some(craft::cms::lutfile::MAX_SIZE as i64), 33)),
                 Param::new("title", tl!("Title"), ParamKind::text(base)),
                 choice("scope", tl!("Scope"), opts(&[("all", tl!("All Visible Layers")), ("selected", tl!("Selected Adjustments"))]), scope),
             ])
         }
         // Photography automation (photo_cmds / lens_cmds): a folder (or the open documents).
         "file.automate.photomerge" => plain(vec![
-            folder("paths", tl!("Source Folder"), dir),
+            folder("paths", tl!("Source Folder"), photos),
             Param::new("useOpenDocuments", tl!("Use Open Documents"), ParamKind::bool(false)),
             choice(
                 "layout",
@@ -496,7 +492,7 @@ pub(super) fn params_for(app: &mut PhotocraftApp, id: &str) -> Option<(Vec<Param
             Param::new("contentAwareFill", tl!("Content-Aware Fill Transparent Areas"), ParamKind::bool(false)),
         ]),
         "file.automate.mergeToHdrPro" => plain(vec![
-            folder("paths", tl!("Source Folder"), dir),
+            folder("paths", tl!("Source Folder"), photos),
             Param::new("useOpenDocuments", tl!("Use Open Documents"), ParamKind::bool(false)),
             Param::new("align", tl!("Attempt to Automatically Align Source Images"), ParamKind::bool(true)),
             Param::new("removeGhosts", tl!("Remove Ghosts"), ParamKind::bool(false)),
@@ -519,7 +515,7 @@ pub(super) fn params_for(app: &mut PhotocraftApp, id: &str) -> Option<(Vec<Param
             Param::new("detail", tl!("Detail"), ParamKind::number(None, None, 30.0, 1.0, 0)),
             Param::new("saturation", tl!("Saturation"), ParamKind::number(None, None, 20.0, 1.0, 0)),
         ]),
-        crate::dialogs::lens_batch_ui::COMMAND => plain(crate::dialogs::lens_batch_ui::rows(dir.clone())),
+        crate::dialogs::lens_batch_ui::COMMAND => plain(crate::dialogs::lens_batch_ui::rows(photos, &dir)),
         "file.scripts.imageProcessor" => plain(vec![
             choice(
                 "source",
@@ -527,7 +523,7 @@ pub(super) fn params_for(app: &mut PhotocraftApp, id: &str) -> Option<(Vec<Param
                 opts(&[("current", tl!("Current document")), ("open", tl!("All open documents")), ("folder", tl!("Folder"))]),
                 if doc.is_some() { "current" } else { "folder" },
             ),
-            folder("input", tl!("Input Folder"), dir.clone()).visible_when("source", "folder"),
+            folder("input", tl!("Input Folder"), photos).visible_when("source", "folder"),
             Param::new("includeSubfolders", tl!("Include All Subfolders"), ParamKind::bool(false)).visible_when("source", "folder"),
             folder("output", tl!("Output Folder"), format!("{dir}/processed")),
             Param::section(tl!("File Type")),
@@ -553,6 +549,18 @@ pub(super) fn params_for(app: &mut PhotocraftApp, id: &str) -> Option<(Vec<Param
         "select.saveSelection" | "select.loadSelection" | "image.applyImage" | "image.calculations" => channel_form(app, id),
         _ => None,
     }
+}
+
+/// Is every selected layer one that a lookup table can hold: a visible adjustment outside of groups?
+fn adjustments_selected(app: &PhotocraftApp) -> bool {
+    app.session.active().is_some_and(|st| {
+        let chosen = st.selected_layers();
+        !chosen.is_empty()
+            && chosen.iter().all(|id| {
+                st.doc.layers.iter().any(|root| root.id == *id)
+                    && st.doc.layer(*id).is_some_and(|layer| layer.visible && matches!(layer.content, photocraft_doc::LayerContent::Adjustment(_)))
+            })
+    })
 }
 
 /// File › Automate › Batch…: the selected action and its set, and where the files come from and go.
@@ -601,7 +609,7 @@ fn batch_form(app: &PhotocraftApp, dir: &str, recorded: Option<&Value>) -> Optio
     rows.extend([
         choice("action", tl!("Action"), named(&names), &name),
         choice("source", tl!("Source"), opts(&[("folder", tl!("Folder")), ("open", tl!("Opened Files"))]), "folder"),
-        folder("input", tl!("Input Folder"), dir),
+        folder("input", tl!("Input Folder"), crate::dialogs::file_forms::own_dir(app).unwrap_or_default()),
         Param::new("includeSubfolders", tl!("Include All Subfolders"), ParamKind::bool(false)),
         folder("output", tl!("Output Folder"), format!("{dir}/batch")),
         choice(
@@ -1417,6 +1425,34 @@ pub(crate) fn comps_destination_check(app: &mut PhotocraftApp, result: &ParamRes
     Err(Label::from(message))
 }
 
+/// NTMapp: OK on a form without the folder or the file it needs says so under the rows and leaves the form open, as
+/// Batch's does. The form closed, and the status bar showed what the command answers a script.
+pub(crate) fn chosen_check(app: &mut PhotocraftApp, result: &ParamResult) -> Result<(), Label> {
+    let fields = &result.fields;
+    let empty = |field: &str| !batch_folder_chosen(fields.text(field));
+    let missing = match result.key.as_str() {
+        "file.automate.photomerge" | "file.automate.mergeToHdrPro" if empty("paths") && fields.bool("useOpenDocuments") != Some(true) => {
+            tl!("You must choose a source folder, or turn on Use Open Documents.")
+        }
+        crate::dialogs::lens_batch_ui::COMMAND if empty("input") => tl!("You must choose a source folder."),
+        crate::dialogs::lens_batch_ui::COMMAND if empty("output") => tl!("You must choose a destination folder."),
+        crate::dialogs::lens_batch_ui::COMMAND if fields.bool("matchBestProfile") == Some(false) && empty("profilePath") => {
+            tl!("You must choose a lens profile, or turn on Match Best Profile.")
+        }
+        "file.export.layersToFiles" | "file.export.artboardsToFiles" | "file.export.artboardsToPdf" | "file.package" if empty("dir") => {
+            tl!("You must choose a destination folder.")
+        }
+        "file.export.colorLookupTables" | "file.automate.createDroplet" if empty("path") => tl!("You must name the file."),
+        "file.export.colorLookupTables" if fields.text("scope") == Some("selected") && !adjustments_selected(app) => {
+            tl!("Select visible adjustment layers outside of groups, or choose All Visible Layers.")
+        }
+        "plugin.install" if empty("path") => tl!("You must choose a file."),
+        "file.automate.createDroplet" if fields.text("destination") == Some("folder") && empty("output") => tl!("You must choose a destination folder."),
+        _ => return Ok(()),
+    };
+    Err(Label::from(missing))
+}
+
 /// File › Export › Data Sets as Files (#13767).
 pub(crate) const DATA_SETS: &str = "file.export.dataSetsAsFiles";
 
@@ -1754,6 +1790,13 @@ pub(super) fn front(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, para
                 })
             }))
         }
+        // NTMapp: from the menu it asks for the file. It only answered that it needs a `path`.
+        "edit.presets.migratePresets" => Some(app.pick_file_bytes_filtered(&["json"], |app, path, _| {
+            let value = app.run("edit.presets.migratePresets", json!({"path": path}))?;
+            app.ui.status = tl!("New preset groups: {count}").replace("{count}", &value["migrated"].as_u64().unwrap_or(0).to_string());
+            app.ui.status_error = false;
+            Ok(value)
+        })),
         "view.newGuideLayout" => Some(crate::guide_layout_ui::open(app).map(opened).ok_or_else(|| "no document".into())),
         "type.warpText" => Some(crate::dialogs::open_command_dialog(app, id, label).map(opened)),
         "file.scripts.loadFilesIntoStack" => Some(Ok(json!({"dialog": crate::stack_dialog::open(app).value().to_string()}))),

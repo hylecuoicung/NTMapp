@@ -292,6 +292,7 @@ fn wraps(id: &str) -> bool {
             | "layer.videoLayers.newVideoLayerFromFile"
             | "layer.videoLayers.replaceFootage"
             | "layer.videoLayers.interpretFootage"
+            | "edit.presets.migratePresets"
     )
 }
 

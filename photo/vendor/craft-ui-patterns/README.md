@@ -25,10 +25,12 @@ excluded from the workspace.
   for Web's zoom field shows the scale of the fitted picture. It said 0.01 %, so that − was grey and +
   made the picture a dot. On a small screen the previews and the line with the file's size stay in view
   while the settings scroll.
+- `src/patterns/presets/picker.rs`, our own: Enter after a pick from a field with presets (the gradients
+  of Gradient Map) confirms the dialog. It opened the presets again; Space and Alt+Down still do.
 
 ## When the folder can go
 
-When photo's craft-libs revision has the patch above: remove the `[patch]` entry from
+When photo's craft-libs revision has the patches above: remove the `[patch]` entry from
 `photo/Cargo.toml`, remove this folder, and let Cargo update `Cargo.lock`. When the revision moves
-earlier than that, copy `src/` from the new revision, put the patch back in, and move the revision in
+earlier than that, copy `src/` from the new revision, put the patches back in, and move the revision in
 `Cargo.toml` here with it: two revisions of craft-libs in one build do not fit together.

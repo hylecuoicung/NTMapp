@@ -870,6 +870,8 @@ pub(crate) fn row_menu_rows(app: &PhotocraftApp, tree: &PhotoLayers, target: &Me
     let has_selection = tree.doc().selection.is_some();
     let short_background = matches!(menu_kind(tree, target), MenuKind::Layer(id)
         if crate::layer_menu_ui::short_background_menu(tree.doc().mode, tree.doc().is_background(id), target.on_selection));
+    // NTMapp: no name field opens on the Background's row (`renamable`), so its Rename Layer… did nothing.
+    let renames = !matches!(menu_kind(tree, target), MenuKind::Layer(id) if tree.doc().is_background(id));
     let commands = |entries: Vec<crate::layer_menu_ui::Entry>, on_set: bool, name_layer: Option<&Layer>| -> Vec<Entry<String>> {
         let mut out: Vec<Entry<String>> = Vec::new();
         for e in entries {
@@ -882,7 +884,7 @@ pub(crate) fn row_menu_rows(app: &PhotocraftApp, tree: &PhotoLayers, target: &Me
                 Some((label, id)) => {
                     // The panel's own entries of the group menus.
                     let panel = match id {
-                        RENAME => Some(true),
+                        RENAME => Some(renames),
                         COLLAPSE_ALL => Some(app.session.is_enabled("layer.setExpanded")),
                         LAYER_CLEANUP => Some(false),
                         EFFECTS_TOGGLE => Some(app.session.is_enabled("layer.setEffectsVisible")),
@@ -1058,7 +1060,7 @@ pub(crate) fn row_menu_rows(app: &PhotocraftApp, tree: &PhotoLayers, target: &Me
             if !short_background && !out.iter().any(|entry| entry.value().is_some_and(|v| v == RENAME)) {
                 let at =
                     out.iter().position(|entry| entry.value().is_some_and(|value| value == "layer.selectLinkedLayers")).map_or(out.len(), |index| index + 1);
-                out.insert(at, Entry::new(RENAME.to_string(), tl!("Rename Layer…").to_string()));
+                out.insert(at, Entry::new(RENAME.to_string(), tl!("Rename Layer…").to_string()).enabled(renames));
             }
             let clipping_mask =
                 out.iter().position(|entry| matches!(entry.value().map(String::as_str), Some("layer.createClippingMask" | "layer.releaseClippingMask")));

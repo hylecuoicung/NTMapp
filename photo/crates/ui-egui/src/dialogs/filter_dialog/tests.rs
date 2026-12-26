@@ -1837,6 +1837,22 @@ fn replace_color_closes_at_one_escape_with_its_dropper_armed() {
     }
 }
 
+/// NTMapp: Escape in the Color Picker of one of its swatches closes the picker alone.
+#[test]
+fn replace_color_stays_open_at_an_escape_in_its_color_picker() {
+    let mut s = photocraft_engine::Session::new();
+    s.execute("file.new", json!({"width": 16, "height": 16})).unwrap();
+    let mut h = harness(PhotocraftApp::new(s, crate::Services::default()), egui::vec2(900.0, 900.0));
+    let id = open(h.state_mut(), REPLACE_COLOR).unwrap();
+    h.run_steps(3);
+    h.get_by_role_and_label(egui::accesskit::Role::ColorWell, "Result").click();
+    h.run_steps(3);
+    assert_ne!(top_dialog(h.state()), id, "the Color Picker opened over the dialog");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert_eq!(top_dialog(h.state()), id, "Escape closes the picker, and Replace Color stays");
+}
+
 /// A press at the document point `(x, y)` with the dialog's eyedropper armed, as the canvas's pick takes it.
 fn color_eyedropper_sample(app: &mut PhotocraftApp, x: f64, y: f64, mods: egui::Modifiers) -> bool {
     let consumed = crate::dialogs::canvas_input::pick_dropper(app, [x, y], craft::keymap::Mods::from_egui(&mods, craft::keymap::Platform::current()));
@@ -1927,6 +1943,23 @@ fn replace_color_localized_color_clusters() {
     let px = |x: i32| doc.layers[0].surface().unwrap().read_region(photocraft_geom::Rect::new(x, 5, x + 1, 6));
     assert!(px(2)[1] > 0.5, "near the point: shifted to green {:?}", px(2));
     assert!(px(38)[0] > 0.9 && px(38)[1] < 0.1, "far away: still red {:?}", px(38));
+}
+
+/// NTMapp: ticked before a color was picked in the image, the clusters leave the plain color range, and OK applies it.
+#[test]
+fn replace_color_clusters_wait_for_a_sample() {
+    let mut s = photocraft_engine::Session::new();
+    s.execute("file.new", json!({"width": 40, "height": 10, "background": "#ff0000"})).unwrap();
+    let mut app = PhotocraftApp::new(s, crate::Services::default());
+    app.run("tools.setColors", json!({"foreground": "#ff0000"})).unwrap();
+    let id = open(&mut app, REPLACE_COLOR).unwrap();
+    passes(&mut app, 2);
+    set(&mut app, id, "localized", json!(true));
+    set(&mut app, id, "hue", json!(120));
+    let before = history(&app);
+    assert!(ok(&mut app, id));
+    assert!(!app.ui.status_error, "{}", app.ui.status);
+    assert_eq!(history(&app), before + 1);
 }
 
 #[test]

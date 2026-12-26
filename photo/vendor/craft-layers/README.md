@@ -22,6 +22,8 @@ excluded from the workspace.
 
 - `src/ui/panel/menu.rs`, from craft-libs #7808: a right-click in Layers no longer opens the menu of
   another row.
+- `src/ui/comps/body.rs`, our own: the list of Layer Comps has no row of headings, which were cut to
+  their first letter.
 
 ## When the folder can go
 

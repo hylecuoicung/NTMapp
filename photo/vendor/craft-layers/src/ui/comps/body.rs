@@ -265,6 +265,9 @@ pub(super) fn show_list(ui: &mut Ui, stack: &mut BodyCx<'_>, selected: &RefCell<
         .reorder(ReorderRule::new())
         .rename(true)
         .rename_column(NAME)
+        // NTMapp: no headings: the columns are as wide as an icon, so all but one read "A…", "V…" and "P…". The cells
+        // have icons and tips.
+        .header(false)
         .columns(columns)
         .selection(Bind::given(selection))
         .can_rename(|key| matches!(key, CompKey::Comp(_)))

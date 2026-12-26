@@ -144,7 +144,7 @@ pub(crate) mod params {
         ParamFamily::new(history_options_ui::owns, history_options_ui::run),
         ParamFamily::new(brush_preset_dialog::owns, brush_preset_dialog::run),
         ParamFamily { check: Some(equalize_ui::check), ..ParamFamily::new(equalize_ui::owns, equalize_ui::run) },
-        ParamFamily::new(paragraph_text_size::owns, paragraph_text_size::run),
+        ParamFamily { check: Some(paragraph_text_size::check), ..ParamFamily::new(paragraph_text_size::owns, paragraph_text_size::run) },
         ParamFamily::new(channel_options_ui::owns, channel_options_ui::run),
         ParamFamily { check: Some(merge_channels_ui::check), ..ParamFamily::new(merge_channels_ui::owns, merge_channels_ui::run) },
         ParamFamily {
@@ -159,7 +159,11 @@ pub(crate) mod params {
             cancel: Some(filter_dialog::cancel),
             ..ParamFamily::new(|key| key == contact_sheet_ui::COMMAND, contact_sheet_ui::run)
         },
-        ParamFamily { cancel: Some(filter_dialog::cancel), ..ParamFamily::new(file_forms::owns, file_forms::run) },
+        ParamFamily {
+            check: Some(crate::view_cmds::dialogs::chosen_check),
+            cancel: Some(filter_dialog::cancel),
+            ..ParamFamily::new(file_forms::owns, file_forms::run)
+        },
         ParamFamily { listing: Some(stack_dialog::listing), ..ParamFamily::new(stack_dialog::owns, stack_dialog::run) },
         ParamFamily {
             check: Some(crate::canvas_tool_menu::pen_dialogs::check),
@@ -193,7 +197,11 @@ pub(crate) mod params {
             cancel: Some(filter_dialog::cancel),
             ..ParamFamily::new(|key| key == "file.export.layerCompsToFiles", filter_dialog::run)
         },
-        ParamFamily { cancel: Some(filter_dialog::cancel), ..ParamFamily::new(crate::view_cmds::dialogs::is_form, filter_dialog::run) },
+        ParamFamily {
+            check: Some(crate::view_cmds::dialogs::chosen_check),
+            cancel: Some(filter_dialog::cancel),
+            ..ParamFamily::new(crate::view_cmds::dialogs::is_form, filter_dialog::run)
+        },
         crate::prefs_ui::PRESETS_FAMILY,
         crate::swatches_ui::SWATCH_NAME_FAMILY,
         ParamFamily { check: Some(crate::crop_presets::check), ..ParamFamily::new(crate::crop_presets::owns, crate::crop_presets::run) },
@@ -416,9 +424,11 @@ pub(crate) mod params {
             );
             // NTMapp: Replace Color has a dropper armed all the time it is open, as in the reference application. The
             // framework takes Escape for the end of the sampling, and the row armed the dropper again: no Escape ever
-            // closed the dialog. Here it cancels.
+            // closed the dialog. Here it cancels: the dialog, or what stands in front of it (the Color Picker of a
+            // swatch), whose Escape the rows take, too.
             if sampling_ended && key.as_deref() == Some(crate::filter_dialog::REPLACE_COLOR) {
-                app.framework.dialogs.cancel_by_id(ctx, id);
+                let front = app.framework.dialogs.stack().top().unwrap_or(id);
+                app.framework.dialogs.cancel_by_id(ctx, front);
                 continue;
             }
             if let Some(alert) = range {

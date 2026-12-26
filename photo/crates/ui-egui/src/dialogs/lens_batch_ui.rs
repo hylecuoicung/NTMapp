@@ -31,13 +31,14 @@ fn folder(key: &str, label: &'static str, default: String) -> Param {
     Param::new(key, label, ParamKind::text(default)).browse(PathKind::Folder)
 }
 
-/// The rows of the dialog, reading the images from `dir`. They open with the reference defaults (#13980): Chromatic
-/// Aberration and Vignette off, File Type PSD; the command's own defaults for scripts and the CLI are unchanged. Correction Options lists the corrections, then scaling and
-/// the edge fill, as the reference's left and right columns read.
-pub(crate) fn rows(dir: String) -> Vec<Param> {
+/// The rows of the dialog, reading the images from `photos` and writing beside `dir`. They open with the reference
+/// defaults (#13980): Chromatic Aberration and Vignette off, File Type PSD; the command's own defaults for scripts and
+/// the CLI are unchanged. Correction Options lists the corrections, then scaling and the edge fill, as the reference's
+/// left and right columns read.
+pub(crate) fn rows(photos: String, dir: &str) -> Vec<Param> {
     vec![
         Param::section(tl!("Source Files")),
-        folder("input", tl!("Input"), dir.clone()),
+        folder("input", tl!("Input"), photos),
         Param::section(tl!("Destination Folder")),
         Param::new("format", tl!("File Type"), ParamKind::choice(opts(&FORMATS), Some("psd".into()))),
         folder("output", tl!("Output"), format!("{dir}/corrected")),

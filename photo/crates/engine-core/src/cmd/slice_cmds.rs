@@ -408,7 +408,7 @@ fn delete(s: &mut Session, p: &Value) -> Result<Value> {
 /// The most parts one Divide Slice makes. Resolving the slice list is quadratic in the slice count
 /// (`slices::resolve`), so a 1000 x 1000 division, a million slices, left every later list or
 /// export with ~5e11 steps of work (#1020).
-const MAX_DIVIDE_PARTS: i32 = 10_000;
+pub const MAX_DIVIDE_PARTS: i32 = 10_000;
 
 /// How one axis of a slice is cut: into a number of even parts, or into parts of a pixel size with
 /// the last taking what is left.

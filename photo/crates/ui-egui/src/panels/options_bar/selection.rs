@@ -357,9 +357,18 @@ pub(crate) fn source_states(app: &PhotocraftApp, name: &'static str) -> std::syn
     crate::app::framework::derived_states(app, name, &crate::menus::facts::RuleFacts::of(app), || command_states(app))
 }
 
+/// Whether the bar shows Select Subject and Select and Mask… as icons: the user's choice.
+///
+/// NTMapp: the Magic Wand's bar is the longest of the selection tools', and in a window this narrow the texts of both
+/// were cut to a few letters.
+fn compact(app: &PhotocraftApp, ui: &egui::Ui) -> bool {
+    let short = app.ui.tool == Tool::MagicWand && ui.ctx().content_rect().width() < 1366.0;
+    short || app.session.prefs().workspace.narrow_options_bar()
+}
+
 /// The Select and Mask… button; its enabled state is [`command_states`]'.
 fn select_and_mask(app: &PhotocraftApp, ui: &mut egui::Ui) {
-    if app.session.prefs().workspace.narrow_options_bar() {
+    if compact(app, ui) {
         IconButton::command(IconId::new("layer_mask"), SELECT_AND_MASK).tooltip(label("Select and Mask…")).show(ui);
     } else {
         Button::command(SELECT_AND_MASK).show(ui);
@@ -368,7 +377,7 @@ fn select_and_mask(app: &PhotocraftApp, ui: &mut egui::Ui) {
 
 /// The Select Subject action shared by the selection tools.
 pub(crate) fn select_subject(app: &mut PhotocraftApp, ui: &mut egui::Ui, empty: &str) {
-    let compact = app.session.prefs().workspace.narrow_options_bar();
+    let compact = compact(app, ui);
     if crate::option_cells::action(ui, label("Select Subject"), IconId::new("object_select"), true, compact).clicked() {
         let result = app.run("select.subject", serde_json::json!({}));
         crate::retouch_ui::report_smart_result(app, result, empty);

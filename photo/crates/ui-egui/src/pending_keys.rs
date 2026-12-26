@@ -80,7 +80,7 @@ fn strokes_wait(app: &PhotocraftApp, ctx: &Context) -> bool {
 /// Before the main window's frame reads its input.
 pub(crate) fn before_input(app: &mut PhotocraftApp, ctx: &Context, raw: &mut RawInput) {
     let then = ctx.data_mut(|data| data.remove_temp::<Option<Then>>(then_slot())).flatten();
-    if app.ui.chrome.home.is_some() || app.dialog_open() || !overlay::open_popups(ctx).is_empty() {
+    if app.ui.chrome.home.is_some() || crate::crop_ui::enter::under_dialog(app) || !overlay::open_popups(ctx).is_empty() {
         return;
     }
     if app.ui.text_edit.is_some() {

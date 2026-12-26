@@ -24,16 +24,34 @@ pub(crate) fn owns(key: &str) -> bool {
     matches!(key, CONTACT_SHEET | CREATE_DROPLET | SCRIPT_EVENTS | PACKAGE | PATHS_TO_FILE)
 }
 
-/// The folder of the active document, else the working directory.
+/// The folder of the active document, else the user's folder for pictures, else the working directory.
 pub(crate) fn default_dir(app: &PhotocraftApp) -> String {
-    app.session.active().and_then(|d| d.path.as_deref()).and_then(|p| p.rfind(['/', '\\']).map(|i| p[..i].to_string())).unwrap_or_else(|| ".".into())
+    own_dir(app).or_else(users_dir).unwrap_or_else(|| ".".into())
+}
+
+/// The folder the active document was opened from or saved in.
+pub(crate) fn own_dir(app: &PhotocraftApp) -> Option<String> {
+    app.session.active().and_then(|d| d.path.as_deref()).and_then(|p| p.rfind(['/', '\\']).map(|i| p[..i].to_string()))
+}
+
+/// NTMapp: where the exports of a document without a folder go. The working directory of the installed app is the app's
+/// own folder, where Windows refuses the files or nobody finds them. A test stays out of the folders of the person who
+/// runs it.
+fn users_dir() -> Option<String> {
+    let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")).filter(|_| !cfg!(test))?;
+    pictures(std::path::Path::new(&home))
+}
+
+/// The folder for pictures of the user whose folder is `home`. Windows may keep it in OneDrive.
+fn pictures(home: &std::path::Path) -> Option<String> {
+    let folders = ["Pictures", "OneDrive/Pictures", "Documents"].map(|name| name.split('/').fold(home.to_path_buf(), |path, part| path.join(part)));
+    folders.into_iter().chain([home.to_path_buf()]).find(|folder| folder.is_dir()).map(|folder| folder.to_string_lossy().into_owned())
 }
 
 /// A packaged macOS app does not start in a useful writable working directory. A saved
 /// document keeps its own folder; otherwise prefer the user's Documents folder.
 pub(crate) fn droplet_default_dir(app: &PhotocraftApp) -> String {
-    let dir = default_dir(app);
-    if dir != "." {
+    if let Some(dir) = own_dir(app) {
         return dir;
     }
     #[cfg(target_os = "macos")]
@@ -42,7 +60,20 @@ pub(crate) fn droplet_default_dir(app: &PhotocraftApp) -> String {
         let documents = home.join("Documents");
         return if documents.is_dir() { documents } else { home }.to_string_lossy().into_owned();
     }
-    dir
+    default_dir(app)
+}
+
+#[cfg(test)]
+#[test]
+fn an_export_without_a_folder_goes_to_the_pictures() {
+    let home = tempfile::tempdir().unwrap();
+    let at = |parts: &[&str]| Some(parts.iter().fold(home.path().to_path_buf(), |path, part| path.join(part)).to_string_lossy().into_owned());
+    assert_eq!(pictures(home.path()), at(&[]), "a user without such folders");
+    for folder in [&["Documents"][..], &["OneDrive", "Pictures"], &["Pictures"]] {
+        std::fs::create_dir_all(at(folder).unwrap()).unwrap();
+        assert_eq!(pictures(home.path()), at(folder));
+    }
+    assert_eq!(pictures(&home.path().join("gone")), None);
 }
 
 /// The active document's name without its extension.
@@ -145,7 +176,8 @@ pub(crate) fn open_script_events(app: &mut PhotocraftApp) -> DialogId {
 
 /// File › Package.
 pub(crate) fn open_package(app: &mut PhotocraftApp) -> DialogId {
-    let rows = vec![Param::new("dir", tl!("Dir"), ParamKind::text(default_dir(app))).browse(PathKind::Folder)];
+    // NTMapp: the row was called "Dir", the parameter's name.
+    let rows = vec![Param::new("dir", tl!("Destination"), ParamKind::text(default_dir(app))).browse(PathKind::Folder)];
     open_form(app, PACKAGE, tl!("Package"), rows)
 }
 

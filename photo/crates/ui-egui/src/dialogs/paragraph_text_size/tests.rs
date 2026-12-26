@@ -118,6 +118,23 @@ fn confirming_creates_the_paragraph_box_at_the_drag_start() {
     assert_eq!(text(&app, ed.layer).text, PARAGRAPH_PLACEHOLDER, "a box gets the paragraph placeholder, as a dragged one does");
 }
 
+/// NTMapp: OK on a box without a height says so and leaves the dialog open to put it right.
+#[test]
+fn a_box_without_a_height_keeps_the_dialog_open() {
+    let mut app = app();
+    drag(&mut app, [10.0, 10.0], [109.5, 60.0], Modifiers::ALT, Modifiers::ALT);
+    let (d, _) = only_dialog(&app);
+    let before = layers(&app);
+    set(&mut app, d, [("width", json!(250.0)), ("height", json!(0.0))]);
+    let ctx = app.ctx().clone();
+    let refusal = crate::dialogs::confirm(&mut app, &ctx, d).unwrap_err();
+    assert!(!refusal.contains('`'), "{refusal}");
+    assert_eq!((only_dialog(&app).0, layers(&app)), (d, before), "the dialog stays and nothing is made");
+    set(&mut app, d, [("width", json!(250.0)), ("height", json!(120.0))]);
+    crate::dialogs::confirm(&mut app, &ctx, d).unwrap();
+    assert_eq!(layers(&app), before + 1);
+}
+
 /// Cancel closes the dialog and creates nothing: no layer, no edit session. Cancel goes through
 /// the host, the way `ui.dialog.cancel` and the rendered Cancel button both do.
 #[test]

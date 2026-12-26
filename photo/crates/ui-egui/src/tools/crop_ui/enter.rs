@@ -55,11 +55,16 @@ pub(crate) fn to_canvas(app: &PhotocraftApp) {
     let _ = focus::request(app.ctx(), FocusTarget::Id(CanvasHost::primary(app, idx).canvas_id()));
 }
 
+/// A dialog is in front of the picture. Keyboard Shortcuts is none of the dialogs `dialog_open` counts.
+pub(crate) fn under_dialog(app: &PhotocraftApp) -> bool {
+    app.dialog_open() || crate::prefs_ui::shortcuts_open(app)
+}
+
 /// Something in front of the picture has the keys: Home, a dialog, the type being edited, the search, or a menu or
 /// picker of the canvas.
 pub(crate) fn elsewhere(app: &PhotocraftApp) -> bool {
     app.ui.chrome.home.is_some()
-        || app.dialog_open()
+        || under_dialog(app)
         || app.ui.text_edit.is_some()
         || app.ui.palette.open
         || app.ui.canvas_tool_menu.is_some()

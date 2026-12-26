@@ -500,6 +500,7 @@ fn batch_menu_runs_the_action_chosen_in_the_form() {
     assert!(!cancelled.exists());
 
     let id = open_form(&mut app, &ctx, "file.automate.batch");
+    set(&mut app, &ctx, id, "input", json!(source.to_string_lossy()));
     set(&mut app, &ctx, id, "action", json!("RotateRGB"));
     set(&mut app, &ctx, id, "output", json!(cancelled.to_string_lossy()));
     let rotate = app.session.actions().list.actions().iter().position(|action| action.name == "RotateRGB").unwrap();
@@ -616,6 +617,39 @@ fn lookup_export_dialog_uses_the_current_adjustment_selection() {
     let direct = app.run("file.export.colorLookupTables", json!({"size": 3, "scope": "selected"})).unwrap();
     assert_eq!(direct["layerCount"], 1);
     assert!(direct["cube"].as_str().unwrap().contains("LUT_3D_SIZE 3"));
+}
+
+/// NTMapp: OK on a form that lacks a folder, a profile or the layers it works on says so in plain words and leaves the
+/// form open with its values. It closed, and the status bar showed what the command answers a script.
+#[test]
+fn a_form_that_lacks_something_says_so_and_stays_open() {
+    let (mut app, ctx) = app_with(1);
+    app.run("layer.new.layer", json!({})).unwrap();
+    let folder = json!("/photos");
+    let lacking = [
+        ("file.automate.photomerge", vec![]),
+        ("file.automate.mergeToHdrPro", vec![]),
+        ("file.automate.lensCorrection", vec![]),
+        ("file.automate.lensCorrection", vec![("input", folder.clone()), ("output", folder.clone()), ("matchBestProfile", json!(false))]),
+        ("file.scripts.imageProcessor", vec![("source", json!("folder"))]),
+        ("file.scripts.imageProcessor", vec![("output", json!(" "))]),
+        ("file.export.colorLookupTables", vec![("scope", json!("selected"))]),
+        ("file.export.colorLookupTables", vec![("path", json!(""))]),
+        ("file.export.layersToFiles", vec![("dir", json!(""))]),
+        ("plugin.install", vec![]),
+    ];
+    for (command, values) in lacking {
+        menu(&mut app, &ctx, command, json!({})).unwrap();
+        frame(&mut app, &ctx);
+        let id = last_dialog(&app);
+        for (key, value) in &values {
+            set(&mut app, &ctx, id, key, value.clone());
+        }
+        let said = confirm(&mut app, &ctx, id).expect_err(command);
+        assert!(!said.is_empty() && !said.contains('`') && !said.contains("invalid"), "{command}: {said}");
+        assert!(app.framework.dialogs.get_dyn(id).is_some(), "{command} stays open");
+        cancel(&mut app, &ctx, id);
+    }
 }
 
 /// Batch and Image Processor carry Photoshop's "Include All Subfolders" checkbox (AUTO-219-5,

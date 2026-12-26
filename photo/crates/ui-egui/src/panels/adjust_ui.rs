@@ -12,7 +12,7 @@ use craft::cms::lutfile::{LutError, LutFile, write_cube};
 use craft::color_ui::ui::{LutChoice, LutPicker};
 use craft::host::{PickRequest, Picked};
 use craft::ui::choice::{Checkbox, Radio, RadioGroup};
-use craft::ui::contract::{Bind, Entry, Props as _, Show, ShowContainer};
+use craft::ui::contract::{Bind, Entry, Props as _, Show, ShowContainer, Sizing};
 use craft::ui::pickers::Select;
 use photocraft_doc::{Adjustment, LayerId};
 use serde_json::{Value, json};
@@ -183,7 +183,8 @@ pub fn color_lookup_editor(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: Layer
     let rows = RadioGroup::new(tl!("Lookup"), Bind::given(Lookup::Lut)).show(ui, |ui, _| {
         egui::Grid::new(("colorLookupRows", id.0)).num_columns(2).show(ui, |ui| {
             Radio::new(Lookup::Lut).label(tl!("3DLUT File")).show(ui);
-            let mut picker = LutPicker::new(Bind::given(shown.clone()));
+            // NTMapp: each list takes the room beside its radio button; at its own width its arrow lay behind the panel's edge.
+            let mut picker = LutPicker::new(Bind::given(shown.clone())).sizing(Sizing::FillWidth);
             if let Some(folder) = &folder {
                 picker = picker.folder(folder.clone());
             }
@@ -194,7 +195,7 @@ pub fn color_lookup_editor(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: Layer
                 Radio::new(kind).label(label).show(ui);
                 // One entry, Load …; the face reads the same while nothing is loaded, as no profile ever is.
                 let entries = [Entry::new(true, load)];
-                let out = Select::new(name, Bind::given(false), &entries).unlisted_label(load).show(ui);
+                let out = Select::new(name, Bind::given(false), &entries).unlisted_label(load).sizing(Sizing::FillWidth).show(ui);
                 if out.events.committed().is_some() {
                     asked = Some(kind);
                 }

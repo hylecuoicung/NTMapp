@@ -281,10 +281,15 @@ impl PhotocraftApp {
             self.perf.stage.command(id, self.perf.command_ms);
         }
         match &r {
-            Ok(_) => {
+            Ok(answer) => {
                 if self.ui.status_error {
                     self.ui.status.clear();
                     self.ui.status_error = false;
+                }
+                if self.run_depth == 1
+                    && let Some(said) = nothing_done(id, answer)
+                {
+                    self.ui.status = said;
                 }
                 self.sync_views();
                 let removed = self.session.take_samplers_removed();
@@ -595,6 +600,28 @@ const ADDS_LAYER_MASK: [&str; 5] = [
     "layer.layerMask.fromTransparency",
 ];
 
+/// NTMapp: what the status bar says after a menu command that ran and had nothing to do or found nothing. Only scripts
+/// read its answer, and the person who chose it saw nothing happen at all.
+fn nothing_done(id: &str, answer: &Value) -> Option<String> {
+    let unchanged = answer.get("changed") == Some(&Value::Bool(false));
+    let said = match id {
+        "select.subject" if unchanged => tl!("No subject found — try Object Selection or the Lasso"),
+        "select.sky" if unchanged => tl!("No sky found in this picture"),
+        "select.focusArea" if unchanged => tl!("No area in focus found in this picture"),
+        "file.import.wiaSupport" => tl!("Importing from a scanner or a camera is not supported yet. Save the scan as a file and open the file."),
+        "type.resolveMissingFonts" => {
+            let missing: Vec<&str> = answer.get("missing")?.as_array()?.iter().filter_map(Value::as_str).collect();
+            if !missing.is_empty() {
+                let template = tl!("Missing fonts: {names}. Type › Replace All Missing Fonts replaces them.");
+                return Some(crate::i18n::fmt(template, &[("names", &missing.join(", "))]));
+            }
+            tl!("No fonts are missing")
+        }
+        _ => return None,
+    };
+    Some(said.into())
+}
+
 /// The status line of a failed command run: the refusal in the interface language (see [`translated_refusal`], which
 /// leaves out the engine's wrapper), and any other error as the engine gave it.
 pub(crate) fn refusal_status(error: &str) -> String {
@@ -675,5 +702,20 @@ mod image_processor_empty_source_tests {
         assert_eq!(crate::dialogs::alerts::alerts(&app).len(), 1);
         assert_eq!(app.ui.status, "There were no source files that could be opened by PhotoCraft.");
         assert!(!output.exists());
+    }
+}
+
+/// NTMapp: a command of the menus that finds nothing to do says so.
+#[cfg(test)]
+#[test]
+fn a_command_that_finds_nothing_says_so() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 40, "height": 40, "background": "#504020"})).unwrap();
+    app.run("type.create", json!({"x": 10, "y": 20, "text": "a"})).unwrap();
+    for id in ["select.sky", "file.import.wiaSupport", "type.resolveMissingFonts"] {
+        app.ui.status.clear();
+        let answer = app.run(id, json!({})).unwrap();
+        assert_ne!(answer.get("changed"), Some(&json!(true)), "{id} finds nothing in one color: {answer}");
+        assert!(!app.ui.status.is_empty(), "{id}");
     }
 }
