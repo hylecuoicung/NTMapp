@@ -1,0 +1,27 @@
+name: "Try: whose Expand-Archive the update helper gets"
+on:
+  push:
+    branches: ['try/**']
+permissions:
+  contents: read
+jobs:
+  psmod:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    continue-on-error: true
+    steps:
+      - shell: pwsh
+        run: |
+          $w = "$env:RUNNER_TEMP\p"; New-Item -ItemType Directory -Force "$w\in" | Out-Null; Set-Content "$w\in\a.txt" 'a'
+          Compress-Archive "$w\in\*" "$w\a.zip"
+          # as the app starts its helper: another program in between, so PowerShell 7 does not clean the variable itself
+          function Run([string] $what, [scriptblock] $change) {
+            $p = [Diagnostics.ProcessStartInfo]::new("$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe")
+            foreach ($a in '-NoProfile', '-NonInteractive', '-Command', "`"version `$(`$PSVersionTable.PSVersion)`"; `"module `$((Get-Command Expand-Archive).Module.Path)`"; try { Expand-Archive -LiteralPath '$w\a.zip' -DestinationPath '$w\$what' -Force; `"unpacked: `$(Test-Path '$w\$what\a.txt')`" } catch { `"FAILED: `$(`$_.Exception.Message)`" }; `"path `$env:PSModulePath`"") { $p.ArgumentList.Add($a) }
+            $p.UseShellExecute = $false; $p.RedirectStandardOutput = $true; $p.WorkingDirectory = $env:SystemRoot
+            & $change $p
+            Write-Host "==== $what"; $q = [Diagnostics.Process]::Start($p); Write-Host $q.StandardOutput.ReadToEnd(); $q.WaitForExit()
+          }
+          Run 'inherited' { }
+          Run 'removed' { param($p) [void]$p.Environment.Remove('PSModulePath') }
+          Run 'as-in-the-registry' { param($p) $p.Environment['PSModulePath'] = [Environment]::GetEnvironmentVariable('PSModulePath', 'Machine') }
