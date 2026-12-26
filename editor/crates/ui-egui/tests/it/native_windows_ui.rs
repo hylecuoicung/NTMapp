@@ -754,6 +754,230 @@ fn space_and_arrows_work_after_a_click_on_a_clip_in_a_floating_timeline() {
     }
 }
 
+/// A number typed in a panel and not entered yet, and where a clip keeps it.
+struct Typed {
+    panel: &'static str,
+    field: &'static str,
+    text: &'static str,
+    kept: fn(&filmcraft_project::TrackItem) -> f64,
+}
+
+/// The parameter `param` of the clip's `effect` at its start.
+fn parameter(clip: &filmcraft_project::TrackItem, effect: &str, param: &str) -> f64 {
+    clip.effect(effect).and_then(|effect| effect.param(param)).and_then(|param| param.value.as_f64()).unwrap_or(f64::NAN)
+}
+
+/// Which of the two stands in a window of its own on the second display.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Apart {
+    Neither,
+    ThePanel,
+    TheTimeline,
+}
+
+/// A click with `button` at `at` in the floated window, or in the main one, which the OS gives the focus with it.
+fn click_after_a_window_change(d: &mut Driver, floated: bool, button: egui::PointerButton, at: egui::Pos2) {
+    let there_is_one = WINDOW.with(|w| w.borrow().viewport.is_some());
+    WINDOW.with(|w| {
+        let mut w = w.borrow_mut();
+        if there_is_one && w.focused != floated {
+            w.focused = floated;
+            w.events.push(egui::Event::WindowFocused(floated));
+        }
+    });
+    if d.main_window().focused != Some(!floated) {
+        d.main_window().focused = Some(!floated);
+        let input = d.harness.input_mut();
+        input.focused = !floated;
+        input.events.push(egui::Event::WindowFocused(!floated));
+    }
+    let press = |pressed| egui::Event::PointerButton { pos: at, button, pressed, modifiers: egui::Modifiers::NONE };
+    for event in [egui::Event::PointerMoved(at), press(true), press(false)] {
+        if floated {
+            window_frame(d, vec![event]);
+        } else {
+            d.harness.input_mut().events.push(event);
+            d.frames(1);
+        }
+    }
+    d.frames(3);
+}
+
+/// The first two clips with a picture, or with sound for a panel about sound.
+fn two_clips(d: &Driver, sound: bool) -> [filmcraft_project::ClipId; 2] {
+    let sequence = d.app().session.active_sequence().unwrap();
+    let track = if sound { &sequence.audio_tracks[0] } else { &sequence.video_tracks[0] };
+    [track.items[0].id, track.items[1].id]
+}
+
+/// Types `typed` for one clip and clicks another without Enter: the first clip gets the number, the other stays as it
+/// was, whichever button clicks and whichever of the two panels stands in a window of its own.
+fn a_number_goes_to_the_clip_it_was_typed_for(typed: &Typed) {
+    let mut wrong = Vec::new();
+    for apart in [Apart::Neither, Apart::ThePanel, Apart::TheTimeline] {
+        for button in [egui::PointerButton::Primary, egui::PointerButton::Secondary] {
+            let mut d = Driver::new(5);
+            open_demo_sequence(&mut d);
+            let clips = two_clips(&d, typed.panel == "EssentialSound");
+            let ids = clips.map(|clip| clip.0);
+            let run = |d: &mut Driver, command: &str, params: Value| d.ok("engine.execute", json!({"command": command, "params": params}));
+            match typed.panel {
+                "LumetriColor" => {
+                    run(&mut d, "effects.apply", json!({"clips": ids, "effect": "lumetri"}));
+                }
+                "EssentialSound" => {
+                    run(&mut d, "essentialSound.setType", json!({"clips": ids, "type": "dialogue"}));
+                    run(&mut d, "essentialSound.set", json!({"clips": ids, "key": "volume.on", "value": true}));
+                }
+                _ => {}
+            }
+            run(&mut d, "timeline.select", json!({"clips": [ids[0]]}));
+            d.ok("ui.panel.show", json!({"panel": typed.panel}));
+            let beside = [1700.0, 40.0, 900.0, 800.0]; // the main window is 1600 wide
+            match apart {
+                Apart::Neither => {}
+                Apart::ThePanel => d.float(typed.panel, beside),
+                Apart::TheTimeline => d.float("Timeline", beside),
+            }
+            d.ok("ui.menu.invoke", json!({"id": "view.zoomToSequence"}));
+            d.frames(6);
+            let kept = |d: &Driver| {
+                let sequence = d.app().session.active_sequence().unwrap();
+                clips.map(|clip| (typed.kept)(sequence.find_item(clip).unwrap().1))
+            };
+            let before = kept(&d);
+            let in_window = apart == Apart::ThePanel;
+            let field = rect(&d.element(typed.field)).center();
+            click_after_a_window_change(&mut d, in_window, egui::PointerButton::Primary, field);
+            for event in [key_event(egui::Key::A, true, egui::Modifiers::COMMAND), egui::Event::Text(typed.text.to_owned())] {
+                if in_window {
+                    window_frame(&mut d, vec![event]);
+                } else {
+                    d.harness.input_mut().events.push(event);
+                    d.frames(1);
+                }
+            }
+            d.frames(2);
+            let waiting = kept(&d);
+            let other = rect(&d.element(&format!("timeline.clip.{}", ids[1]))).center();
+            click_after_a_window_change(&mut d, apart == Apart::TheTimeline, button, other);
+            let after = kept(&d);
+            let selected = d.app().session.state.selection.clone();
+            let state = format!("{apart:?} apart, {button:?}: before {before:?}, typed {waiting:?}, after {after:?}, selected {selected:?} of {clips:?}");
+            if after != [typed.text.parse().unwrap(), before[1]] || !selected.contains(&clips[1]) {
+                wrong.push(state);
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}: {wrong:#?}", typed.panel);
+}
+
+/// NTMapp: a number typed for a clip was lost, or went to the next clip, when the click that ended the typing was on that
+/// clip in another window (a panel on the second display), or a right click.
+#[test]
+fn a_number_typed_in_effect_controls_goes_to_its_clip() {
+    let kept: fn(&filmcraft_project::TrackItem) -> f64 = |clip| parameter(clip, "motion", "scale");
+    a_number_goes_to_the_clip_it_was_typed_for(&Typed { panel: "EffectControls", field: "effectControls.motion.scale", text: "37", kept });
+}
+
+/// NTMapp: see [`a_number_typed_in_effect_controls_goes_to_its_clip`].
+#[test]
+fn a_number_typed_in_properties_goes_to_its_clip() {
+    let kept: fn(&filmcraft_project::TrackItem) -> f64 = |clip| parameter(clip, "motion", "scale");
+    a_number_goes_to_the_clip_it_was_typed_for(&Typed { panel: "Properties", field: "properties.motion.scale.value", text: "37", kept });
+}
+
+/// NTMapp: see [`a_number_typed_in_effect_controls_goes_to_its_clip`].
+#[test]
+fn a_number_typed_in_color_grading_goes_to_its_clip() {
+    let kept: fn(&filmcraft_project::TrackItem) -> f64 = |clip| parameter(clip, "lumetri", "exposure");
+    a_number_goes_to_the_clip_it_was_typed_for(&Typed { panel: "LumetriColor", field: "lumetri.param.exposure.field", text: "1.5", kept });
+}
+
+/// NTMapp: see [`a_number_typed_in_effect_controls_goes_to_its_clip`].
+#[test]
+fn a_volume_typed_in_essential_sound_goes_to_its_clip() {
+    let kept: fn(&filmcraft_project::TrackItem) -> f64 = |clip| clip.essential.as_ref().map_or(f64::NAN, |sound| sound.volume.level_db);
+    a_number_goes_to_the_clip_it_was_typed_for(&Typed { panel: "EssentialSound", field: "essentialSound.volume.levelDb.value", text: "-3", kept });
+}
+
+/// NTMapp: a number typed for a parameter with keyframes goes to the key under the playhead it was typed at, also when the
+/// click that ends the typing moves the playhead: on the ruler of the Timeline, on the bar under the program or on the
+/// ruler of the panel itself, whichever of them is drawn first or stands in another window.
+#[test]
+fn a_number_typed_for_a_keyframe_stays_at_its_time() {
+    let mut wrong = Vec::new();
+    for (panel, field, effect, param, text) in [
+        ("EffectControls", "effectControls.motion.scale", "motion", "scale", "37"),
+        ("Properties", "properties.motion.scale.value", "motion", "scale", "37"),
+        ("LumetriColor", "lumetri.param.exposure.field", "lumetri", "exposure", "1.5"),
+    ] {
+        let of_the_panel = (panel == "EffectControls").then_some("effectControls.ruler");
+        for (apart, bar) in [Apart::Neither, Apart::ThePanel, Apart::TheTimeline]
+            .into_iter()
+            .flat_map(|apart| ["timeline.ruler", "program.scrubBar"].into_iter().chain(of_the_panel).map(move |bar| (apart, bar)))
+        {
+            let mut d = Driver::new(5);
+            open_demo_sequence(&mut d);
+            let [clip, _] = two_clips(&d, false);
+            let run = |d: &mut Driver, command: &str, params: Value| d.ok("engine.execute", json!({"command": command, "params": params}));
+            if effect == "lumetri" {
+                run(&mut d, "effects.apply", json!({"clips": [clip.0], "effect": effect}));
+            }
+            run(&mut d, "timeline.select", json!({"clips": [clip.0]}));
+            d.ok("ui.panel.show", json!({"panel": panel}));
+            match apart {
+                Apart::Neither => {}
+                Apart::ThePanel => d.float(panel, [1700.0, 40.0, 900.0, 800.0]),
+                Apart::TheTimeline => d.float("Timeline", [1700.0, 40.0, 900.0, 800.0]),
+            }
+            d.ok("ui.menu.invoke", json!({"id": "view.zoomToSequence"}));
+            run(&mut d, "playhead.set", json!({"frame": 5}));
+            run(&mut d, "effects.toggleAnimation", json!({"clip": clip.0, "effect": effect, "param": param}));
+            d.frames(6);
+            let keys = |d: &Driver| -> Vec<(i64, Option<f64>)> {
+                let clip = d.app().session.active_sequence().unwrap().find_item(clip).unwrap().1;
+                clip.effect(effect).unwrap().param(param).unwrap().keyframes.iter().map(|key| (key.time.0, key.value.as_f64())).collect()
+            };
+            let before = keys(&d);
+            let in_window = apart == Apart::ThePanel;
+            let at = rect(&d.element(field)).center();
+            click_after_a_window_change(&mut d, in_window, egui::PointerButton::Primary, at);
+            for event in [key_event(egui::Key::A, true, egui::Modifiers::COMMAND), egui::Event::Text(text.to_owned())] {
+                if in_window {
+                    window_frame(&mut d, vec![event]);
+                } else {
+                    d.harness.input_mut().events.push(event);
+                    d.frames(1);
+                }
+            }
+            d.frames(2);
+            // The panel covers the program where the two are tabs of one group.
+            let shown = !d.elements(bar).is_empty();
+            assert!(shown || panel == "LumetriColor" && bar == "program.scrubBar", "{panel}, {apart:?} apart: no {bar}");
+            if !shown {
+                continue;
+            }
+            let playhead = d.app().session.playhead();
+            let place = rect(&d.element(bar));
+            let there = egui::pos2(place.left() + place.width() * 0.6, place.center().y);
+            let in_a_window = match bar {
+                "timeline.ruler" => apart == Apart::TheTimeline,
+                "effectControls.ruler" => in_window,
+                _ => false,
+            };
+            click_after_a_window_change(&mut d, in_a_window, egui::PointerButton::Primary, there);
+            let (after, moved) = (keys(&d), d.app().session.playhead() != playhead);
+            let state = format!("{panel}, {apart:?} apart, then {bar}: keys before {before:?}, after {after:?}, the playhead moved: {moved}");
+            let wanted: Vec<_> = before.iter().map(|(time, _)| (*time, text.parse::<f64>().ok())).collect();
+            if after != wanted || !moved {
+                wrong.push(state);
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 /// `ui.screenshot {panel}` of a panel floated into its own OS window finds the panel there, as `ui.elements` does,
 /// rather than refusing it for not being in the main window.
 #[test]

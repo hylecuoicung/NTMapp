@@ -11,7 +11,7 @@ mod press;
 pub mod registration;
 
 pub(crate) use nav::{enter_row, leave_row, roving_move, row_has_stops};
-pub(crate) use press::{held_draft, note_holds_drafts};
+pub(crate) use press::{held_draft, note_holds_drafts, press_ends_typing};
 pub(crate) use registration::{Group, Stop};
 
 use crate::runtime::egui::focus as egui_focus;
@@ -1375,6 +1375,12 @@ pub(crate) fn commit_focused_in(ctx: &Context, viewport: ViewportId) {
     });
 }
 
+/// NTMapp: [`commit_focused_in`] for the next pass of `viewport`, also while one of its passes runs: a window's pass
+/// runs inside the pass of the window it was opened from, which may have shown the field already.
+pub(crate) fn commit_in_next_pass(ctx: &Context, viewport: ViewportId) {
+    with_viewport(ctx, viewport, |state| state.commit_requested = true);
+}
+
 /// Whether this pass's `commit_now` was asked for by a close, a chord or a drop rather than by the press.
 pub(crate) fn commit_asked(ctx: &Context) -> bool {
     with(ctx, |state| state.press.commit_asked)
@@ -1389,6 +1395,9 @@ pub(crate) fn commit_pending_in(ctx: &Context, viewport: ViewportId) -> bool {
 /// `draft_held_in` until the next pass.
 pub(crate) fn note_draft(ctx: &Context, id: Id) {
     with(ctx, |state| state.drafts.push(id));
+    // NTMapp: a memoized view shown again without a run still holds the text: a press that leaves its field, and a close,
+    // ask for it.
+    crate::runtime::replay::journal(ctx, || id, |ctx, &id| note_draft(ctx, id));
 }
 
 /// Whether a text part in the focus of `viewport` held typed text not yet committed at the end of the last pass, with
@@ -1498,7 +1507,7 @@ pub(crate) fn begin(ctx: &Context, tab_all_controls: bool, dialog_tab: TabReach,
         frame: crate::runtime::egui::pass::frame_nr(ctx, viewport(ctx)),
     };
     let focused = input.focused;
-    let (acts, announcements, host_focus) = with(ctx, |state| {
+    let (acts, announcements, host_focus, asked) = with(ctx, |state| {
         state.own_arrival = None;
         state.awaited = None;
         state.last_drafts = std::mem::take(&mut state.drafts);
@@ -1506,11 +1515,17 @@ pub(crate) fn begin(ctx: &Context, tab_all_controls: bool, dialog_tab: TabReach,
         let (acts, announcements) = nav::begin(state, input);
         state.in_pass = true;
         // After the press classification, which sets `commit_now` for a press only: a requested commit adds to it.
-        if std::mem::take(&mut state.commit_requested) {
+        let asked = std::mem::take(&mut state.commit_requested);
+        if asked {
             commit_focused_stop(state);
         }
-        (acts, announcements, host_focus)
+        (acts, announcements, host_focus, asked)
     });
+    if asked {
+        // NTMapp: a memoized view replays its last run while nothing that run read has changed. The view that shows the
+        // field has to run again, or the field never hears that it is to commit.
+        crate::runtime::inputs::bump(ctx, crate::runtime::inputs::Input::Sent);
+    }
     // egui's direction (its arrows, a Tab the key stage left to egui) moves focus from the widget it holds when that is
     // an app's own; never in a pass whose focus the framework moves.
     if !host_focus || !acts.is_empty() {

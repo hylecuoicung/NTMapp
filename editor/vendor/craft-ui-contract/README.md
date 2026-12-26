@@ -33,6 +33,14 @@ revisions of craft-libs.
   of its own, and in a menu opened from a panel that floats in one, also in a frame that window draws
   twice. The second pass, which has no input, wiped the Esc of the first. `photo/vendor/craft-ui-contract`
   has the same patch, and Photo's tests cover it.
+- `frame.rs`, `windows.rs`, `focus.rs`, `focus/press.rs`, `pointer.rs`, `overlay.rs` and `ime.rs` in `src/runtime`, our
+  own: a click that leaves a field with a number or text not entered yet waits one frame, in which the field enters
+  it. That goes for both buttons and for a click in any window of the app. A field enters its text only when it is
+  drawn, which can be after the panel that was clicked, or in another window. What was typed for one clip went to the
+  clip that was clicked or was lost, and after a click on a time ruler it went to the new time. A part of a panel that
+  is shown again without a run (`MemoView`) also keeps the note that its field holds text, which it lost: a closing
+  window asks for it too. `native_windows_ui.rs` of the editor's interface tests covers it, and
+  `photo/vendor/craft-ui-contract` has the same patch.
 
 ## When the folder can go
 

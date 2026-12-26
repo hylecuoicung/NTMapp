@@ -888,6 +888,8 @@ pub(crate) fn input_hook(ctx: &Context, input: &mut RawInput) {
     // H0: one press per pass.
     let frame = pass::frame_nr(ctx, viewport);
     let held_back = PerViewport::<ViewportRecord>::with(ctx, viewport, |record| raw_input::hold_back_presses(&mut events, frame, &mut record.held));
+    // NTMapp: a press that ends the typing waits for the next frame.
+    let typing_ends = hold_for_typing(ctx, input, &mut events);
     // H4's touch contact is followed here when a modal layer in another viewport drops the touch events.
     if overlay::modal_elsewhere(ctx, viewport) {
         windows::follow_contact_under_modal(ctx, viewport, &events);
@@ -909,9 +911,33 @@ pub(crate) fn input_hook(ctx: &Context, input: &mut RawInput) {
     let absorbed = overlay::absorb_presses(ctx, input);
     // H4: release after an OS resize.
     let released = windows::input_hook(ctx, input);
-    if injected || held_back || stripped || absorbed || released {
+    if injected || held_back || typing_ends || stripped || absorbed || released {
         raw_input::request_repaint_of(ctx, viewport);
     }
+}
+
+/// NTMapp: a press that takes the keyboard from a field with typed text waits for the next frame, and this pass enters
+/// the text ([`windows::end_typing`]).
+///
+/// The field enters its text only when it is drawn, which can be after the panel that was pressed, or in another window.
+/// The press then came first: a click on another clip or layer gave it the number typed for the one before, or the
+/// number was lost with the panel that changed under it, and a click on a time ruler moved the playhead, so the number
+/// went to the wrong time. Returns whether a press waits.
+fn hold_for_typing(ctx: &Context, input: &RawInput, events: &mut Vec<Arrived>) -> bool {
+    use egui::{Event, PointerButton, TouchPhase};
+    let press = events.iter().enumerate().find_map(|(at, arrived)| match arrived.event {
+        // A press an earlier frame held has waited, for this or behind another press.
+        Event::PointerButton { pos, button: PointerButton::Primary | PointerButton::Secondary, pressed: true, .. } if arrived.at.is_none() => {
+            Some((at, pos))
+        }
+        _ => None,
+    });
+    let Some((at, _)) = press.filter(|(_, pos)| windows::end_typing(ctx, input, *pos)) else { return false };
+    // The press egui makes of a touch goes with the start of its contact.
+    let touch = events.iter().take(at).position(|arrived| matches!(arrived.event, Event::Touch { phase: TouchPhase::Start, .. }));
+    let later = events.split_off(touch.unwrap_or(at));
+    PerViewport::<ViewportRecord>::with(ctx, input.viewport_id, |record| record.held.hold_ahead(later));
+    true
 }
 
 /// The begin hook, where the viewport is current.
