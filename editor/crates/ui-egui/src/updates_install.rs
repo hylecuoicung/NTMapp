@@ -859,7 +859,7 @@ mod tests {
 
     /// Paths under a Windows profile whose name has a space, Vietnamese letters and an apostrophe.
     fn job(kind: Kind) -> HelperJob {
-        let home = r"C:\Users\Quang Huy Trần\AppData\Local\Temp\pixeldigital-editor-update";
+        let home = r"C:\Users\Nguyễn Văn Mẫu\AppData\Local\Temp\pixeldigital-editor-update";
         let dir = match kind {
             Kind::Msi => r"C:\Program Files\PixelDigital\Pixel Digital Editor",
             Kind::Portable => r"D:\Công việc\O'Neil's apps\Pixel Digital Editor",
@@ -1007,12 +1007,12 @@ mod tests {
 
     #[test]
     fn the_msi_keeps_the_copys_own_context() {
-        let log = Path::new(r"C:\Users\Quang Huy Trần\Temp\msiexec.log");
-        let msi = Path::new(r"C:\Users\Quang Huy Trần\Temp\pixeldigital-editor-0.30.0-windows-x64.msi");
+        let log = Path::new(r"C:\Users\Nguyễn Văn Mẫu\Temp\msiexec.log");
+        let msi = Path::new(r"C:\Users\Nguyễn Văn Mẫu\Temp\pixeldigital-editor-0.30.0-windows-x64.msi");
         let user = msiexec_arguments(msi, MsiScope::PerUser, log);
         assert_eq!(
             user,
-            r#"/i "C:\Users\Quang Huy Trần\Temp\pixeldigital-editor-0.30.0-windows-x64.msi" /passive /norestart ALLUSERS=2 MSIINSTALLPERUSER=1 /l*v "C:\Users\Quang Huy Trần\Temp\msiexec.log""#
+            r#"/i "C:\Users\Nguyễn Văn Mẫu\Temp\pixeldigital-editor-0.30.0-windows-x64.msi" /passive /norestart ALLUSERS=2 MSIINSTALLPERUSER=1 /l*v "C:\Users\Nguyễn Văn Mẫu\Temp\msiexec.log""#
         );
         let machine = msiexec_arguments(msi, MsiScope::PerMachine, log);
         assert!(machine.contains(" ALLUSERS=1 ") && !machine.contains("MSIINSTALLPERUSER"), "{machine}");
@@ -1050,19 +1050,19 @@ mod tests {
             let sep = std::path::MAIN_SEPARATOR;
             // every path is one PowerShell literal, an apostrophe written twice
             assert!(
-                script.contains(&format!(r"$result = 'C:\Users\Quang Huy Trần\AppData\Local\Temp\pixeldigital-editor-update{sep}result.json'")),
+                script.contains(&format!(r"$result = 'C:\Users\Nguyễn Văn Mẫu\AppData\Local\Temp\pixeldigital-editor-update{sep}result.json'")),
                 "{script}"
             );
             assert!(script.contains("-Id 4242 "), "{script}");
             if kind == Kind::Portable {
                 assert!(script.contains(r"$dest = 'D:\Công việc\O''Neil''s apps\Pixel Digital Editor'"), "{script}");
-                assert!(script.contains(r"Expand-Archive -LiteralPath 'C:\Users\Quang Huy Trần\AppData\Local\Temp\pixeldigital-editor-update\pixeldigital-editor-0.30.0-windows-x64-portable.zip'"));
+                assert!(script.contains(r"Expand-Archive -LiteralPath 'C:\Users\Nguyễn Văn Mẫu\AppData\Local\Temp\pixeldigital-editor-update\pixeldigital-editor-0.30.0-windows-x64-portable.zip'"));
                 assert!(script.contains("'data'"), "the data folder is left alone: {script}");
                 assert!(!script.contains("msiexec"));
             } else {
                 // the msiexec command line is one literal, its paths in double quotes inside it
                 assert!(
-                    script.contains(&format!(r#"-ArgumentList '/i "C:\Users\Quang Huy Trần\AppData\Local\Temp\pixeldigital-editor-update\pixeldigital-editor-0.30.0-windows-x64.msi" /passive /norestart ALLUSERS=2 MSIINSTALLPERUSER=1 /l*v "C:\Users\Quang Huy Trần\AppData\Local\Temp\pixeldigital-editor-update{sep}msiexec.log"'"#)),
+                    script.contains(&format!(r#"-ArgumentList '/i "C:\Users\Nguyễn Văn Mẫu\AppData\Local\Temp\pixeldigital-editor-update\pixeldigital-editor-0.30.0-windows-x64.msi" /passive /norestart ALLUSERS=2 MSIINSTALLPERUSER=1 /l*v "C:\Users\Nguyễn Văn Mẫu\AppData\Local\Temp\pixeldigital-editor-update{sep}msiexec.log"'"#)),
                     "{script}"
                 );
                 assert!(!script.contains("Expand-Archive"));
