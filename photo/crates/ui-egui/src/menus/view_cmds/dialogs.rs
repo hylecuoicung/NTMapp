@@ -298,7 +298,8 @@ fn open_exr_parts(app: &mut PhotocraftApp, path: &str) -> Result<Value, String> 
 /// its precondition (a document, a layer) is missing; the engine command then reports it.
 pub(super) fn params_for(app: &mut PhotocraftApp, id: &str) -> Option<(Vec<Param>, DialogFields)> {
     let doc = app.session.active().map(|d| (d.doc.size.width, d.doc.size.height, d.doc.name.clone()));
-    let dir = crate::dialogs::file_forms::default_dir(app);
+    // Only a form that asks for a destination looks for one.
+    let dir = |app: &PhotocraftApp| crate::dialogs::file_forms::default_dir(app);
     // NTMapp: photos are read from the document's own folder or from the one a person picks, and not from wherever the
     // app was started or from all their pictures.
     let photos = crate::dialogs::file_forms::own_dir(app).unwrap_or_default();
@@ -328,7 +329,7 @@ pub(super) fn params_for(app: &mut PhotocraftApp, id: &str) -> Option<(Vec<Param
         "file.export.layersToFiles" => {
             let (_, _, name) = doc?;
             plain(vec![
-                folder("dir", tl!("Destination"), dir),
+                folder("dir", tl!("Destination"), dir(app)),
                 Param::new("prefix", tl!("File Name Prefix"), ParamKind::text(stem(&name))),
                 Param::new("visibleOnly", tl!("Visible Layers Only"), ParamKind::bool(true)),
                 choice("format", tl!("File Type"), export_formats(), "png"),
@@ -341,7 +342,7 @@ pub(super) fn params_for(app: &mut PhotocraftApp, id: &str) -> Option<(Vec<Param
         "file.export.layerCompsToFiles" => {
             let (_, _, name) = doc?;
             plain(vec![
-                folder("dir", tl!("Destination"), dir),
+                folder("dir", tl!("Destination"), dir(app)),
                 Param::new("prefix", tl!("File Name Prefix"), ParamKind::text(stem(&name))),
                 // Right of the prefix field in the reference application, with the same label although it controls the
                 // running index; ticked by default (#13941).
@@ -355,7 +356,7 @@ pub(super) fn params_for(app: &mut PhotocraftApp, id: &str) -> Option<(Vec<Param
         "file.export.artboardsToFiles" => {
             let (_, _, name) = doc?;
             let mut rows = vec![
-                folder("dir", tl!("Destination"), dir),
+                folder("dir", tl!("Destination"), dir(app)),
                 Param::new("prefix", tl!("File Name Prefix"), ParamKind::text(stem(&name))),
                 // Include Overlapping Areas / Artboard Content Only, right below the prefix, with no caption (#13629).
                 Param::new(
@@ -462,7 +463,7 @@ pub(super) fn params_for(app: &mut PhotocraftApp, id: &str) -> Option<(Vec<Param
             // continue to bake the entire visible stack. The scope remains explicit in the UI.
             let scope = if adjustments_selected(app) { "selected" } else { "all" };
             plain(vec![
-                Param::new("path", tl!("File"), ParamKind::text(format!("{dir}/{base}.cube"))),
+                Param::new("path", tl!("File"), ParamKind::text(format!("{}/{base}.cube", dir(app)))),
                 // NTMapp: the field took grids the command refuses.
                 Param::new("size", tl!("Grid Size"), ParamKind::int(Some(2), Some(craft::cms::lutfile::MAX_SIZE as i64), 33)),
                 Param::new("title", tl!("Title"), ParamKind::text(base)),
@@ -515,7 +516,7 @@ pub(super) fn params_for(app: &mut PhotocraftApp, id: &str) -> Option<(Vec<Param
             Param::new("detail", tl!("Detail"), ParamKind::number(None, None, 30.0, 1.0, 0)),
             Param::new("saturation", tl!("Saturation"), ParamKind::number(None, None, 20.0, 1.0, 0)),
         ]),
-        crate::dialogs::lens_batch_ui::COMMAND => plain(crate::dialogs::lens_batch_ui::rows(photos, &dir)),
+        crate::dialogs::lens_batch_ui::COMMAND => plain(crate::dialogs::lens_batch_ui::rows(photos, &dir(app))),
         "file.scripts.imageProcessor" => plain(vec![
             choice(
                 "source",
@@ -525,7 +526,7 @@ pub(super) fn params_for(app: &mut PhotocraftApp, id: &str) -> Option<(Vec<Param
             ),
             folder("input", tl!("Input Folder"), photos).visible_when("source", "folder"),
             Param::new("includeSubfolders", tl!("Include All Subfolders"), ParamKind::bool(false)).visible_when("source", "folder"),
-            folder("output", tl!("Output Folder"), format!("{dir}/processed")),
+            folder("output", tl!("Output Folder"), format!("{}/processed", dir(app))),
             Param::section(tl!("File Type")),
             // One section per format: the checkbox that enables it, then its own options and size.
             Param::new("jpeg/enabled", tl!("Save as JPEG"), ParamKind::bool(true)),
@@ -545,7 +546,7 @@ pub(super) fn params_for(app: &mut PhotocraftApp, id: &str) -> Option<(Vec<Param
             Param::new("tiff/width", tl!("W"), ParamKind::int(Some(1), Some(30_000), 1)).enabled_when("tiff/resize", true),
             Param::new("tiff/height", tl!("H"), ParamKind::int(Some(1), Some(30_000), 1)).enabled_when("tiff/resize", true),
         ]),
-        "file.automate.batch" => batch_form(app, &dir, None),
+        "file.automate.batch" => batch_form(app, &dir(app), None),
         "select.saveSelection" | "select.loadSelection" | "image.applyImage" | "image.calculations" => channel_form(app, id),
         _ => None,
     }
@@ -1430,8 +1431,12 @@ pub(crate) fn comps_destination_check(app: &mut PhotocraftApp, result: &ParamRes
 pub(crate) fn chosen_check(app: &mut PhotocraftApp, result: &ParamResult) -> Result<(), Label> {
     let fields = &result.fields;
     let empty = |field: &str| !batch_folder_chosen(fields.text(field));
+    let open_documents = fields.bool("useOpenDocuments") == Some(true);
     let missing = match result.key.as_str() {
-        "file.automate.photomerge" | "file.automate.mergeToHdrPro" if empty("paths") && fields.bool("useOpenDocuments") != Some(true) => {
+        "file.automate.photomerge" | "file.automate.mergeToHdrPro" if open_documents && app.session.documents().is_empty() => {
+            tl!("Open the images first, or turn off Use Open Documents and choose a source folder.")
+        }
+        "file.automate.photomerge" | "file.automate.mergeToHdrPro" if !open_documents && empty("paths") => {
             tl!("You must choose a source folder, or turn on Use Open Documents.")
         }
         crate::dialogs::lens_batch_ui::COMMAND if empty("input") => tl!("You must choose a source folder."),

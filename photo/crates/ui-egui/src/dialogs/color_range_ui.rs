@@ -138,7 +138,6 @@ pub fn params(value: &ColorRangeValue) -> Value {
     if c.sampling {
         p.insert("fuzziness".into(), json!(value.fuzziness));
         let (add, sub) = (&value.samples.add, &value.samples.subtract);
-        let picked = !add.is_empty() || !sub.is_empty();
         if !add.is_empty() {
             p.insert("points".into(), json!(add));
         }
@@ -149,7 +148,8 @@ pub fn params(value: &ColorRangeValue) -> Value {
             }
         }
         // Localized clusters need a picked position; until then it is the plain colour range.
-        if c.range && picked {
+        // NTMapp: a subtracted sample is no such position: the command refuses the clusters with nothing else.
+        if c.range && !add.is_empty() {
             p.insert("localized".into(), json!(true));
             p.insert("range".into(), json!(value.range));
         }

@@ -652,6 +652,25 @@ fn a_form_that_lacks_something_says_so_and_stays_open() {
     }
 }
 
+/// NTMapp: so does a merge of the open documents while none is open, whether a folder is named beside them or not.
+#[test]
+fn a_merge_of_the_open_documents_asks_for_one() {
+    let (mut app, ctx) = app_with(0);
+    for command in ["file.automate.photomerge", "file.automate.mergeToHdrPro"] {
+        for folder in ["", "/photos"] {
+            menu(&mut app, &ctx, command, json!({})).unwrap();
+            frame(&mut app, &ctx);
+            let id = last_dialog(&app);
+            set(&mut app, &ctx, id, "paths", json!(folder));
+            set(&mut app, &ctx, id, "useOpenDocuments", json!(true));
+            let said = confirm(&mut app, &ctx, id).expect_err(command);
+            assert!(said.contains("Use Open Documents") && !said.contains('`'), "{command} with {folder:?}: {said}");
+            assert!(app.framework.dialogs.get_dyn(id).is_some(), "{command} stays open");
+            cancel(&mut app, &ctx, id);
+        }
+    }
+}
+
 /// Batch and Image Processor carry Photoshop's "Include All Subfolders" checkbox (AUTO-219-5,
 /// #3753): off by default, and confirming it on processes a subfolder's images too.
 #[test]

@@ -6,15 +6,17 @@ fn lang(code: &str) -> Lang {
 }
 
 /// A refusal of the engine is shown without the command's id, also inside another sentence; other messages stay as they
-/// are.
+/// are, and so does the name of a file.
 #[test]
 fn a_refusal_is_shown_without_the_command() {
     let refused = |cmd: &str, msg: &str| photocraft_engine::EngineError::BadParams { cmd: cmd.into(), msg: msg.into() }.to_string();
     let disabled = photocraft_engine::EngineError::Disabled("file.save".into(), "no document is open".into()).to_string();
     for (text, shown) in [
         (refused("file.new", "the image is too large"), "The image is too large"),
+        (refused("image.adjustments.replaceColor", &refused("select.colorRange", "the point is outside the canvas")), "The point is outside the canvas"),
         (format!("Save failed: {}", refused("file.save", "no such folder")), "Save failed: no such folder"),
         (disabled, "No document is open"),
+        (refused("file.automate.photomerge", "holiday.tif: the TIFF has no readable page"), "holiday.tif: the TIFF has no readable page"),
         ("Saved a.psd".to_owned(), "Saved a.psd"),
     ] {
         assert_eq!(for_people(&text), shown, "{text}");

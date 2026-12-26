@@ -19,20 +19,29 @@ use crate::PhotocraftApp;
 use crate::crop_ui::enter::{one_line_field, pressed};
 
 /// What the input did beside the text since the text last had the keyboard.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy)]
 enum Used {
     /// The pointer is down in an open list or menu (`true`), or elsewhere.
     Pressed(bool),
-    /// The pointer let go of a control, or of the picture.
-    #[default]
-    Clicked,
+    /// The pointer let go of a control, or of the picture. A field whose typing the press ended has the keyboard for one
+    /// more frame, in which it enters the value: so many more frames are asked for, to see it leave.
+    Clicked(u8),
     /// It picked a row of a list, or entered a field's value. A list is still open in the frame after the pick: so many
     /// more frames are asked for, to see it closed.
     Settled(u8),
 }
 
+impl Default for Used {
+    fn default() -> Self {
+        Used::Clicked(LEAVING)
+    }
+}
+
 /// The frames a list may take to close after a pick, or the text to get the keyboard.
 const CLOSING: u8 = 3;
+
+/// The frames a field may keep the keyboard after the click that ends the typing in it.
+const LEAVING: u8 = 2;
 
 /// Where [`before_input`] notes it for the frames after.
 fn slot() -> egui::Id {
@@ -56,7 +65,11 @@ pub(crate) fn before_input(app: &PhotocraftApp, ctx: &egui::Context, events: &[E
     let (done, mut kept) = match used {
         Some(Used::Settled(_)) if popups.is_empty() => (true, None),
         Some(Used::Settled(frames)) => (false, Some(Used::Settled(frames.saturating_sub(1)))),
-        Some(Used::Clicked) => (popups.is_empty() && app.canvas_keys.by_pointer() && !ctx.text_edit_focused(), None),
+        Some(Used::Clicked(frames)) => {
+            let elsewhere = popups.is_empty() && app.canvas_keys.by_pointer();
+            let in_field = ctx.text_edit_focused();
+            (elsewhere && !in_field, (elsewhere && in_field && frames > 0).then(|| Used::Clicked(frames - 1)))
+        }
         Some(Used::Pressed(_)) | None => (false, used),
     };
     // By the editor's own id: its document key is known for one frame after the canvas ran, not while it is replayed.
@@ -80,7 +93,7 @@ pub(crate) fn before_input(app: &PhotocraftApp, ctx: &egui::Context, events: &[E
             // The press says where: a list that closed on it is not open any more.
             Event::PointerButton { button: PointerButton::Primary, pressed: false, .. } => match now {
                 Some(Used::Pressed(true)) => Some(Used::Settled(CLOSING)),
-                _ => Some(Used::Clicked),
+                _ => Some(Used::Clicked(LEAVING)),
             },
             _ if pressed(event) == Some(true) && (!popups.is_empty() || one_line_field(ctx)) => Some(Used::Settled(CLOSING)),
             _ => now,

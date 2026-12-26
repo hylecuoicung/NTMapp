@@ -1946,20 +1946,32 @@ fn replace_color_localized_color_clusters() {
 }
 
 /// NTMapp: ticked before a color was picked in the image, the clusters leave the plain color range, and OK applies it.
+/// Also when the first click takes a color away.
 #[test]
 fn replace_color_clusters_wait_for_a_sample() {
-    let mut s = photocraft_engine::Session::new();
-    s.execute("file.new", json!({"width": 40, "height": 10, "background": "#ff0000"})).unwrap();
-    let mut app = PhotocraftApp::new(s, crate::Services::default());
-    app.run("tools.setColors", json!({"foreground": "#ff0000"})).unwrap();
-    let id = open(&mut app, REPLACE_COLOR).unwrap();
-    passes(&mut app, 2);
-    set(&mut app, id, "localized", json!(true));
-    set(&mut app, id, "hue", json!(120));
-    let before = history(&app);
-    assert!(ok(&mut app, id));
-    assert!(!app.ui.status_error, "{}", app.ui.status);
-    assert_eq!(history(&app), before + 1);
+    for subtracted in [false, true] {
+        let mut s = photocraft_engine::Session::new();
+        s.execute("file.new", json!({"width": 40, "height": 10, "background": "#ff0000"})).unwrap();
+        s.execute("select.rect", json!({"x": 30, "y": 0, "width": 10, "height": 10})).unwrap();
+        s.execute("edit.fill", json!({"color": "#0000ff"})).unwrap();
+        s.execute("select.deselect", json!({})).unwrap();
+        let mut app = PhotocraftApp::new(s, crate::Services::default());
+        app.run("tools.setColors", json!({"foreground": "#ff0000"})).unwrap();
+        let id = open(&mut app, REPLACE_COLOR).unwrap();
+        passes(&mut app, 2);
+        set(&mut app, id, "localized", json!(true));
+        if subtracted {
+            assert!(color_eyedropper_sample(&mut app, 35.0, 5.0, egui::Modifiers::ALT));
+            assert_eq!(field_json(&app, id, "subtractPoints"), json!([[35.0, 5.0]]));
+        }
+        set(&mut app, id, "hue", json!(120));
+        let before = history(&app);
+        assert!(ok(&mut app, id));
+        assert!(!app.ui.status_error, "subtracted {subtracted}: {}", app.ui.status);
+        assert_eq!(history(&app), before + 1, "subtracted {subtracted}");
+        let pixel = app.session.active().unwrap().doc.layers[0].surface().unwrap().rgba(4, 4);
+        assert!(pixel[1] > pixel[0], "subtracted {subtracted}: the red turned green: {pixel:?}");
+    }
 }
 
 #[test]

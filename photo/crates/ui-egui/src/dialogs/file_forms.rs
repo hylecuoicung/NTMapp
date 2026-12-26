@@ -2,6 +2,8 @@
 //! Manager, Package and Export Paths to File. Each is a hosted command form whose key is the command id; OK runs
 //! the command through the `filter_dialog` family runner.
 
+use std::path::PathBuf;
+
 use craft::ui::contract::Bind;
 use craft::ui::dialog::DialogId;
 use craft::ui::patterns::form_dialogs::{DialogFields, Param, ParamDialog, ParamKind, ParamResult};
@@ -39,13 +41,48 @@ pub(crate) fn own_dir(app: &PhotocraftApp) -> Option<String> {
 /// runs it.
 fn users_dir() -> Option<String> {
     let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")).filter(|_| !cfg!(test))?;
-    pictures(std::path::Path::new(&home))
+    pictures(shown_pictures(), std::path::Path::new(&home))
 }
 
-/// The folder for pictures of the user whose folder is `home`. Windows may keep it in OneDrive.
-fn pictures(home: &std::path::Path) -> Option<String> {
-    let folders = ["Pictures", "OneDrive/Pictures", "Documents"].map(|name| name.split('/').fold(home.to_path_buf(), |path, part| path.join(part)));
-    folders.into_iter().chain([home.to_path_buf()]).find(|folder| folder.is_dir()).map(|folder| folder.to_string_lossy().into_owned())
+/// The folder for pictures of the user whose folder is `home`: the one the system `shows` as Pictures, else the one with
+/// a usual name.
+fn pictures(shows: Option<PathBuf>, home: &std::path::Path) -> Option<String> {
+    let usual = ["Pictures", "OneDrive/Pictures", "Documents"].map(|name| name.split('/').fold(home.to_path_buf(), |path, part| path.join(part)));
+    let mut folders = shows.into_iter().chain(usual).chain([home.to_path_buf()]);
+    folders.find(|folder| is_there(folder)).map(|folder| folder.to_string_lossy().into_owned())
+}
+
+fn is_there(folder: &std::path::Path) -> bool {
+    let folder = folder.to_path_buf();
+    answers_soon(move || folder.is_dir())
+}
+
+/// What `ask` says, or no when it takes long. The system can need half a minute to say that a network drive is gone, and
+/// the window would stand still for as long.
+fn answers_soon(ask: impl FnOnce() -> bool + Send + 'static) -> bool {
+    let (tell, told) = std::sync::mpsc::channel();
+    // Nobody hears an answer that comes too late.
+    let asking = std::thread::Builder::new().name("find-folder".into()).spawn(move || tell.send(ask()).unwrap_or_default());
+    asking.is_ok() && told.recv_timeout(std::time::Duration::from_secs(2)).unwrap_or_default()
+}
+
+/// Where the Pictures entry of the file manager leads. The user may have moved the folder to another drive, and the
+/// backup of OneDrive moves it as well. A folder with the usual name can be left behind, where nobody looks for the files.
+#[cfg(target_os = "windows")]
+fn shown_pictures() -> Option<PathBuf> {
+    use winsafe::{HKEY, RegistryValue, co};
+    const FOLDERS: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders";
+    let key = HKEY::CURRENT_USER.RegOpenKeyEx(Some(FOLDERS), co::REG_OPTION::default(), co::KEY::READ).ok()?;
+    match key.RegQueryValueEx(Some("My Pictures")).ok()? {
+        RegistryValue::Sz(folder) => Some(folder.into()),
+        RegistryValue::ExpandSz(folder) => winsafe::ExpandEnvironmentStrings(&folder).ok().map(PathBuf::from),
+        _ => None,
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn shown_pictures() -> Option<PathBuf> {
+    None
 }
 
 /// A packaged macOS app does not start in a useful writable working directory. A saved
@@ -68,12 +105,35 @@ pub(crate) fn droplet_default_dir(app: &PhotocraftApp) -> String {
 fn an_export_without_a_folder_goes_to_the_pictures() {
     let home = tempfile::tempdir().unwrap();
     let at = |parts: &[&str]| Some(parts.iter().fold(home.path().to_path_buf(), |path, part| path.join(part)).to_string_lossy().into_owned());
-    assert_eq!(pictures(home.path()), at(&[]), "a user without such folders");
+    assert_eq!(pictures(None, home.path()), at(&[]), "a user without such folders");
     for folder in [&["Documents"][..], &["OneDrive", "Pictures"], &["Pictures"]] {
         std::fs::create_dir_all(at(folder).unwrap()).unwrap();
-        assert_eq!(pictures(home.path()), at(folder));
+        assert_eq!(pictures(None, home.path()), at(folder));
     }
-    assert_eq!(pictures(&home.path().join("gone")), None);
+    // The folder was moved, and the one with the usual name stayed behind.
+    let moved = ["OneDrive - Studio", "Pictures"];
+    let shows = || at(&moved).map(PathBuf::from);
+    assert_eq!(pictures(shows(), home.path()), at(&["Pictures"]), "a drive that is not there");
+    std::fs::create_dir_all(at(&moved).unwrap()).unwrap();
+    assert_eq!(pictures(shows(), home.path()), at(&moved));
+    assert_eq!(pictures(None, &home.path().join("gone")), None);
+}
+
+/// Nobody waits for a network drive that is gone.
+#[cfg(test)]
+#[test]
+fn a_folder_that_does_not_answer_counts_as_gone() {
+    let (_silent, drive) = std::sync::mpsc::channel::<()>();
+    assert!(!answers_soon(move || drive.recv().is_ok()));
+    assert!(answers_soon(|| true));
+}
+
+/// Windows says where its Pictures entry leads, as a path that can be opened.
+#[cfg(all(test, target_os = "windows"))]
+#[test]
+fn windows_names_the_pictures_folder() {
+    let folder = shown_pictures().expect("Windows names the folder for every user");
+    assert!(folder.is_absolute() && !folder.to_string_lossy().contains('%'), "{}", folder.display());
 }
 
 /// The active document's name without its extension.

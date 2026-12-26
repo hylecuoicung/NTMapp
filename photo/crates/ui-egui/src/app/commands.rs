@@ -107,6 +107,16 @@ impl PhotocraftApp {
         r
     }
 
+    /// NTMapp: the status bar after command `id` answered: what [`nothing_done`] says, and no longer that an earlier run
+    /// found nothing.
+    fn say_nothing_done(&mut self, id: &str, answer: &Value) {
+        if let Some(said) = nothing_done(id, answer) {
+            self.ui.status = said;
+        } else if found_nothing(id).contains(&self.ui.status.as_str()) {
+            self.ui.status.clear();
+        }
+    }
+
     fn run_command_at_depth(&mut self, id: &str, params: Value) -> Result<Value, String> {
         self.sync_document_snap();
         // Commands never see Apply Data Set's Preview: it is not the document (a Save would write
@@ -286,10 +296,8 @@ impl PhotocraftApp {
                     self.ui.status.clear();
                     self.ui.status_error = false;
                 }
-                if self.run_depth == 1
-                    && let Some(said) = nothing_done(id, answer)
-                {
-                    self.ui.status = said;
+                if self.run_depth == 1 {
+                    self.say_nothing_done(id, answer);
                 }
                 self.sync_views();
                 let removed = self.session.take_samplers_removed();
@@ -600,14 +608,25 @@ const ADDS_LAYER_MASK: [&str; 5] = [
     "layer.layerMask.fromTransparency",
 ];
 
+/// NTMapp: what the status bar says when command `id`, which looks for something in the picture, finds nothing. The menus
+/// say the first one, and the bar of a tool may say another one.
+fn found_nothing(id: &str) -> Vec<&'static str> {
+    match id {
+        "select.subject" => vec![tl!("No subject found — try Object Selection or the Lasso"), tl!("No subject found — try a rectangle around the object")],
+        "select.sky" => vec![tl!("No sky was detected")],
+        "select.focusArea" => vec![tl!("No area in focus found in this picture")],
+        // A stroke of the tool, which says so itself.
+        "select.quick" => vec![tl!("Quick Selection found nothing there")],
+        _ => Vec::new(),
+    }
+}
+
 /// NTMapp: what the status bar says after a menu command that ran and had nothing to do or found nothing. Only scripts
 /// read its answer, and the person who chose it saw nothing happen at all.
 fn nothing_done(id: &str, answer: &Value) -> Option<String> {
     let unchanged = answer.get("changed") == Some(&Value::Bool(false));
     let said = match id {
-        "select.subject" if unchanged => tl!("No subject found — try Object Selection or the Lasso"),
-        "select.sky" if unchanged => tl!("No sky found in this picture"),
-        "select.focusArea" if unchanged => tl!("No area in focus found in this picture"),
+        "select.subject" | "select.sky" | "select.focusArea" if unchanged => found_nothing(id).first().copied()?,
         "file.import.wiaSupport" => tl!("Importing from a scanner or a camera is not supported yet. Save the scan as a file and open the file."),
         "type.resolveMissingFonts" => {
             let missing: Vec<&str> = answer.get("missing")?.as_array()?.iter().filter_map(Value::as_str).collect();
@@ -718,4 +737,61 @@ fn a_command_that_finds_nothing_says_so() {
         assert_ne!(answer.get("changed"), Some(&json!(true)), "{id} finds nothing in one color: {answer}");
         assert!(!app.ui.status.is_empty(), "{id}");
     }
+}
+
+/// NTMapp: what a search of the picture says when it finds nothing is gone after the next one that finds something.
+#[cfg(test)]
+#[test]
+fn a_search_that_finds_something_takes_back_that_it_found_nothing() {
+    use photocraft_geom::Rect;
+    type Picture = fn(i32, i32, f32) -> [f32; 3];
+    let paint = |app: &mut PhotocraftApp, picture: Picture| {
+        let area = Rect::new(0, 0, 200, 160);
+        let mut noise = photocraft_algo::segment::Rng::new(2);
+        app.session
+            .edit("Paint", |doc, _| {
+                let surface = doc.layers[0].surface_mut().unwrap();
+                let format = surface.format();
+                let mut pixels = Vec::new();
+                for (y, x) in (area.y0..area.y1).flat_map(|y| (area.x0..area.x1).map(move |x| (y, x))) {
+                    let [r, g, b] = picture(x, y, noise.normal()).map(|v| v.clamp(0.0, 1.0));
+                    pixels.extend(photocraft_raster::from_rgba(&format, [r, g, b, 1.0]));
+                }
+                surface.write_region(area, &pixels);
+                Ok(())
+            })
+            .unwrap();
+    };
+    let plain: Picture = |_, _, _| [0.31, 0.25, 0.13];
+    let subject: Picture = |x, y, noise| {
+        let (n, stripes) = (0.05 * noise, ((x + y) as f32 * 0.35).sin() * 0.5 + 0.5);
+        let inside = (x - 100).pow(2) + (y - 80).pow(2) <= 45 * 45;
+        if inside { [0.85 + 0.05 * stripes + n, 0.2 + 0.3 * stripes + n, 0.15 + n] } else { [0.25 + n, 0.45 + n, 0.7 + n] }
+    };
+    let sharp_on_the_left: Picture = |x, _, noise| [if x < 100 { 0.5 + 0.15 * noise } else { 0.5 }; 3];
+    let sky: Picture = |_, y, _| if y < 92 { [0.30, 0.65, 0.95] } else { [0.31, 0.25, 0.13] };
+
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 200, "height": 160})).unwrap();
+    for (id, picture) in [("select.subject", subject), ("select.focusArea", sharp_on_the_left), ("select.sky", sky)] {
+        paint(&mut app, plain);
+        let answer = app.run(id, json!({})).unwrap();
+        assert_eq!(answer["changed"], json!(false), "{id} finds nothing in one color");
+        assert!(!app.ui.status.is_empty(), "{id} says so");
+        paint(&mut app, picture);
+        let answer = app.run(id, json!({})).unwrap();
+        assert_eq!(answer["changed"], json!(true), "{id}");
+        assert!(app.ui.status.is_empty(), "{id} found something: {}", app.ui.status);
+    }
+    // The bar of Object Selection says it in its own words.
+    paint(&mut app, subject);
+    app.ui.status = tl!("No subject found — try a rectangle around the object").into();
+    app.run("select.subject", json!({})).unwrap();
+    assert!(app.ui.status.is_empty(), "{}", app.ui.status);
+    // Quick Selection says it at the end of a stroke, and the next stroke starts on the object.
+    app.run("select.deselect", json!({})).unwrap();
+    app.ui.status = tl!("Quick Selection found nothing there").into();
+    let answer = app.run("select.quick", json!({"points": [[100, 80]], "size": 20})).unwrap();
+    assert_eq!(answer["changed"], json!(true));
+    assert!(app.ui.status.is_empty(), "{}", app.ui.status);
 }

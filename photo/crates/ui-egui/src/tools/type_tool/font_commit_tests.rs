@@ -551,3 +551,31 @@ fn the_text_has_the_keyboard_again_after_a_pick_in_the_bar() {
     h.run();
     assert!(h.state().ui.text_edit.is_none(), "Escape ends the edit");
 }
+
+/// NTMapp: a tap brings its press and its release in one frame. One on a button of the bar that ends the typing of a size
+/// enters the size and gives the keyboard back to the text as a click does.
+#[test]
+fn the_text_has_the_keyboard_again_after_a_tap_that_ends_the_typing_of_a_size() {
+    let (mut h, id) = fixture(0, "abc");
+    select(&mut h, [3, 3]);
+    h.run();
+    h.get_by_role_and_label(Role::SpinButton, "Set font size").click();
+    h.run();
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h.run();
+    h.event(egui::Event::Text("30".into()));
+    h.run();
+    let at = h.query_all_by_label("Center text").next().expect("the bar's button").rect().center();
+    h.input_mut().events.push(egui::Event::PointerMoved(at));
+    for pressed in [true, false] {
+        let (button, modifiers) = (egui::PointerButton::Primary, Modifiers::NONE);
+        h.input_mut().events.push(egui::Event::PointerButton { pos: at, button, pressed, modifiers });
+    }
+    h.run_steps(6);
+    h.event(egui::Event::Text("Z".into()));
+    h.run_steps(3);
+    let doc = &h.state().session.active().unwrap().doc;
+    let text = layer(doc, id);
+    assert_eq!(text.text, "abcZ", "what is typed next goes into the text");
+    assert_eq!(text.char_runs().last().map(|run| run.style.size_pt), Some(30.0), "in the size that was typed");
+}

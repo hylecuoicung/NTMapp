@@ -507,7 +507,7 @@ pub fn named(text: &str) -> std::borrow::Cow<'_, str> {
 
 /// NTMapp: the engine begins a refusal with the id of the command, which is for scripts and agents:
 /// they get it whole. A person reads what is wrong: "invalid parameters for `file.new`: the image is
-/// too large" says "The image is too large".
+/// too large" says "The image is too large". One that begins with a file keeps the file's own name.
 pub fn for_people(text: &str) -> std::borrow::Cow<'_, str> {
     use std::borrow::Cow;
     const REFUSALS: [(&str, &str); 2] = [("invalid parameters for `", "`: "), ("command `", "` is not available right now: ")];
@@ -516,8 +516,11 @@ pub fn for_people(text: &str) -> std::borrow::Cow<'_, str> {
         Some((before, rest.split_once(end)?.1))
     });
     let Some((before, why)) = refused else { return Cow::Borrowed(text) };
+    // A command that runs another one has that one's refusal in its own.
+    let why = for_people(why);
+    let file = why.split(' ').next().is_some_and(|word| word.contains(['.', '/', '\\']));
     let mut letters = why.chars();
-    match letters.next().filter(|_| before.is_empty()) {
+    match letters.next().filter(|_| before.is_empty() && !file) {
         Some(first) => Cow::Owned(first.to_uppercase().chain(letters).collect()),
         None => Cow::Owned(format!("{before}{why}")),
     }

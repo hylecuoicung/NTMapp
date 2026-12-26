@@ -1086,9 +1086,10 @@ pub(crate) fn command_params(command: &str, fields: &DialogFields) -> Value {
         map.insert("centerY".into(), json!(y / 100.0));
     }
     // NTMapp: until a color is picked in the image, Localized Color Clusters is the plain color range, as in Select >
-    // Color Range. The command refuses it without a place, and OK closed the dialog with that error.
-    let picked = |key: &str| map.get(key).and_then(Value::as_array).is_some_and(|points| !points.is_empty());
-    if command == rows::REPLACE_COLOR && !picked("points") && !picked("subtractPoints") {
+    // Color Range. A subtracted color is no place either. The command refuses the clusters without one, and OK closed the
+    // dialog with that error.
+    let picked = map.get("points").and_then(Value::as_array).is_some_and(|points| !points.is_empty());
+    if command == rows::REPLACE_COLOR && !picked {
         map.remove("localized");
     }
     // NTMapp: from upstream #26843.

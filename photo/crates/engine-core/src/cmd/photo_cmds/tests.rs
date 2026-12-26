@@ -693,6 +693,23 @@ fn photomerge_open_documents_ignores_the_folder() {
     }
 }
 
+/// NTMapp: with no document open, a merge of the open documents says that. The folder beside them is not read, so it is
+/// not blamed for having no images, as one that was read is.
+#[test]
+#[cfg(not(target_arch = "wasm32"))]
+fn a_merge_without_an_open_document_says_so() {
+    let folder = temp_dir("no-images");
+    for cmd in ["file.automate.photomerge", "file.automate.mergeToHdrPro"] {
+        let said = |params: Value| crate::session().execute(cmd, params).unwrap_err().to_string();
+        for paths in [json!(""), json!(folder.to_string_lossy()), json!([])] {
+            let why = said(json!({"useOpenDocuments": true, "paths": paths}));
+            assert!(why.contains("document is open") && !why.contains("folder"), "{cmd}: {why}");
+        }
+        let why = said(json!({"paths": folder.to_string_lossy()}));
+        assert!(why.contains("no images") && !why.contains("document"), "{cmd}: {why}");
+    }
+}
+
 /// Vignette Removal brightens a Lab colour as brighter light would, in the linear toe of L* too: its linear red, green
 /// and blue grow by one ratio, so the colour keeps its hue and saturation (#14197).
 #[test]

@@ -344,6 +344,18 @@ fn params_send_only_what_the_mode_uses() {
     }
 }
 
+/// NTMapp: Localized Color Clusters with a subtracted color and no other is the plain color range, which the command takes.
+#[test]
+fn clusters_wait_for_a_sample_that_is_not_subtracted() {
+    let mut app = app_with_doc();
+    let mut v = ColorRangeValue::default();
+    v.samples.pick([25.0, 5.0], [40, 30], SampleTool::Subtract, Mods::default());
+    v.localized = true;
+    let p = params(&v);
+    assert_eq!(p["subtractPoints"], json!([[25.0, 5.0]]));
+    app.run(COMMAND, p).unwrap();
+}
+
 /// #145: the whole app without a GPU (no wgpu render state: the CPU canvas, as on a Linux
 /// machine whose adapter can't run the GPU canvas), on a small window. Select › Color Range…
 /// from the menu opens the dialog and draws both previews.
