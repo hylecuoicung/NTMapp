@@ -244,6 +244,15 @@ fn a_download_that_pauses_for_good_says_the_part_is_kept() {
     assert!(other.contains("timed out"));
 }
 
+/// NTMapp: a portable copy that was started from PowerShell 7 came back in its old version: the helper looked for
+/// `Expand-Archive` in PowerShell 7's modules. Without the variable Windows PowerShell looks in its own.
+#[test]
+fn the_modules_of_another_powershell_do_not_reach_the_helper() {
+    let cmd = powershell(&[]);
+    let modules = cmd.get_envs().find(|(name, _)| name.eq_ignore_ascii_case("PSModulePath"));
+    assert_eq!(modules.map(|(_, value)| value), Some(None), "taken out of what the helper inherits");
+}
+
 /// NTMapp: Explorer opens the app in the folder of the double-clicked file, and `Start-Process` reads a `[` in its
 /// working folder as a wildcard: started there, the helper installed nothing and the app stayed closed.
 #[test]

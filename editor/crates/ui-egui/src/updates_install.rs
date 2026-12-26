@@ -681,11 +681,13 @@ pub(crate) fn start_helper(job: &HelperJob) -> Result<(), String> {
 ///
 /// NTMapp: it works in the Windows folder, never in the one it would inherit: Explorer opens the app in the
 /// folder of the file that was double-clicked, and `Start-Process` fails when that folder's name has a `[`.
+/// Nor does it inherit where the modules are: an app that was started from PowerShell 7 has PowerShell 7's folder
+/// there, and that one's `Expand-Archive` fails in Windows PowerShell.
 #[cfg(any(windows, test))]
 fn powershell(args: &[String]) -> std::process::Command {
     let root = std::env::var_os("SystemRoot").map_or_else(|| PathBuf::from(r"C:\Windows"), PathBuf::from);
     let mut cmd = craft::update::process::command(root.join(r"System32\WindowsPowerShell\v1.0\powershell.exe"));
-    cmd.args(args).current_dir(root);
+    cmd.args(args).current_dir(root).env_remove("PSModulePath");
     cmd
 }
 
@@ -1075,6 +1077,15 @@ mod tests {
             assert_eq!(decoded(&args[7]), script);
         }
         assert!(helper_script(&HelperJob { scope: None, ..job(Kind::Msi) }, "pixeldigital-editor.exe").is_err(), "no context, no msiexec");
+    }
+
+    /// NTMapp: a portable copy that was started from PowerShell 7 came back in its old version: the helper looked for
+    /// `Expand-Archive` in PowerShell 7's modules. Without the variable Windows PowerShell looks in its own.
+    #[test]
+    fn the_modules_of_another_powershell_do_not_reach_the_helper() {
+        let cmd = powershell(&[]);
+        let modules = cmd.get_envs().find(|(name, _)| name.eq_ignore_ascii_case("PSModulePath"));
+        assert_eq!(modules.map(|(_, value)| value), Some(None), "taken out of what the helper inherits");
     }
 
     /// NTMapp: Explorer opens the app in the folder of the double-clicked file, and `Start-Process` reads a `[` in
