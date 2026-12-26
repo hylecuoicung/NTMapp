@@ -194,6 +194,9 @@ pub(super) fn judge(desk: &mut Desk, subject: &str, opened: &Opened, report: &mu
     }
     texts(desk, viewport, subject, look, top, popup.shown, report);
     let around: Rect = popup.shown;
+    if opened.entries.is_empty() && matches!(popup.role, Role::ListBox | Role::Menu | Role::Tree) {
+        report.note(subject, &screen, "what it opens has nothing to choose from");
+    }
     let mut hidden: Vec<Part> = opened.entries.iter().filter(|entry| !entry.whole()).cloned().collect();
     for step in [vec2(0.0, -WHEEL), vec2(0.0, WHEEL)] {
         if !hidden.is_empty() {

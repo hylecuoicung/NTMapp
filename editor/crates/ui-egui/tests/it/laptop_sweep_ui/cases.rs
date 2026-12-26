@@ -194,6 +194,11 @@ impl Case {
         Laptop::showing((!self.panels).then_some(panel), self.session, self.builder(), size)
     }
 
+    /// The same with a whole workspace, as a user has it.
+    pub fn launch_in_a_workspace(&self, size: Size) -> Laptop {
+        Laptop::showing(None, self.session, self.builder(), size)
+    }
+
     fn builder(&self) -> HarnessBuilder<FilmcraftApp> {
         if self.slow { builder().with_step_dt(1.0 / 60.0) } else { builder() }
     }
@@ -385,12 +390,12 @@ fn show_panel(d: &mut Laptop, panel: PanelKind) {
     d.frames(3);
 }
 
-fn select_first_clip(d: &mut Laptop) {
+pub fn select_first_clip(d: &mut Laptop) {
     let clip = d.video(0);
     d.select(&clip);
 }
 
-fn select_first_sound(d: &mut Laptop) {
+pub fn select_first_sound(d: &mut Laptop) {
     let clip = d.audio(0);
     d.select(&clip);
 }

@@ -49,6 +49,26 @@ const SOUNDS: [&str; 4] = ["dialogue", "music", "sfx", "ambience"];
 
 /// The number fields of a panel or page a number is typed into.
 const NUMBERS: usize = 4;
+/// Those that are longer than their room in the small window: the wheel takes a typed number out of view there.
+const LONG: [Part; 4] = [Part::Panel(PanelKind::LumetriColor), Part::Panel(PanelKind::EssentialSound), Part::Panel(PanelKind::Properties), Part::Page];
+/// The switches of Essential Sound that are off at first: the numbers beside them take no value until then.
+const SWITCHES: [&str; 13] = [
+    "repair.noise.on",
+    "repair.rumble.on",
+    "repair.dehum.on",
+    "repair.deess.on",
+    "repair.reverb.on",
+    "clarity.dynamics.on",
+    "clarity.eq.on",
+    "clarity.enhance.on",
+    "creative.reverb.on",
+    "creative.width.on",
+    "ducking.enabled",
+    "pan.enabled",
+    "volume.on",
+];
+/// What gives the Export page a size and a rate to type, which follow the source at first.
+const OF_ITS_OWN: [&str; 2] = ["export.video.matchSize", "export.video.fixedBitrate"];
 
 /// Whether the extreme size is looked at too, for its note beside the pictures.
 fn told() -> bool {
@@ -288,7 +308,7 @@ pub fn open_all(size: Size, b: fn() -> HarnessBuilder<FilmcraftApp>, see: &mut d
 }
 
 /// Opens the closed sections of `part` as a screen reader does; how many there were.
-fn open_sections(d: &mut Laptop, part: Part) -> usize {
+pub fn open_sections(d: &mut Laptop, part: Part) -> usize {
     let (mut asked, mut opened) = (BTreeSet::new(), 0);
     loop {
         let look = d.look();
@@ -320,63 +340,108 @@ fn open_sections(d: &mut Laptop, part: Part) -> usize {
 }
 
 /// The faults of the number fields of every panel and page: a number typed into one stays in it while the panel scrolls far
-/// away with the wheel, and is what the field shows once it is entered.
+/// away with the wheel, and is what the field shows once it is entered. In a panel no field has the keyboard then.
 pub fn typed_numbers() -> Vec<String> {
     let mut faults = Vec::new();
     let mut typed = 0;
+    let mut turned_away = Vec::new();
     open_all(SIZES[1], builder, &mut |d, part, name, _| {
+        let_numbers(d, part);
         let takes = |look: &Look, node: NodeKey| !look.tree.is_disabled_key(node) && !look.is_read_only(node) && !look.in_row(node);
         let is_number = |look: &Look, node: NodeKey| look.kind(node) == Some(Kind::SpinButton) && takes(look, node);
         let fields = controls(d, &Scope { root: &|look| part.root(look), wanted: &is_number });
         let step = fields.len().div_ceil(NUMBERS).max(1);
         for field in fields.iter().step_by(step) {
             typed += 1;
-            let found = guarded(&field.what, || a_typed_number(d, part, field).err().into_iter().collect());
+            let found = guarded(&field.what, || match a_typed_number(d, part, field) {
+                Ok(away) => {
+                    turned_away.extend(away.then_some(part));
+                    Vec::new()
+                }
+                Err(fault) => vec![fault],
+            });
             faults.extend(found.into_iter().map(|fault| format!("{name}: {}: {fault}", field.what)));
         }
     });
     if typed == 0 {
         faults.push("no number was typed".to_owned());
     }
+    let stayed = LONG.iter().filter(|part| !turned_away.contains(part));
+    faults.extend(stayed.map(|part| format!("{}: the wheel takes no typed number out of view", part.name())));
     faults
 }
 
-/// Types another number into `field` of `part`, scrolls it away, enters the number and scrolls back to it.
-fn a_typed_number(d: &mut Laptop, part: Part, field: &Control) -> Result<(), String> {
+/// Turns the switches of Essential Sound on, for the numbers beside them.
+pub fn switch_sound_on(d: &mut Laptop) {
+    let clip = d.audio(0).id.0;
+    for switch in SWITCHES {
+        d.exec("essentialSound.set", json!({"clips": [clip], "key": switch, "value": true}));
+    }
+}
+
+/// Lets the numbers of `part` be typed that wait for a setting beside them.
+fn let_numbers(d: &mut Laptop, part: Part) {
+    if part == Part::Panel(PanelKind::EssentialSound) {
+        switch_sound_on(d);
+    }
+    for own in OF_ITS_OWN {
+        if part == Part::Page && d.has(own) {
+            d.click(own);
+        }
+    }
+    d.frames(3);
+}
+
+/// Types another number into `field` of `part`, scrolls it away, enters the number and scrolls back to it. Whether the
+/// field was out of view when the number was entered.
+fn a_typed_number(d: &mut Laptop, part: Part, field: &Control) -> Result<bool, String> {
     let scope = Scope { root: &|look| part.root(look), wanted: &|_, _| true };
     let shown = |d: &mut Laptop, field: &Control| {
         let raw = roll_to_control(d, &scope, field).ok_or("it does not come into view")?;
         let look = d.look();
         let node = look.find(raw).ok_or("it went away")?;
-        Ok::<_, String>((look.part(node, look.window).center(), look.tree.numeric_of(node)))
+        Ok::<_, String>((node, look.part(node, look.window), look.tree.numeric_of(node)))
     };
-    let (at, number) = shown(d, field)?;
+    let (node, at, number) = shown(d, field)?;
     let number = number.ok_or("it tells no number")?;
     let before = number.value.ok_or("it has no value")?;
-    // as whole a number as its range has beside the one it shows
-    let near = [before.trunc() + 1.0, before.trunc() - 1.0, number.range.end().midpoint(*number.range.start())];
+    // as whole a number as its range has a step beside the one it shows
+    let step = number.step.unwrap_or(1.0).max(1.0);
+    let near = [before.trunc() + step, before.trunc() - step, number.range.end().midpoint(*number.range.start())];
     let wanted = near.into_iter().find(|value| number.range.contains(value) && *value != before).ok_or("its range has one number")?;
-    d.click_at(at);
+    d.click_at(at.center());
     d.ok("ui.key", json!({"key": "Cmd+A"}));
     d.ok("ui.type", json!({"text": format!("{wanted}")}));
     d.frames(2);
     let look = d.look();
-    let frame = part.root(&look).map(|root| look.full(root)).filter(|full| full.is_positive()).unwrap_or(look.window);
-    // over the names beside the fields, there and back: the field is far out of view between
-    for way in [-4000.0, 4000.0] {
-        d.wheel(pos2(frame.min.x + 12.0, frame.center().y), vec2(0.0, way));
+    // over the names beside the fields, at the start of the view the field scrolls in
+    let view = look.find(node.raw()).and_then(|node| look.scroller_of(node, &scope)).ok_or("it went away as it was typed in")?;
+    let names = pos2(view.min.x + 8.0, view.center().y);
+    // there and back, and away again
+    for way in [-4000.0, 4000.0, -4000.0] {
+        d.wheel(names, vec2(0.0, way));
     }
-    d.wheel(pos2(frame.min.x + 12.0, frame.center().y), vec2(0.0, -4000.0));
+    let look = d.look();
+    let away = look.find(node.raw()).is_none_or(|node| !look.part(node, look.window).is_positive());
     d.press("Enter");
+    if part == Part::Page {
+        // a number of the Export page keeps the keyboard, and the wheel steps the one that has it: on the way back it turns over this one
+        d.harness.ctx.memory_mut(|memory| memory.focused().into_iter().for_each(|id| memory.surrender_focus(id)));
+    } else {
+        d.frames(4);
+        if d.harness.ctx.text_edit_focused() {
+            return Err(format!("a field still has the keyboard once {wanted} is entered{}", if away { " out of view" } else { "" }));
+        }
+    }
     to_the_top(d, &scope);
-    let (_, number) = shown(d, field)?;
+    let (.., number) = shown(d, field)?;
     let after = number.and_then(|number| number.value).ok_or("it has no value any more")?;
     // a field may round what it gets, never back to what it was
-    if (after - wanted).abs() < (after - before).abs() { Ok(()) } else { Err(format!("{wanted} was typed for {before}, and it shows {after}")) }
+    if (after - wanted).abs() < (after - before).abs() { Ok(away) } else { Err(format!("{wanted} was typed for {before}, and it shows {after}")) }
 }
 
 /// A part of the window whose controls are looked at.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub enum Part {
     /// The body of a docked panel.
     Panel(PanelKind),
@@ -457,7 +522,7 @@ impl Part {
             if at.width() < least.x || at.height() < least.y {
                 faults.push(format!("it is squeezed to {}", place(at)));
             }
-            if !look.under(root).into_iter().any(|node| look.part(node, at).is_positive()) {
+            if !look.says_something(root, at) {
                 faults.push("nothing in it shows".to_owned());
             }
         }

@@ -15,9 +15,25 @@ use super::look::Part;
 /// The faults that are known and left for now: what the line that tells one has in it, and what is known about it. They
 /// are told as notes, and a test still fails with any other.
 const LEFT: &[(&[&str], &str)] = &[
-    (&["ComboBox \"Font family\"", "cannot be scrolled to it"], "the library's list hides its last font; the search field above it finds that one"),
-    (&["xportAs (", "\"New…\"", "is not whole in view"], "the name of a new preset is asked for below the row, where the column has to be scrolled"),
+    (
+        &["ComboBox \"Font family\"", "TreeItem \"Inter\"", "cannot be scrolled to it"],
+        "the library's list hides its last font; the search field above it finds that one",
+    ),
+    (&["xportAs (", "Button \"OK\"", "(after a click on Button \"New…\")"], NEW_PRESET),
+    (&["xportAs (", "Button \"Cancel\"", "(after a click on Button \"New…\")"], NEW_PRESET),
+    (&["file.automate.batch (", A_NAME, LATE], NO_SUCH_PATH),
+    (&["file.automate.contactSheetII (", A_NAME, LATE], NO_SUCH_PATH),
+    (&["file.automate.lensCorrection (", A_NAME, LATE], NO_SUCH_PATH),
+    (&["file.automate.photomerge (", A_NAME, LATE], NO_SUCH_PATH),
+    (&["file.export.artboardsToPdf (", A_NAME, LATE], NO_SUCH_PATH),
+    (&["image.adjustments.colorLookup (", A_NAME, LATE], NO_SUCH_PATH),
+    (&["plugin.install (", A_NAME, LATE], NO_SUCH_PATH),
 ];
+
+const NEW_PRESET: &str = "the name of a new preset is asked for below the row, where the column has to be scrolled";
+const A_NAME: &str = "with a name in its empty fields";
+const LATE: &str = "(only once it is closed)";
+const NO_SUCH_PATH: &str = "a path that is typed and leads nowhere, or to another kind of file, is told once the form is closed";
 
 /// The folder the pictures and the reports go to, where one is named.
 pub(super) fn folder() -> Option<PathBuf> {

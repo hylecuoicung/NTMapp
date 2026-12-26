@@ -1,6 +1,8 @@
 //! What a person types into a dialog is answered in plain words: a name, nothing at all, or a number that is 0 or far too
 //! large. Enter then does it, or says what is wrong while the dialog is still there to put it right, and without a
-//! command's or a parameter's name.
+//! command's or a parameter's name. An Enter that does nothing and says nothing is a note: in some dialogs a value is
+//! still missing. One that works only at the second press is a fault, but in a search field: there the first goes to the
+//! list that is searched.
 
 use std::collections::BTreeSet;
 
@@ -99,31 +101,45 @@ fn noted(desk: &mut Desk, front: Front) -> BTreeSet<String> {
 /// Fills the fields of the dialog of `stop` with `typed` and presses Enter.
 fn answers(desk: &mut Desk, stop: &Stop<'_>, typed: &Typed, report: &mut Report) {
     let id = stop.opener.id.as_str();
-    if !takes_enter(id) || typed.not.iter().any(|(not, _)| *not == id) {
-        return;
-    }
     let subject = subject(stop.opener);
+    if !takes_enter(id) {
+        return report.note(&subject, &SMALL, "Enter was not pressed: it would change more than the documents of the tests");
+    }
+    if let Some((_, why)) = typed.not.iter().find(|(not, _)| *not == id) {
+        return report.note(&subject, &SMALL, &format!("it was not tried {}: {why}", typed.how));
+    }
     desk.stage(stop.scene, report);
     let Opened::Dialog(front) = open(desk, stop.opener) else { return report.fault(&subject, &SMALL, "it did not open again") };
     let viewport = desk.window_of(front);
     let look = desk.rest(viewport);
     let top = desk.part_of(front, &look);
-    if typed.fields == Fields::Empty && able(&footer(&look, top)) {
-        // It waits for nothing.
-        return;
-    }
     let fits = look.controls(top).into_iter().filter(|part| match typed.fields {
         Fields::Texts => part.is_field() && !part.numeric,
         Fields::Empty => part.is_field() && !part.numeric && part.value.is_empty(),
         Fields::Numbers => part.is_field() && part.numeric,
     });
-    let fields: Vec<NodeId> = fits.map(|part| part.id).take(FIELDS).collect();
+    let mut fields: Vec<(NodeId, String)> = fits.map(|part| (part.id, part.title())).collect();
     if fields.is_empty() {
         return;
     }
+    let past = fields.split_off(fields.len().min(FIELDS));
+    if !past.is_empty() {
+        report.note(&subject, &SMALL, &format!("{} more fields were left as they are {}", past.len(), typed.how));
+    }
     let mut said = BTreeSet::new();
-    for id in fields {
-        let Some(part) = in_view(desk, viewport, id) else { continue };
+    let mut searched = false;
+    for (id, title) in fields {
+        // The keyboard goes to a field out of view, and the note about the one before comes over the dialog.
+        let mut stands = in_view(desk, viewport, id);
+        let note = noted(desk, front);
+        if !note.is_empty() {
+            said.extend(note);
+            stands = in_view(desk, viewport, id);
+        }
+        let Some(part) = stands else {
+            report.note(&subject, &SMALL, &format!("{title} was left as it is {}: it did not come into view", typed.how));
+            continue;
+        };
         let at = pos2(part.shown.min.x + 0.25 * part.shown.width(), part.shown.center().y);
         desk.click(viewport, at);
         let note = noted(desk, front);
@@ -132,7 +148,9 @@ fn answers(desk: &mut Desk, stop: &Stop<'_>, typed: &Typed, report: &mut Report)
             desk.click(viewport, at);
         }
         desk.write(viewport, typed.text);
+        searched = title.contains("\"Search");
     }
+    said.extend(noted(desk, front));
     let before = told(desk, viewport);
     for _ in 0..PRESSES {
         desk.key(viewport, Key::Enter, Modifiers::NONE);
@@ -158,6 +176,9 @@ fn answers(desk: &mut Desk, stop: &Stop<'_>, typed: &Typed, report: &mut Report)
     said.remove("");
     let words = said.into_iter().collect::<Vec<_>>().join(" / ");
     let line = format!("Enter {}: {state}; it says: {words}", typed.how);
+    if desk.front() == Some(front) && words.is_empty() && !searched && works_again(desk, front) {
+        return report.fault(&subject, &SMALL, &format!("Enter {} works only when it is pressed twice", typed.how));
+    }
     if coded(&words) {
         report.fault(&subject, &SMALL, &format!("{line} (a developer's words)"));
     } else if desk.front().is_none() && !status.is_empty() && !FAILS.iter().any(|(known, _)| *known == id) {
@@ -165,6 +186,17 @@ fn answers(desk: &mut Desk, stop: &Stop<'_>, typed: &Typed, report: &mut Report)
     } else {
         report.note(&subject, &SMALL, &line);
     }
+}
+
+/// Whether a second Enter closes the dialog `front`, which the first left as it was, or brings something up over it.
+fn works_again(desk: &mut Desk, front: Front) -> bool {
+    let viewport = desk.window_of(front);
+    let look = desk.look(viewport);
+    let top = desk.part_of(front, &look);
+    let (ready, asked) = (able(&footer(&look, top)), desk.handed_over());
+    desk.key(viewport, Key::Enter, Modifiers::NONE);
+    desk.frames(2);
+    ready && desk.front() != Some(front) && desk.handed_over() == asked
 }
 
 fn every_dialog(name: &str, typed: &Typed, part: usize) {

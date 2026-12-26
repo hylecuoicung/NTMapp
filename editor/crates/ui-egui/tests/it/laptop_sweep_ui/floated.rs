@@ -38,6 +38,11 @@ const TITLE_BAR: f32 = 28.0;
 const LEAST: Vec2 = vec2(120.0, 90.0);
 /// The most turns of the wheel in one window.
 const TURNS: usize = 80;
+/// How much has to show of a control that is larger than the window, as wide as a field across a whole panel or as high as
+/// a picture; all of the window's room, where that is less.
+const ENOUGH: Vec2 = vec2(320.0, 60.0);
+/// How far a control may stick out of the window and still count as shown: layouts round to whole pixels.
+const ROUNDING: f32 = 1.5;
 
 /// The panel's window as the stand-in shows it.
 #[derive(Clone, Copy)]
@@ -243,12 +248,18 @@ impl Desk {
     fn out_of_reach(&mut self, panel: PanelKind) -> Vec<String> {
         let mut seen: HashSet<NodeKey> = HashSet::new();
         let mut faults = Vec::new();
-        for _ in 0..TURNS {
+        for turn in 0..=TURNS {
             let Some(size) = SHOWN.get().map(|window| window.at.size()) else { break };
             let body = Rect::from_min_size(Pos2::ZERO, size);
             let controls = self.controls(panel);
-            seen.extend(controls.iter().filter(|(_, at, _)| body.expand(1.5).contains_rect(*at)).map(|(node, ..)| *node));
-            let Some((node, at, name)) = controls.into_iter().find(|(node, ..)| !seen.contains(node)) else { break };
+            seen.extend(controls.iter().filter(|(_, at, _)| shows(*at, body)).map(|(node, ..)| *node));
+            let left: Vec<_> = controls.into_iter().filter(|(node, ..)| !seen.contains(node)).collect();
+            if turn == TURNS {
+                let what = left.into_iter().map(|(_, at, name)| format!("does not show {name} in {TURNS} turns of the wheel, at {}", place(at)));
+                faults.extend(what);
+                break;
+            }
+            let Some((node, at, name)) = left.into_iter().next() else { break };
             let by = vec2(past(at.x_range(), body.x_range()), past(at.y_range(), body.y_range()));
             let beside = at.center().clamp(body.min + Vec2::splat(16.0), body.max - Vec2::splat(16.0));
             let moved = [beside, body.center()].into_iter().any(|pointer| {
@@ -261,7 +272,9 @@ impl Desk {
                 faults.push(format!("of {:.0}x{:.0} points leaves {name} out of reach, at {}", size.x, size.y, place(at)));
             }
         }
-        if seen.is_empty() {
+        if SHOWN.get().is_none() {
+            faults.push("is gone once the wheel turned over it".to_owned());
+        } else if seen.is_empty() {
             faults.push("has no control in it".to_owned());
         }
         faults
@@ -300,6 +313,15 @@ impl Desk {
         faults.extend(self.on_the_laptop(SHOWN.get().map(|window| window.at)).map(|fault| format!("{fault}, once its second screen is gone")));
         faults
     }
+}
+
+/// Whether a control at `at` shows in a window with the room `body`: all of it, or enough of one that is larger than that.
+fn shows(at: Rect, body: Rect) -> bool {
+    let along = |full: Rangef, room: Rangef, enough: f32| {
+        let least = if full.span() > room.span() { enough.min(room.span()) } else { full.span() };
+        full.max.min(room.max) - full.min.max(room.min) >= least - ROUNDING
+    };
+    along(at.x_range(), body.x_range(), ENOUGH.x) && along(at.y_range(), body.y_range(), ENOUGH.y)
 }
 
 /// How far the wheel has to turn for a control at `part` to come into `whole`.

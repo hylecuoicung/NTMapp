@@ -66,6 +66,9 @@ fn round(desk: &mut Desk, stop: &Stop<'_>, report: &mut Report) {
             if stops.len() == STOPS {
                 report.fault(&subject, &screen, &format!("Tab does not come round in {STOPS} stops"));
             }
+            if let Some(back) = stops.iter().position(|stop| *stop == on.id).filter(|back| *back > 0) {
+                report.note(&subject, &screen, &format!("Tab comes back to {}, stop {} of {}, and not to the first", on.title(), back + 1, stops.len()));
+            }
             for part in missed(&look, top, &stops) {
                 report.note(&subject, &screen, &format!("Tab does not come to {part}"));
             }

@@ -353,9 +353,15 @@ fn answered(case: &Case, by_key: bool) -> Option<(String, Vec<String>)> {
         d.click_at(look.full(button).center());
         d.rest_pointer();
     }
-    // the work it started comes to its end, but for a long export
+    // the work it started comes to its end, but for a long export; a message is gone after some seconds, which the work may
+    // take, so the last one counts
     let mut works = true;
+    let mut message = String::new();
     for _ in 0..200 {
+        let app = d.app();
+        if !app.ui.status.is_empty() {
+            message.clone_from(&app.ui.status);
+        }
         d.frames(1);
         works = d.app().session.jobs.iter().any(|job| !job.progress.finished.load(Ordering::Relaxed));
         if !works {
@@ -379,7 +385,8 @@ fn answered(case: &Case, by_key: bool) -> Option<(String, Vec<String>)> {
     forget_times(&mut project);
     let app = d.app();
     let behind = format!("page {}, project {}, unsaved: {}, {} steps to undo, {} jobs", kept.page, kept.project, app.session.is_dirty(), kept.undo, kept.jobs);
-    let said = format!("the message {:?}", without_numbers(&hide(&app.ui.status)));
+    let last = if app.ui.status.is_empty() { &message } else { &app.ui.status };
+    let said = format!("the message {:?}", without_numbers(&hide(last)));
     let preferences = format!("the workspaces {:?} {}", dock::names(&app.workspaces), serde_json::to_string(&app.session.prefs).unwrap());
     let texts = [format!("the dialogs {dialogs:?}"), format!("the file windows {asked:?}"), behind, said, project.to_string(), preferences];
     Some((name, texts.map(|text| hide(&text)).into()))
@@ -532,16 +539,27 @@ enum Way {
     Yes,
 }
 
+impl Way {
+    /// The window the dialog opens in. For the keys it is a whole workspace, where any panel may take one of them; for the
+    /// clicks the Timeline alone, which is laid out much faster.
+    fn window(self, case: &Case) -> Laptop {
+        match self {
+            Self::Escape => case.launch_in_a_workspace(SIZE),
+            Self::No | Self::Yes => case.launch_over(PanelKind::Timeline, SIZE),
+        }
+    }
+}
+
 /// Space plays again after each dialog, whichever way it was closed; until then the Timeline's keys do nothing.
 pub fn space_after(cases: &[Case]) -> Vec<String> {
     let each = |case: &Case| -> Vec<String> {
-        let mut d = case.launch_over(PanelKind::Timeline, SIZE);
-        let ways = [Way::Escape, Way::No, Way::Yes].into_iter().filter(|way| match way {
-            Way::Escape => case.no_escape.is_none(),
-            Way::No => true,
-            Way::Yes => case.no_enter.is_none(),
-        });
-        ways.filter_map(|way| space(&mut d, case, way).err().map(|fault| format!("{}: {fault}", case.name))).collect()
+        let by_key: &[Way] = if case.no_escape.is_none() { &[Way::Escape] } else { &[] };
+        let by_click: &[Way] = if case.no_enter.is_none() { &[Way::No, Way::Yes] } else { &[Way::No] };
+        let in_one_window = |ways: &[Way]| -> Vec<String> {
+            let Some(mut d) = ways.first().map(|way| way.window(case)) else { return Vec::new() };
+            ways.iter().filter_map(|way| space(&mut d, case, *way).err().map(|fault| format!("{}: {fault}", case.name))).collect()
+        };
+        [by_key, by_click].into_iter().flat_map(in_one_window).collect()
     };
     cases.iter().filter(|case| case.no_space.is_none()).flat_map(|case| guarded(case.name, || each(case))).collect()
 }
@@ -549,14 +567,14 @@ pub fn space_after(cases: &[Case]) -> Vec<String> {
 fn space(d: &mut Laptop, case: &Case, way: Way) -> Result<(), String> {
     d.ok("ui.set", json!({"focused": "Timeline"}));
     if case.open(d, SIZE).is_err() {
-        *d = case.launch_over(PanelKind::Timeline, SIZE);
+        *d = way.window(case);
         d.ok("ui.set", json!({"focused": "Timeline"}));
         case.open(d, SIZE)?;
     }
     let closed = match way {
         Way::Escape => {
             if let Some(key) = reaches_behind(d, case) {
-                *d = case.launch_over(PanelKind::Timeline, SIZE);
+                *d = way.window(case);
                 return Err(format!("{key} changes the timeline behind it"));
             }
             d.press("Tab");
@@ -586,7 +604,7 @@ fn space(d: &mut Laptop, case: &Case, way: Way) -> Result<(), String> {
             let works = session.jobs.iter().any(|job| !job.progress.finished.load(Ordering::Relaxed));
             if !plays || works || !d.look().dialogs().is_empty() {
                 d.stop_jobs();
-                *d = case.launch_over(PanelKind::Timeline, SIZE);
+                *d = way.window(case);
                 return Ok(());
             }
             "a click on its default button"

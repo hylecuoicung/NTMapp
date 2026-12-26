@@ -40,7 +40,10 @@
 //! - choices that only go wrong together: [`choices`], [`keys`], [`tab`] and [`values`] make one after the other at the
 //!   smallest strict size, two of the entries of a long drop-down list stand for all of them, and a dialog with more
 //!   choices than are made is noted;
-//! - the commands [`openers`] names as not run, and what needs a device, a scanner or the network.
+//! - the commands [`openers`] names as not run, the ones that have a key and no row in a menu, and what needs a device, a
+//!   scanner or the network;
+//! - whether what is only noted is right: a control Tab does not come to, an Enter without an answer ([`values`]), a place
+//!   where the right button opens nothing.
 //!
 //! The faults that are known and left are listed in [`report`], and a test tells them as notes.
 

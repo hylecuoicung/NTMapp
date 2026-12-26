@@ -15,6 +15,9 @@ use super::scenes::{SCENES, Scene};
 /// Frames a dialog may take to open after its command.
 const OPENING: usize = 12;
 
+/// The most frames most of them take: a later one is noted.
+const PROMPT: usize = 3;
+
 /// From how many seconds on a dialog is named for the time it takes a test.
 const LONG: u64 = 30;
 
@@ -97,7 +100,13 @@ pub(super) fn tour(
             desk.frames(1);
             let before = desk.look(ViewportId::ROOT);
             let outcome = catch_unwind(AssertUnwindSafe(|| {
+                let since = desk.frames;
                 let opened = open(&mut desk, &opener);
+                // One of them is for a note over the dialog.
+                let took = desk.frames - since - 1;
+                if matches!(opened, Opened::Dialog(_)) && took > PROMPT {
+                    report.note(&subject(&opener), &desk.screen, &format!("on {}, it opens {took} frames after its command", scene.name));
+                }
                 if let Opened::Nothing(said) = &opened {
                     if coded(said) {
                         report.fault(&subject(&opener), &desk.screen, &format!("on {}, it opens nothing and says: {said}", scene.name));

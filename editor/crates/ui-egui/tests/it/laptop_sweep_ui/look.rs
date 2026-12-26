@@ -59,6 +59,8 @@ const TAKE: &str = "script.take.";
 const TRACKS: [&str; 2] = ["timeline.track.", "timeline.captionTrack."];
 const TRACK_CUT: f32 = 4.0;
 const TRACK_TURN: f32 = 40.0;
+/// What the key of a sound track's row has before its number.
+const SOUND_TRACK: &str = "timeline.track.A";
 /// The lists whose rows lie at their time or are as high as the user makes them: not each of them has to show some.
 const MARKERS: &str = "timeline.markers";
 const TIMELINE: &str = "timeline.";
@@ -317,9 +319,12 @@ impl Look {
         std::iter::once(node).chain(self.holders(node)).any(is_track)
     }
 
-    /// Whether `node` is the name of a track for which the buttons of its header leave no room.
+    /// Whether `node` is what a double click in the header of a sound track folds the track with. Known and left as it is:
+    /// headers of the width they start with have no room for it beside the buttons of a sound track, so a folded one opens
+    /// with its edge or with Expand All Tracks.
     fn gave_way(&self, node: NodeKey) -> bool {
-        self.key(node).is_empty() && self.full(node).width() < 1.0 && self.is_of_a_track(node)
+        let of_sound = |holder: NodeKey| self.key(holder).strip_prefix(SOUND_TRACK).is_some_and(|number| number.parse::<u32>().is_ok());
+        self.kind(node) == Some(Kind::Button) && self.key(node).is_empty() && self.full(node).width() < 1.0 && self.holders(node).any(of_sound)
     }
 
     /// How far the wheel has to turn for the side of `node` that `frame` or a view in it cuts off.
@@ -386,6 +391,18 @@ impl Look {
         Rect::from_min_max(pos2(frame.min.x, top), frame.max)
     }
 
+    /// Whether the panel `root` shows anything in `frame` beside its tabs and its menu, which each panel has: a control, or
+    /// something with a name or a value.
+    pub fn says_something(&self, root: NodeKey, frame: Rect) -> bool {
+        let body = self.body(root, frame);
+        let own = |node: NodeKey| !self.key(node).starts_with("panel.") && self.part(node, body).is_positive();
+        let says = |node: NodeKey| {
+            let value = self.tree.value_of(node).is_some_and(|value| !value.is_empty());
+            value || !self.name(node).is_empty() || self.kind(node).is_some_and(is_control)
+        };
+        self.under(root).into_iter().any(|node| own(node) && says(node))
+    }
+
     /// Whether everything under `root` shows in `frame`, so there is nothing to scroll to.
     fn fits(&self, root: NodeKey, frame: Rect) -> bool {
         // a list lays out only the rows near its view, and the script only the lines in it
@@ -398,6 +415,15 @@ impl Look {
         let scrolls =
             |node: &NodeKey| self.kind(*node).is_some_and(is_list) || self.key(*node) == SCRIPT || self.tree.declares_key(*node, Declared::ScrollDown);
         self.in_view(root, frame, scrolls)
+    }
+
+    /// The part of `scope` that shows of the view `node` scrolls up and down in, the innermost of them; all that shows of
+    /// `scope` when there is none.
+    pub fn scroller_of(&self, node: NodeKey, scope: &Scope<'_>) -> Option<Rect> {
+        let (root, frame) = scope.frame(self)?;
+        let views = self.scrollers(root, frame);
+        let own = self.holders(node).find_map(|holder| views.iter().find(|(view, _)| view.raw() == holder.raw()));
+        Some(own.map_or(frame, |(_, shown)| *shown))
     }
 
     /// What scrolls to the side under `root`, but for the Timeline, which goes along its time: on for a `way` of -1, back

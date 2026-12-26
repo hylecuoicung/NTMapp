@@ -72,11 +72,12 @@ impl Framed {
         Rect::from_min_size(self.corner, before + self.inner + after)
     }
 
-    fn info(&self) -> ViewportInfo {
+    /// What the system tells of the window; `focused` when it has the keyboard.
+    fn info(&self, focused: bool) -> ViewportInfo {
         ViewportInfo {
             inner_rect: Some(Rect::from_min_size(self.corner + self.frame().0, self.inner)),
             outer_rect: Some(self.outer()),
-            focused: Some(true),
+            focused: Some(focused),
             native_pixels_per_point: Some(self.scale),
             minimized: Some(false),
             maximized: Some(false),
@@ -102,6 +103,53 @@ impl Framed {
 }
 
 type Windows = Rc<RefCell<ViewportIdMap<Framed>>>;
+
+/// Which window has the keyboard, as on a desktop: the one that opened or was clicked last, or that the app asked to have
+/// in front. When it closes, the window that had the keyboard before it has it again.
+#[derive(Clone, Default)]
+struct Keyboard {
+    /// The windows that had it, the one that has it last.
+    had: Rc<RefCell<Vec<ViewportId>>>,
+    /// The windows it was taken from that were not told yet.
+    left: Rc<RefCell<Vec<ViewportId>>>,
+}
+
+impl Keyboard {
+    /// The window that has it.
+    fn window(&self) -> ViewportId {
+        self.had.borrow().last().copied().unwrap_or(ViewportId::ROOT)
+    }
+
+    fn is_on(&self, window: ViewportId) -> bool {
+        self.window() == window
+    }
+
+    fn give(&self, to: ViewportId) {
+        let from = self.window();
+        let (mut had, mut left) = (self.had.borrow_mut(), self.left.borrow_mut());
+        if from != to {
+            left.push(from);
+        }
+        left.retain(|&window| window != to);
+        had.retain(|&window| window != to);
+        had.push(to);
+    }
+
+    /// Of the windows dialogs opened, only `open` are left.
+    fn keep(&self, open: &ViewportIdMap<Framed>) {
+        for windows in [&self.had, &self.left] {
+            windows.borrow_mut().retain(|window| *window == ViewportId::ROOT || open.contains_key(window));
+        }
+    }
+
+    /// What the system tells `window` once when the keyboard was taken from it: a key it saw go down comes up elsewhere.
+    fn taken(&self, window: ViewportId) -> Option<Event> {
+        let mut left = self.left.borrow_mut();
+        let told = left.contains(&window);
+        left.retain(|&other| other != window);
+        told.then_some(Event::WindowFocused(false))
+    }
+}
 
 /// The device the pictures are drawn with, once the app has one.
 type Device = Rc<RefCell<Option<RenderState>>>;
@@ -148,36 +196,50 @@ fn paint_over(ctx: &egui::Context, origin: Pos2, window: &Framed) {
 
 /// Opens child windows where and as large as they are asked to be, framed, and keeps what each shows: what Windows does.
 /// With a `device` they are painted into the main window's picture.
-fn framed_windows(device: Device) -> Windows {
+fn framed_windows(device: Device, keyboard: Keyboard) -> Windows {
     let windows: Windows = Rc::default();
     let shared = Rc::clone(&windows);
     egui::Context::set_immediate_viewport_renderer(move |ctx, mut viewport| {
         let id = viewport.ids.this;
-        let root = ctx.input(|input| input.viewport().clone());
+        let mut root = ctx.input(|input| input.viewport().clone());
         let origin = root.inner_rect.map_or(Pos2::ZERO, |inner| inner.min);
         let (size, viewports, events) = {
             let mut all = shared.borrow_mut();
             let number = all.values().map(|window| window.number + 1).max().unwrap_or(0);
-            let window = all.entry(id).or_insert_with(|| Framed {
-                number,
-                corner: viewport.builder.position.unwrap_or(Pos2::ZERO),
-                inner: viewport.builder.inner_size.unwrap_or(vec2(500.0, 400.0)),
-                least: viewport.builder.min_inner_size.unwrap_or(Vec2::ZERO),
-                decorated: viewport.builder.decorations.unwrap_or(true),
-                scale: root.native_pixels_per_point.unwrap_or(1.0),
-                events: Vec::new(),
-                shown: HashMap::new(),
-                painted: Vec::new(),
-                popups: Vec::new(),
-                alive: true,
+            let window = all.entry(id).or_insert_with(|| {
+                if viewport.builder.active != Some(false) {
+                    keyboard.give(id);
+                }
+                Framed {
+                    number,
+                    corner: viewport.builder.position.unwrap_or(Pos2::ZERO),
+                    inner: viewport.builder.inner_size.unwrap_or(vec2(500.0, 400.0)),
+                    least: viewport.builder.min_inner_size.unwrap_or(Vec2::ZERO),
+                    decorated: viewport.builder.decorations.unwrap_or(true),
+                    scale: root.native_pixels_per_point.unwrap_or(1.0),
+                    events: Vec::new(),
+                    shown: HashMap::new(),
+                    painted: Vec::new(),
+                    popups: Vec::new(),
+                    alive: true,
+                }
             });
             window.alive = true;
-            let (size, events) = (window.inner, std::mem::take(&mut window.events));
-            let mut viewports: ViewportIdMap<ViewportInfo> = all.iter().map(|(&window, framed)| (window, framed.info())).collect();
+            let given = std::mem::take(&mut window.events);
+            let (size, events) = (window.inner, keyboard.taken(id).into_iter().chain(given).collect());
+            let mut viewports: ViewportIdMap<ViewportInfo> = all.iter().map(|(&window, framed)| (window, framed.info(keyboard.is_on(window)))).collect();
+            root.focused = Some(keyboard.is_on(ViewportId::ROOT));
             viewports.insert(ViewportId::ROOT, root);
             (size, viewports, events)
         };
-        let input = egui::RawInput { viewport_id: id, viewports, screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)), events, ..Default::default() };
+        let input = egui::RawInput {
+            viewport_id: id,
+            viewports,
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
+            events,
+            focused: keyboard.is_on(id),
+            ..Default::default()
+        };
         let mut open = Vec::new();
         let mut output = ctx.run_ui(input, |ui| {
             (viewport.viewport_ui_cb)(ui);
@@ -196,16 +258,21 @@ fn framed_windows(device: Device) -> Windows {
             }
         }
         output.textures_delta.clear();
-        obey(&mut all, &output);
+        obey(&mut all, &keyboard, &output);
     });
     windows
 }
 
-/// Does what `output` asks of the child windows.
-fn obey(windows: &mut ViewportIdMap<Framed>, output: &egui::FullOutput) {
+/// Does what `output` asks of the windows.
+fn obey(windows: &mut ViewportIdMap<Framed>, keyboard: &Keyboard, output: &egui::FullOutput) {
     for (id, out) in &output.viewport_output {
-        if let Some(window) = windows.get_mut(id) {
-            window.obey(&out.commands);
+        match windows.get_mut(id) {
+            Some(window) => window.obey(&out.commands),
+            None if *id == ViewportId::ROOT => {}
+            None => continue,
+        }
+        if out.commands.contains(&ViewportCommand::Focus) {
+            keyboard.give(*id);
         }
     }
 }
@@ -257,6 +324,7 @@ impl Kept {
 pub(super) struct Desk {
     pub(super) app: App,
     windows: Windows,
+    keyboard: Keyboard,
     device: Device,
     system: Arc<FakeSystem>,
     /// The system's own file windows: asked for, never shown, always cancelled.
@@ -315,7 +383,8 @@ impl Desk {
         names::show();
         let device = Device::default();
         let drawn_with = device.clone();
-        let windows = framed_windows(device.clone());
+        let keyboard = Keyboard::default();
+        let windows = framed_windows(device.clone(), keyboard.clone());
         let system = Arc::new(FakeSystem::new());
         system.set_monitors(vec![screen.monitor()]);
         let files = Arc::new(ScriptedFiles::new());
@@ -346,6 +415,7 @@ impl Desk {
         let mut desk = Self {
             app,
             windows,
+            keyboard,
             device,
             system,
             files,
@@ -395,14 +465,14 @@ impl Desk {
     /// Where the windows stand, for the next frame.
     fn infos(&self) -> ViewportIdMap<ViewportInfo> {
         let windows = self.windows.borrow();
-        let mut infos: ViewportIdMap<ViewportInfo> = windows.iter().map(|(&id, window)| (id, window.info())).collect();
+        let mut infos: ViewportIdMap<ViewportInfo> = windows.iter().map(|(&id, window)| (id, window.info(self.keyboard.is_on(id)))).collect();
         let work = self.screen.work();
         infos.insert(
             ViewportId::ROOT,
             ViewportInfo {
                 inner_rect: Some(Rect::from_min_max(self.origin(), work.max)),
                 outer_rect: Some(work),
-                focused: Some(self.main_has_keys()),
+                focused: Some(self.keyboard.is_on(ViewportId::ROOT)),
                 native_pixels_per_point: Some(self.screen.scale),
                 minimized: Some(false),
                 maximized: Some(true),
@@ -411,12 +481,6 @@ impl Desk {
             },
         );
         infos
-    }
-
-    /// Whether the main window has the keyboard: also with other windows open while what is in front is drawn in it, where
-    /// a person clicks. The framework closes a list as soon as no window of the app has the keyboard.
-    fn main_has_keys(&self) -> bool {
-        self.windows.borrow().is_empty() || matches!(self.front(), Some(Front::Palette | Front::Shortcuts | Front::FindReplace))
     }
 
     /// One frame with `events` as the input of the window `to`.
@@ -429,11 +493,19 @@ impl Desk {
                 data.insert_temp(given_input(), to);
             }
         });
+        // These are a part of the main window and are opened from it, by its menu or its keys.
+        if matches!(self.front(), Some(Front::Palette | Front::Shortcuts | Front::FindReplace)) {
+            self.keyboard.give(ViewportId::ROOT);
+        }
+        if events.iter().any(|event| matches!(event, Event::PointerButton { pressed: true, .. })) {
+            self.keyboard.give(to);
+        }
         let infos = self.infos();
-        let main = self.main_has_keys();
+        let (main, taken) = (self.keyboard.is_on(ViewportId::ROOT), self.keyboard.taken(ViewportId::ROOT));
         let input = self.app.input_mut();
         input.viewports = infos;
         input.focused = main;
+        input.events.extend(taken);
         if to == ViewportId::ROOT {
             input.events.extend(events);
         } else if let Some(window) = self.windows.borrow_mut().get_mut(&to) {
@@ -444,8 +516,9 @@ impl Desk {
         }
         self.app.step();
         let mut windows = self.windows.borrow_mut();
-        obey(&mut windows, self.app.output());
+        obey(&mut windows, &self.keyboard, self.app.output());
         windows.retain(|_, window| window.alive);
+        self.keyboard.keep(&windows);
     }
 
     pub(super) fn frames(&mut self, count: usize) {
@@ -618,11 +691,11 @@ impl Desk {
         self.files.requests().len() + self.links.get()
     }
 
-    /// A press and release of `key`.
+    /// A press of `key` in the window `viewport`, and its release in the window that has the keyboard by then.
     pub(super) fn key(&mut self, viewport: ViewportId, key: Key, modifiers: Modifiers) {
-        for pressed in [true, false] {
-            self.frame(viewport, vec![Event::Key { key, physical_key: None, pressed, repeat: false, modifiers }]);
-        }
+        let event = |pressed| vec![Event::Key { key, physical_key: None, pressed, repeat: false, modifiers }];
+        self.frame(viewport, event(true));
+        self.frame(self.keyboard.window(), event(false));
     }
 
     /// The pointer goes to `at` and clicks there.

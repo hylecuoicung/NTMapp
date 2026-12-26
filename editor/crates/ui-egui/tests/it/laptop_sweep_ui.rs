@@ -20,6 +20,7 @@ mod menus;
 mod names;
 mod notices;
 mod pictures;
+mod values;
 mod workspaces;
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -379,6 +380,21 @@ fn laptop_space_plays_after_settings() {
 #[test]
 fn laptop_space_plays_after_the_dialogs_of_exports_and_the_app() {
     report(&keys::space_after(&[cases::exports(), cases::prompts()].concat()));
+}
+
+#[test]
+fn laptop_space_plays_after_a_value_was_set_in_a_panel() {
+    report(&values::sweep(&PanelKind::ALL[..14]));
+}
+
+#[test]
+fn laptop_space_plays_after_a_value_was_set_in_another_panel() {
+    report(&values::sweep(&PanelKind::ALL[14..]));
+}
+
+#[test]
+fn laptop_typing_goes_on_in_a_title_after_a_font_was_picked() {
+    report(&values::typing_goes_on());
 }
 
 #[test]

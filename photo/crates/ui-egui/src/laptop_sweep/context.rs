@@ -16,6 +16,14 @@ use crate::state::Tool;
 /// Points from the canvas's corner to where the lowest click lands.
 const CORNER: f32 = 30.0;
 
+/// Ends the test. The right button opens something for some of what was clicked: which, a person reads in the notes.
+fn finish(mut report: Report, frames: usize) {
+    if report.checked == 0 {
+        report.fault("the right button", &SMALL, "it opens nothing anywhere");
+    }
+    report.finish(frames);
+}
+
 /// Clicks at `at` of the window `viewport` with the right button, and checks what that opens.
 fn check(desk: &mut Desk, viewport: ViewportId, subject: &str, at: Pos2, report: &mut Report) {
     let before = Before::of(desk, viewport);
@@ -48,7 +56,7 @@ fn every_canvas_menu_fits() {
         }
         report.names(tool.id(), &desk);
     }
-    report.finish(desk.frames);
+    finish(report, desk.frames);
 }
 
 /// The toolbar in `look`.
@@ -71,7 +79,7 @@ fn every_toolbar_flyout_fits() {
         let subject = format!("toolbar \u{25b8} {}", button.title());
         check(&mut desk, ViewportId::ROOT, &subject, button.shown.center(), &mut report);
     }
-    report.finish(desk.frames);
+    finish(report, desk.frames);
 }
 
 #[test]
@@ -90,6 +98,9 @@ fn every_panel_s_context_menu_fits() {
         };
         let look = desk.rest(viewport);
         let tab = look.parts.iter().find(|part| part.role == Role::Tab && part.name == name && part.whole()).cloned();
+        if tab.is_none() {
+            report.note(&subject, &SMALL, "its tab is not whole in view, and was not clicked");
+        }
         let row = panels::shown(&look, &name).and_then(|top| look.below(top).iter().rfind(|part| part.is_row() && part.whole())).cloned();
         for (part, what) in [(tab, "its tab"), (row, "its last row")] {
             let Some(part) = part else { continue };
@@ -98,5 +109,5 @@ fn every_panel_s_context_menu_fits() {
         }
         report.names(&subject, &desk);
     }
-    report.finish(desk.frames);
+    finish(report, desk.frames);
 }

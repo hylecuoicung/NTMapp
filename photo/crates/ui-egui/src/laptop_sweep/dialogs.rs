@@ -225,11 +225,7 @@ pub(super) fn as_it_stands(desk: &mut Desk, subject: &str, viewport: ViewportId,
 /// Checks the dialog `over`, which came up over another one as `subject` says, and puts it away with Esc.
 pub(super) fn asked(desk: &mut Desk, over: Front, subject: &str, report: &mut Report) {
     let viewport = desk.window_of(over);
-    let look = desk.rest(viewport);
-    let top = desk.part_of(over, &look);
-    if look.parts.get(top).is_some() {
-        as_it_stands(desk, subject, viewport, &look, top, &Known::new(), report);
-    }
+    fits_here(desk, subject, over, report);
     report.checked += 1;
     desk.key(viewport, Key::Escape, Modifiers::NONE);
     desk.frames(2);

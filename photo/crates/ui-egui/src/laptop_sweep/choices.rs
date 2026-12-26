@@ -168,9 +168,11 @@ impl<'a> Round<'a> {
         for at in tried {
             let Some(again) = lists::open(desk, viewport, part.id) else {
                 // The entry before took the list away or switched it off.
+                report.note(self.subject, &desk.screen, &format!("{title} does not open again; \"{}\" and what follows were not picked", names[at]));
                 break;
             };
             let Some(entry) = again.entries.iter().find(|entry| entry.name == names[at]).cloned() else {
+                report.note(self.subject, &desk.screen, &format!("\"{}\" was not picked: {title} does not offer it again", names[at]));
                 lists::put_away(desk, &again);
                 continue;
             };
@@ -180,6 +182,7 @@ impl<'a> Round<'a> {
             }
             let look = desk.look(again.viewport);
             let Some(shown) = look.find(entry.id).map(|at| look.parts[at].shown).filter(|shown| shown.is_positive()) else {
+                report.note(self.subject, &desk.screen, &format!("\"{}\" was not picked: it is not in view in {title}", names[at]));
                 lists::put_away(desk, &again);
                 continue;
             };
@@ -232,6 +235,7 @@ fn tried(desk: &mut Desk, stop: &Stop<'_>, report: &mut Report) {
         };
         front = again;
     }
+    report.note(&subject, &desk.screen, &format!("it closed {AGAIN} times; the choices after that were not made"));
 }
 
 fn every_choice(name: String, openers: Vec<Opener>) {
