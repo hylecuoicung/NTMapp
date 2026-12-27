@@ -181,29 +181,55 @@ fn the_controls_of_the_tools_stand_on_the_active_document_alone() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
-/// Notes and counts are painted and have no name, so they are looked for where they lie, with room for one of them.
-#[test]
-fn notes_and_counts_stand_on_the_active_document_alone() {
-    fn painted(shape: &egui::Shape, around: egui::Rect) -> usize {
+/// How many things are painted on document `idx` that lie within 30 pixels of `at`: marks and outlines have no name.
+fn painted(h: &App, idx: usize, at: [f64; 2]) -> usize {
+    fn within(shape: &egui::Shape, around: egui::Rect) -> usize {
         match shape {
-            egui::Shape::Vec(parts) => parts.iter().map(|part| painted(part, around)).sum(),
-            egui::Shape::PaintChunk(parts) => parts.iter().map(|part| painted(&part.shape, around)).sum(),
+            egui::Shape::Vec(parts) => parts.iter().map(|part| within(part, around)).sum(),
+            egui::Shape::PaintChunk(parts) => parts.iter().map(|part| within(&part.shape, around)).sum(),
             part => usize::from(around.contains_rect(part.visual_bounding_rect())),
         }
     }
-    let marks = [("a note", [150.0, 40.0]), ("a count", [60.0, 90.0])];
+    let around = egui::Rect::from_center_size(on_screen(h, idx, at), Vec2::splat(60.0));
+    h.output().shapes.iter().map(|clipped| within(&clipped.shape, around)).sum()
+}
+
+#[test]
+fn notes_and_counts_stand_on_the_active_document_alone() {
     for active in [0, 1] {
         let h = tiled(active, |app| {
             run(app, "notes.add", json!({"x": 150, "y": 40}));
             run(app, "count.add", json!({"x": 60, "y": 90}));
         });
-        for (what, at) in marks {
-            let [own, beside] = [active, 1 - active].map(|idx| {
-                let around = egui::Rect::from_center_size(on_screen(&h, idx, at), Vec2::splat(60.0));
-                h.output().shapes.iter().map(|clipped| painted(&clipped.shape, around)).sum::<usize>()
-            });
-            assert!(own > 0, "{what} stands on document {active}, the active one");
-            assert_eq!(beside, 0, "{what} of document {active} stands on the other one");
+        for (what, at) in [("a note", [150.0, 40.0]), ("a count", [60.0, 90.0])] {
+            assert!(painted(&h, active, at) > 0, "{what} stands on document {active}, the active one");
+            assert_eq!(painted(&h, 1 - active, at), 0, "{what} of document {active} stands on the other one");
+        }
+    }
+}
+
+/// So does what a tool draws while it is used: a rectangle that is being dragged, a lasso between two of its corners.
+#[test]
+fn an_outline_that_is_still_open_stands_on_the_active_document_alone() {
+    for active in [0, 1] {
+        for tool in [Tool::RectMarquee, Tool::PolygonLasso] {
+            let mut h = tiled(active, |_| {});
+            h.state_mut().ui.tool = tool;
+            let corners = [[40.0, 40.0], [80.0, 40.0], [80.0, 70.0]].map(|at| on_screen(&h, active, at));
+            let dragged = tool == Tool::RectMarquee;
+            for (k, corner) in corners.into_iter().enumerate() {
+                h.hover_at(corner);
+                h.run_steps(2);
+                if k == 0 || !dragged {
+                    button(&mut h, corner, true);
+                }
+                if !dragged {
+                    button(&mut h, corner, false);
+                }
+            }
+            let middle = [60.0, 55.0];
+            assert!(painted(&h, active, middle) > 0, "{tool:?}: the outline stands on document {active}, the active one");
+            assert_eq!(painted(&h, 1 - active, middle), 0, "{tool:?}: the outline on document {active} stands on the other one");
         }
     }
 }

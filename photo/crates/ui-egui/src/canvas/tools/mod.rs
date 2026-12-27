@@ -364,6 +364,9 @@ struct Preflight<'a, 'x> {
     selected_canvas: bool,
     /// NTMapp: Puppet or Perspective Warp is open on this canvas.
     warped: bool,
+    /// NTMapp: the canvas shows the active document, or a gesture began on it. What a tool draws, as an outline that is
+    /// still open, is of that document, and it stood on the one beside it as well.
+    own_document: bool,
     /// The selection tools' outline is open (a Polygonal or Magnetic Lasso being drawn): an arrow nudges it, not the
     /// layer. Read before the pass takes the families' state out of the app.
     outline_open: bool,
@@ -471,7 +474,9 @@ impl CanvasTool for Preflight<'_, '_> {
     }
 
     fn paint(&self, draw: &Draw<'_>, cx: &ToolContext<'_>) {
-        self.inner.paint(draw, cx);
+        if self.own_document {
+            self.inner.paint(draw, cx);
+        }
     }
 
     fn cursor(&self, cx: &ToolContext<'_>) -> Cursor {
@@ -519,7 +524,7 @@ impl CanvasTool for Preflight<'_, '_> {
     }
 
     fn access(&self, cx: &ToolContext<'_>) -> Option<ToolAccess> {
-        self.inner.access(cx)
+        self.inner.access(cx).filter(|_| self.own_document)
     }
 
     fn command_form(&self) -> ToolPath {
@@ -767,6 +772,7 @@ fn with_rig<R>(
             dialog: dialog_picked || scale_ruler || warped,
             selected_canvas: primary && !(dialog_picked || scale_ruler || transform_picked || symmetry_picked || warped),
             warped,
+            own_document: crops_here,
             outline_open,
             alt_stand_in,
             command_yields,
