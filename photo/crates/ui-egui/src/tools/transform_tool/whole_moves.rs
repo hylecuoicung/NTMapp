@@ -3,13 +3,16 @@
 //! pointer nearly always rests between two of them, and every pixel of a layer let go there was mixed with its
 //! neighbours: the picture got softer, and one pixel wider and higher.
 //!
-//! The way is rounded, never the corners: the box of type or of a scaled smart object lies between the pixels where it
-//! likes, and keeps its size. Shapes and paths alone have the canvas's own rounding (`snap_ui::pixel_grid`).
+//! The way is rounded, never the corners: the box of a scaled smart object, and one that was scaled or turned before it is
+//! moved, lies between the pixels where it likes, and keeps its size. Where such a box snaps with a side to the canvas's
+//! edge or to a guide on a whole pixel, it stays there: rounded, it ended beside the line, and what is behind the picture
+//! showed through its outermost pixels. Shapes and paths alone have the canvas's own rounding (`snap_ui::pixel_grid`).
 //!
 //! The library's box stays at the pointer for as long as its drag runs, whatever box it is given, and gives the drag up
 //! when that is another one than it told last. So it goes on over a session of its own that has that box, the open
 //! session gets the box where the layer lands, and what was painted at the pointer is moved there.
 
+use craft::behavior::geometry::SnapLine;
 use craft::behavior::geometry::quad::{BoxPart, BoxState};
 use craft::behavior::kurbo::Vec2;
 use craft::behavior::{Axis, EditEvent, Mixed};
@@ -23,6 +26,9 @@ use craft::ui::runtime::measure;
 use crate::PhotocraftApp;
 use crate::state::{FreeTransform, SessionWarp};
 
+/// What the last digits of a place on the canvas may be off by, in pixels.
+const HAIR: f64 = 1e-6;
+
 type Session = TransformSession<SessionWarp>;
 type Output = TransformOverlayOutput<SessionWarp>;
 
@@ -32,21 +38,36 @@ pub(super) struct Move {
     of: egui::Id,
     from: BoxState,
     to: BoxState,
+    /// Whether a side of the box snapped to a line on a whole pixel, across x and across y.
+    at_line: [bool; 2],
 }
 
 impl Move {
-    /// How far the box goes, in whole pixels. A half goes up on both sides of zero; the hair more keeps a box in its place
-    /// that snapped half a pixel off, whatever the last digits are.
+    /// How far the box goes: whole pixels, but all the way to a line it snapped to. A half goes up on both sides of zero;
+    /// the hair more keeps a box in its place that snapped half a pixel off, whatever the last digits are.
     fn way(&self) -> Vec2 {
-        let whole = |v: f64| (v + 0.5 + 1e-6).floor();
+        let whole = |v: f64| (v + 0.5 + HAIR).floor();
+        // From one whole pixel to another the way is whole but for its last digits, and a layer that is moved by it keeps
+        // its pixels.
+        let step = |v: f64, at_line: bool| if at_line && (v - v.round()).abs() > HAIR { v } else { whole(v) };
         let way = self.to.pivot - self.from.pivot;
-        Vec2::new(whole(way.x), whole(way.y))
+        Vec2::new(step(way.x, self.at_line[0]), step(way.y, self.at_line[1]))
     }
 
     /// Where the layer lands.
     fn landing(&self) -> BoxState {
         self.from.moved(self.way())
     }
+}
+
+/// Whether a side of the box `at` snapped to one of `lines` that lies on a whole pixel, across x and across y.
+fn at_whole_line(at: &BoxState, lines: &[SnapLine]) -> [bool; 2] {
+    let across = |along: Axis, sides: [f64; 4]| {
+        let (low, high) = sides.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(low, high), v| (low.min(*v), high.max(*v)));
+        let on = |line: &SnapLine| [low, high].iter().any(|side| (side - line.position).abs() < HAIR);
+        lines.iter().any(|line| line.along == along && line.position.fract() == 0.0 && on(line))
+    };
+    [across(Axis::Y, at.quad.map(|corner| corner.x)), across(Axis::X, at.quad.map(|corner| corner.y))]
 }
 
 /// Whether the box of `t` moves by whole pixels: over layers, selected pixels, a mask or a channel. Transform Selection,
@@ -89,9 +110,16 @@ pub(super) fn show(
         let TransformEdit::Box(event) = edit else { continue };
         match event {
             EditEvent::Begin { before: Mixed::Same(from), .. } if shown.held == Some(BoxPart::Inside) => {
-                running = Some(Move { of: id, from: *from, to: *from });
+                running = Some(Move { of: id, from: *from, to: *from, at_line: [false; 2] });
             }
-            EditEvent::Update { value: to, .. } | EditEvent::Commit { after: to, .. } => {
+            EditEvent::Update { value: to, .. } => {
+                if let Some(run) = &mut running {
+                    (run.to, run.at_line) = (*to, at_whole_line(to, &shown.snapped));
+                    *to = run.landing();
+                }
+            }
+            // The last step once more: the release pass has no lines.
+            EditEvent::Commit { after: to, .. } => {
                 if let Some(run) = &mut running {
                     run.to = *to;
                     *to = run.landing();
