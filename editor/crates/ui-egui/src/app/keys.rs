@@ -91,9 +91,20 @@ impl FilmcraftApp {
             return true;
         }
         // Clear in the Project panel removes the selected bin when no item is selected (#587).
-        if self.ui.focused == PanelKind::Project && id == "project.delete" {
+        // NTMapp: a key that clears is the panel's own while it is in use and never reaches a clip: one that was clicked before
+        // has the keys still after a click on the panel's tab.
+        if self.ui.focused == PanelKind::Project && matches!(id, "project.delete" | "edit.clear") {
             self.ui.project_panel.rename = None;
-            if let Some(p) = crate::panels::project_views::clear_params(&self.session.state.project_selection, self.ui.project_panel.selected_bin) {
+            let selected = crate::panels::project_views::clear_params(&self.session.state.project_selection, self.ui.project_panel.selected_bin);
+            if id == "edit.clear" {
+                if let Some(p) = selected
+                    && let Err(e) = menus::invoke(self, ctx, "project.delete", p)
+                {
+                    self.ui.status = e;
+                }
+                return true;
+            }
+            if let Some(p) = selected {
                 *params = p;
             }
         }

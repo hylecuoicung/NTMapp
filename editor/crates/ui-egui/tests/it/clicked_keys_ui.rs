@@ -392,6 +392,28 @@ fn a_bin_that_was_clicked_in_project_keeps_its_arrows() {
     d.moves_the_playhead("a bin and the tab of Effect Controls");
 }
 
+/// Delete and Backspace clear what is selected in the Project panel while it is in use, and nothing where nothing is. The
+/// clip that was clicked before stays, though a click on the tab of the panel leaves the keys on it.
+#[test]
+fn a_key_that_clears_spares_the_clip_while_the_project_panel_is_in_use() {
+    for key in ["Delete", "Backspace"] {
+        for selected in [true, false] {
+            let (mut d, _) = demo();
+            let matte = d.exec("file.newColorMatte", json!({"seconds": 1, "color": "#408080"}))["item"].as_u64().expect("a new item");
+            let chosen = if selected { vec![matte] } else { Vec::new() };
+            d.exec("project.select", json!({"items": chosen}));
+            d.press_clip_then_tab(PanelKind::Project);
+            let chosen_now: Vec<u64> = d.app().session.state.project_selection.iter().map(|item| item.0).collect();
+            assert_eq!(chosen_now, chosen, "premise: the clicks leave the selection of the panel");
+            let sequence = d.app().session.active_sequence().unwrap().clone();
+            d.key(key);
+            assert!(d.app().session.active_sequence().unwrap() == &sequence, "{key}, selected {selected}: no clip goes");
+            let there = d.app().session.project.items.contains_key(&filmcraft_project::ItemId(matte));
+            assert_eq!(there, !selected, "{key}, selected {selected}: the panel's own item goes if it is selected");
+        }
+    }
+}
+
 /// Text that is typed in one panel keeps the arrows after a click on the tab of another.
 #[test]
 fn arrows_stay_with_a_text_field_after_a_click_on_the_tab_of_another_panel() {
