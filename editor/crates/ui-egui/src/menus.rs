@@ -495,7 +495,42 @@ pub(crate) fn catalog(app: &FilmcraftApp) -> Result<craft::ui::runtime::commands
     // takes Cmd+=. A Cmd+Plus binding of its own outranked that panel's Cmd+= from the monitor last focused (#2253).
     let zoom_in = craft::keymap::CommandRef::from(craft::ui::canvas::ViewCommands::ZoomIn).id;
     let cmd_equals = craft::keymap::Binding::new(craft::keymap::Chord::new(craft::keymap::Mods::CMD, craft::keymap::Key::Equals));
-    Ok(AppCatalog::new(defs, catalog_generation(app))?.typing_rule(TypingRule::PlainKeysWait).replace_defaults(zoom_in, vec![cmd_equals]))
+    let catalog = AppCatalog::new(defs, catalog_generation(app))?.typing_rule(TypingRule::PlainKeysWait).replace_defaults(zoom_in, vec![cmd_equals]);
+    without_framework_keys(app, catalog)
+}
+
+/// NTMapp: `catalog` without the keys that the framework's own commands hold everywhere in the app. They come before the
+/// app's commands in the keymap, so the app's command on such a key never ran, the one a user put there included. The app
+/// runs only Edit's and the window's. The others are made for other editors: the digits, alone or with Shift, for the opacity
+/// of a painting tool, and Shift+Alt with a letter, Shift+= and Shift+- for the blend modes.
+fn without_framework_keys(
+    app: &FilmcraftApp,
+    mut catalog: craft::ui::runtime::commands::AppCatalog,
+) -> Result<craft::ui::runtime::commands::AppCatalog, craft::ui::runtime::commands::CommandDefError> {
+    use craft::keymap::{Active, Binding, Lookup};
+    let own = app.session.shortcuts.keymap();
+    // The framework's Delete is the app's Clear, so it leaves a key that the user, or the set of shortcuts in use, gave to
+    // another command; not to Project ▸ Clear, whose Delete is for the panel (`apply_key_rules`). Its Select All keeps
+    // Cmd+A whatever has it: that is how a text field gets the key.
+    let given_away = |key: &Binding| match own.lookup(&key.trigger.chord, false, &Active::NONE) {
+        Lookup::Run(command) => !matches!(command.id.as_str(), "edit.clear" | "project.delete"),
+        _ => false,
+    };
+    for set in craft::ui::runtime::commands::sets() {
+        for def in (set.defs)()? {
+            let id = def.command.id;
+            if !def.scope.is_app() || def.defaults.is_empty() || id.starts_with("window.") {
+                continue;
+            }
+            if id == "edit.delete" {
+                let kept = def.defaults.into_iter().filter(|key| !given_away(key)).collect();
+                catalog = catalog.replace_defaults(id, kept);
+            } else if !id.starts_with("edit.") {
+                catalog = catalog.replace_defaults(id, Vec::new());
+            }
+        }
+    }
+    Ok(catalog)
 }
 
 /// Whether a focused text field or the graphic text editor takes the Edit command `id` itself, so

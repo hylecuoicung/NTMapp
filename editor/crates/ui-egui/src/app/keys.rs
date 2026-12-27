@@ -40,13 +40,6 @@ impl FilmcraftApp {
             "edit.select_all" => "edit.selectAll".to_string(),
             other => other.to_string(),
         };
-        // The canvas's number keys (`toolOpacity.opacity_<digit>`, registered by the framework on the digits) set a
-        // tool's opacity; FilmCraft's tools have none, so a bare digit is the engine's own number-key command: pick
-        // camera N (multicam.selectCameraN).
-        let id = match id.strip_prefix("toolOpacity.opacity_").and_then(digit_of) {
-            Some(n) if (1..=9).contains(&n) && fired.source == FireSource::Key => format!("multicam.selectCamera{n}"),
-            _ => id,
-        };
         let pasted = fired.pasted.take();
         let mut params = if fired.command.params.is_null() { json!({}) } else { fired.command.params.clone() };
         if fired.source == FireSource::Key && self.apply_key_rules(ctx, &id, fired.phase, &mut params) {
@@ -159,11 +152,6 @@ impl FilmcraftApp {
         }
         false
     }
-}
-
-/// The digit a `toolOpacity.opacity_<name>` command types: `one` to `nine`, `zero`.
-fn digit_of(name: &str) -> Option<u8> {
-    ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine"].iter().position(|n| *n == name).map(|n| n as u8)
 }
 
 /// Whether a key may run the command `id` while the Edit page is hidden: one that changes neither the clips nor what is

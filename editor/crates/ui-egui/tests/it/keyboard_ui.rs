@@ -191,6 +191,88 @@ fn premiere_table_has_no_dangling_ids_or_new_conflicts() {
     }
 }
 
+/// NTMapp: Shift with a digit shows its panel, whatever its key types.
+#[test]
+fn shift_with_a_digit_shows_its_panel() {
+    use egui::Key;
+    use filmcraft_ui_egui::dock::PanelKind;
+
+    const DIGITS: [Key; 9] = [Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5, Key::Num6, Key::Num7, Key::Num8, Key::Num9];
+    let mut d = Driver::new();
+    for (n, digit) in (1..).zip(DIGITS) {
+        let keys = format!("Shift+{n}");
+        let panel =
+            PanelKind::ALL.iter().copied().find(|panel| panel.window_shortcut() == Some(keys.as_str())).unwrap_or_else(|| panic!("{keys} is no panel's"));
+        assert_ne!(d.app().ui.focused, panel, "premise: another panel is in use");
+        // On a US layout they type characters egui has no key for, so it tells the digit, but for the "!" of 1.
+        let typed = if n == 1 { Key::Exclamationmark } else { digit };
+        for pressed in [true, false] {
+            let modifiers = egui::Modifiers::SHIFT;
+            d.harness.input_mut().events.push(egui::Event::Key { key: typed, physical_key: Some(digit), pressed, repeat: false, modifiers });
+            d.frames(2);
+        }
+        assert_eq!(d.app().ui.focused, panel, "{keys}: {}", d.app().ui.status);
+    }
+}
+
+/// NTMapp: a key of the app runs what the app's own table says, in every built-in set of shortcuts. The framework's commands
+/// are in the same keymap and come first in it, so a key that one of them has is lost to the app.
+#[test]
+fn no_command_of_the_framework_takes_a_key_of_the_app() {
+    use craft::keymap::{Active, Keymap, Lookup, PressKind};
+    use craft::ui::canvas::OpacityDigit;
+    use craft::ui::patterns::blend_keys::{BlendShortcut, BlendStep};
+    use craft::ui::runtime::commands::{self, Binding, CommandSet as _};
+    use filmcraft_engine::shortcuts::BUILTIN_PRESETS;
+
+    // The framework's edit commands, and the app's that a press of them runs. Project ▸ Clear is on Delete for its panel, where
+    // the press runs it too.
+    const SAME: [(&str, &str); 3] = [("edit.delete", "edit.clear"), ("edit.delete", "project.delete"), ("edit.select_all", "edit.selectAll")];
+    let runs = |keymap: &Keymap, binding: &Binding| -> Vec<String> {
+        let panel = binding.scope.as_ref().filter(|scope| !scope.is_app());
+        let active = panel.map_or(Active::NONE, |panel| Active::panel(panel.as_str()));
+        match keymap.lookup(&binding.trigger.chord, binding.trigger.press == PressKind::Double, &active) {
+            Lookup::Run(command) => vec![command.id],
+            Lookup::Cycle(commands) => commands.into_iter().map(|command| command.id).collect(),
+            _ => Vec::new(),
+        }
+    };
+    let mut d = Driver::new();
+    let mut lost = Vec::new();
+    for set in BUILTIN_PRESETS {
+        d.exec("shortcuts.loadPreset", json!({"name": set}));
+        d.frames(2);
+        let keymap = commands::keymap(&d.harness.ctx).expect("a frame was drawn");
+        // A binary leaves out a set that nothing names; these are in the app's, and by their names in this one.
+        for def in [OpacityDigit::defs(), BlendShortcut::defs(), BlendStep::defs()].into_iter().flat_map(|defs| defs.expect("its keys parse")) {
+            assert!(keymap.bindable(&def.command).is_some(), "premise: {} is in the keymap", def.command.id);
+        }
+        let own = d.app().session.shortcuts.keymap();
+        for binding in own.catalog().iter().flat_map(|def| own.bindings(&def.command)) {
+            let (wanted, runs) = (runs(own, &binding), runs(&keymap, &binding));
+            let same = |(run, want): (&String, &String)| run == want || SAME.contains(&(run.as_str(), want.as_str()));
+            if runs.len() != wanted.len() || !runs.iter().zip(&wanted).all(same) {
+                let scope = binding.scope.as_ref().map(|scope| scope.as_str().to_owned());
+                lost.push(format!("{set}: {} in {scope:?} is for {wanted:?} and runs {runs:?}", binding.trigger.portable()));
+            }
+        }
+    }
+    assert!(lost.is_empty(), "{lost:#?}");
+}
+
+/// NTMapp: a key that a command of the framework came with runs the command the user gives it to.
+#[test]
+fn a_key_of_the_framework_runs_the_command_the_user_gives_it_to() {
+    let mut d = Driver::new();
+    d.exec("file.newSequence", json!({"fps":30,"video":1,"audio":1}));
+    let markers = |d: &Driver| d.app().session.active_sequence().unwrap().markers.len();
+    d.exec("shortcuts.set", json!({"command": "markers.add.mango", "keys": "Alt+Shift+R"}));
+    d.focus("Timeline");
+    let before = markers(&d);
+    d.key("Alt+Shift+R");
+    assert_eq!(markers(&d), before + 1, "{}", d.app().ui.status);
+}
+
 /// Picks `path` through the open Keyboard Shortcuts dialog's Import: the item opens the host's file pick, which
 /// `ui.pick` answers. The Import item has no documented id, so it is found by its label.
 fn import_through_the_dialog(d: &mut Driver, path: &std::path::Path) {
