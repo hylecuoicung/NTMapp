@@ -262,6 +262,63 @@ fn a_letter_let_go_after_the_press_was_held() {
     assert_eq!(finish_stroke(&mut h), Tool::Move, "down and pressed in one frame, then up");
 }
 
+/// NTMapp: the last frame took `secs`: the next one, which reads `events`, begins that much after it.
+fn after_a_slow_frame(h: &mut Harness<'static, Box<PhotocraftApp>>, secs: f64, events: Vec<Event>) {
+    let began = h.ctx.input(|i| i.time);
+    h.input_mut().time = Some(began + secs);
+    h.input_mut().events.extend(events);
+    h.run_steps(1);
+    h.input_mut().time = None;
+}
+
+/// NTMapp: a tapped letter comes up while a frame takes long, and the release is read when that one has ended: the frame that
+/// read the press, the one that ran its command, or a later one.
+#[test]
+fn a_letter_tapped_during_a_slow_frame_was_tapped() {
+    for frames in 1..=4 {
+        let mut h = harness(Tool::Brush);
+        h.input_mut().events.push(letter(Key::E, true));
+        h.run_steps(frames);
+        after_a_slow_frame(&mut h, SPRING_HOLD_SECS + 0.2, vec![letter(Key::E, false)]);
+        h.run_steps(3);
+        assert_eq!(h.state().ui.tool, Tool::Eraser, "let go during frame {frames}");
+        assert_eq!(h.state().ui.spring, None);
+    }
+}
+
+/// NTMapp: a letter that is held is known by the frames that still find it down, however few they are.
+#[test]
+fn a_letter_held_over_slow_frames_was_held() {
+    let mut h = harness(Tool::Brush);
+    h.input_mut().events.push(letter(Key::E, true));
+    h.run_steps(1);
+    for _ in 0..2 {
+        after_a_slow_frame(&mut h, 0.6 * SPRING_HOLD_SECS, Vec::new());
+    }
+    assert_eq!(h.state().ui.tool, Tool::Eraser);
+    after_a_slow_frame(&mut h, 0.6 * SPRING_HOLD_SECS, vec![letter(Key::E, false)]);
+    h.run_steps(3);
+    assert_eq!(h.state().ui.tool, Tool::Brush);
+    assert_eq!(h.state().ui.spring, None);
+}
+
+/// NTMapp: the app rests while nothing happens, and a letter is held with nothing else happening: it asks for the frame that
+/// tells the hold, and rests again after it.
+#[test]
+fn a_held_letter_gets_the_frame_that_tells_it_is_held() {
+    let mut h = harness(Tool::Brush);
+    let rests = |h: &Harness<'static, Box<PhotocraftApp>>| h.output().viewport_output[&egui::ViewportId::ROOT].repaint_delay.as_secs_f64() > SPRING_HOLD_SECS;
+    wait(&mut h, 2.0);
+    assert!(rests(&h), "nothing happens");
+    down(&mut h, Key::E);
+    wait(&mut h, 0.6 * SPRING_HOLD_SECS);
+    assert!(!rests(&h), "the letter is down, and it is not known yet for how long");
+    wait(&mut h, 2.0);
+    assert!(rests(&h), "it is held");
+    up(&mut h, Key::E);
+    assert_eq!(h.state().ui.tool, Tool::Brush);
+}
+
 /// A tool picked another way while a letter is held (here, as the toolbar would) stands: the release
 /// doesn't take it back.
 #[test]

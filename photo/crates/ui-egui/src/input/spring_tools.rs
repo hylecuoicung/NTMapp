@@ -14,8 +14,9 @@
 //!   returns the original tool. Holding two letters at once counts as a hold.
 //! - Key repeats are not presses: the runtime fires them as `FirePhase::Repeat`, which no tool letter acts on.
 //! - The key-up is the command's `FirePhase::Release` ([`released`]); nothing polls key state.
-//! - The hold is read from the key's own times (`Fired::time`: when its press and its release arrived), not from the
-//!   frames that run them.
+//! - The hold is read from the key's own time (`Fired::time`: when its press arrived) and, NTMapp, from the last frame that
+//!   still found it down. A key arrives with the frame that reads it, so a release that came during a frame that takes long
+//!   looks as late as that frame ends, and a tap looked like a hold.
 //!
 //! Z is one case: hold Z to zoom, add ⌥ to zoom out, as with the Zoom tool itself (and as
 //! `hold_keys` does for ⌥ with a held Zoom In).
@@ -45,7 +46,7 @@ pub struct Spring {
     /// Input time the last held letter came up (`Fired::time` of its release); `None` while a letter is down.
     pub up: Option<f64>,
     /// The canvas was pressed (or a second letter pressed) while held: the switch is temporary
-    /// however short the hold.
+    /// however short the hold. NTMapp: or the letter was still down after [`SPRING_HOLD_SECS`].
     pub used: bool,
     /// Every letter is up and the switch is temporary, but a drag is still in progress.
     pub released: bool,
@@ -113,6 +114,18 @@ fn last_press() -> egui::Id {
     egui::Id::unique("photocraft.spring_tools.last_press")
 }
 
+/// The input time of the frame whose keys have all run by now: the one before the frame `now`, which began at `time`. Only
+/// [`tick`] asks, once a frame or more, while a letter is down.
+fn keys_read_at(ctx: &egui::Context, now: u64, time: f64) -> Option<f64> {
+    let id = egui::Id::unique("photocraft.spring_tools.frames");
+    ctx.data_mut(|d| {
+        let (at, began, before) = d.get_temp::<(u64, f64, Option<f64>)>(id).unwrap_or((now, time, None));
+        let before = if at == now { before } else { (at + 1 == now).then_some(began) };
+        d.insert_temp(id, (now, time, before));
+        before
+    })
+}
+
 /// Once a pass, after the fired commands ran ([`released`] has taken the letters that came up): give the previous
 /// tool back when the switch was temporary and no drag is in progress.
 pub fn tick(app: &mut PhotocraftApp, ctx: &egui::Context) {
@@ -133,11 +146,21 @@ pub fn tick(app: &mut PhotocraftApp, ctx: &egui::Context) {
         if !s.keys.is_empty() && press.is_some_and(|(at, own)| at + 1 == now && (own || in_gesture)) {
             s.used = true;
         }
-        let Some(up) = s.up.filter(|_| s.keys.is_empty()) else {
+        // NTMapp: so were they when that frame read its keys, which tells how long they are down at least.
+        let time = ctx.input(|i| i.time);
+        let seen_down = keys_read_at(ctx, now, time);
+        if !s.keys.is_empty() && seen_down.is_some_and(|at| at - s.since >= SPRING_HOLD_SECS) {
+            s.used = true;
+        }
+        if s.up.is_none() || !s.keys.is_empty() {
+            if !s.used {
+                // Nothing else need happen while a letter is held: the frame that finds it held.
+                ctx.request_repaint_after(std::time::Duration::from_secs_f64((s.since + SPRING_HOLD_SECS - time).max(0.0)));
+            }
             app.ui.spring = Some(s);
             return;
-        };
-        if !s.used && up - s.since < SPRING_HOLD_SECS {
+        }
+        if !s.used {
             // A tap: the switch stands.
             return;
         }
