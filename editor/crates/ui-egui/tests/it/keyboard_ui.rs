@@ -260,6 +260,36 @@ fn no_command_of_the_framework_takes_a_key_of_the_app() {
     assert!(lost.is_empty(), "{lost:#?}");
 }
 
+/// NTMapp: Ripple Delete on Backspace, by the Final Cut set or the user's own choice, runs in the Timeline too, where Clear
+/// keeps Delete. The two keys stand for each other and a panel's binding goes first, so Backspace was Clear there as well.
+#[test]
+fn backspace_given_to_ripple_delete_closes_the_gap_in_the_timeline() {
+    let mut d = Driver::new();
+    d.exec("file.newSequence", json!({"fps":30,"video":1,"audio":1}));
+    let item = d.exec("file.newColorMatte", json!({"seconds":1,"color":"#408080"}))["item"].clone();
+    for second in 0..3 {
+        d.exec("timeline.place", json!({"item":item,"track":"V1","seconds":second}));
+    }
+    let clips = |d: &Driver| -> Vec<_> { d.app().session.active_sequence().unwrap().video_tracks[0].items.iter().map(|clip| (clip.id, clip.start)).collect() };
+    let before = clips(&d);
+    let given = [
+        ("shortcuts.loadPreset", json!({"name": "Final Cut Pro Compatible"})),
+        ("shortcuts.set", json!({"command": "edit.rippleDelete", "keys": "Backspace"})),
+    ];
+    for (how, what) in given {
+        d.exec("shortcuts.loadPreset", json!({"name": "FilmCraft Default"}));
+        d.exec(how, what);
+        for (key, left) in [("Backspace", [before[0], (before[2].0, before[1].1)]), ("Delete", [before[0], before[2]])] {
+            d.exec("timeline.select", json!({"clips":[before[1].0.0]}));
+            d.focus("Timeline");
+            d.key(key);
+            assert_eq!(clips(&d), left, "{how}: {key}");
+            d.exec("edit.undo", json!({}));
+            assert_eq!(clips(&d), before, "premise: {how}: {key} is undone");
+        }
+    }
+}
+
 /// NTMapp: a key that a command of the framework came with runs the command the user gives it to.
 #[test]
 fn a_key_of_the_framework_runs_the_command_the_user_gives_it_to() {

@@ -24,7 +24,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use craft::keymap::{
-    Active, Binding, Chord, CommandDef, CommandRef, ConflictKind, Keymap, Lookup, Overrides, Platform, Policy, Profiles, Scope, Scopes, Trigger,
+    Active, Binding, Chord, CommandDef, CommandRef, ConflictKind, Key, Keymap, Lookup, Overrides, Platform, Policy, Profiles, Scope, Scopes, Trigger,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -262,6 +262,30 @@ fn follow_twins(keymap: &mut Keymap, command: &CommandRef, before: &[Binding]) -
 pub fn follow_twins_after_edit(keymap: &mut Keymap, command: &CommandRef, before: &Keymap) {
     let before: Vec<Binding> = family(&command.id).iter().flat_map(|c| before.bindings(c)).collect();
     follow_twins(keymap, command, &before);
+}
+
+/// NTMapp: the overrides of `keymap` for the runtime. A press of Delete or Backspace runs what either key has nearest the
+/// focus, so Clear's Delete in the Timeline took Backspace there from the command that has it everywhere: Ripple Delete, in
+/// the Final Cut set or because the user put it there. That command gets its key in the Timeline too. Project ▸ Clear does
+/// not: its Delete is for the Project panel.
+fn with_delete_keys_apart(keymap: &Keymap) -> Overrides {
+    const TIMELINE: &str = "Timeline";
+    let mut apart = std::borrow::Cow::Borrowed(keymap);
+    for clear in keymap.bindings(&CommandRef::new("edit.clear")) {
+        let key = match clear.trigger.chord.key {
+            Key::Delete => Key::Backspace,
+            Key::Backspace => Key::Delete,
+            _ => continue,
+        };
+        let Some(scope) = clear.scope.filter(|scope| scope.as_str() == TIMELINE) else { continue };
+        let other = Chord::new(clear.trigger.chord.mods, key);
+        if let Lookup::Run(command) = keymap.lookup(&other, false, &Active::panel(TIMELINE))
+            && !matches!(command.id.as_str(), "edit.clear" | "project.delete")
+        {
+            let _ = apart.to_mut().assign(&command, Binding::in_scope(Trigger::single(other), scope), Policy::Keep);
+        }
+    }
+    apart.overrides().clone()
 }
 
 fn platform_from_name(s: &str) -> Option<Platform> {
@@ -784,7 +808,7 @@ impl Shortcuts {
 
     fn refresh(&mut self) {
         self.revision += 1;
-        let mut merged = self.keymap.overrides().clone();
+        let mut merged = with_delete_keys_apart(&self.keymap);
         for (key, texts) in self.fixed.iter() {
             merged.insert(key, texts.to_vec());
         }
