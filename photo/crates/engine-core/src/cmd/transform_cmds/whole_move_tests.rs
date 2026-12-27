@@ -120,3 +120,22 @@ fn a_bent_smart_object_moved_by_whole_pixels_keeps_its_picture() {
     }
     assert!(changed.is_empty(), "{}", changed.join("\n"));
 }
+
+/// A scaled smart object whose box lies on whole pixels fills it, and nothing beside it: the last digits of its corners
+/// left a trace of cover, which nobody sees, in one row more.
+#[test]
+fn a_scaled_smart_object_fills_its_box_and_no_more() {
+    let mut wrong = Vec::new();
+    for (size, percent) in [([200, 100], 150), ([200, 100], 50), ([200, 100], 36), ([200, 120], 35), ([200, 120], 130), ([160, 120], 80), ([400, 300], 36)] {
+        let mut s = picture(size, 8, false);
+        s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+        s.execute("edit.transform", json!({"scaleX": percent, "scaleY": percent})).unwrap();
+        let [w, h] = size.map(|side| side * percent / 100);
+        let (x, y) = (100 + (size[0] - w) / 2, 120 + (size[1] - h) / 2);
+        let (bounds, filled) = (shown(&s).0, Rect::new(x, y, x + w, y + h));
+        if bounds != filled {
+            wrong.push(format!("{size:?} at {percent} %: {bounds:?}, not {filled:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}

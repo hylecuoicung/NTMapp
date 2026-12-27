@@ -132,6 +132,11 @@ impl Homography {
 
     /// Approximate linear scale of the mapping near `(x, y)` (sqrt of the Jacobian determinant).
     pub fn local_scale(&self, x: f64, y: f64) -> f64 {
+        // NTMapp: an affine map has its scale in its terms. The distance of two points has last digits of its own: at 80 %
+        // it gave 0.8000000000000043, and the picture, reduced by that, got a row and a column more than it has.
+        if let [a, b, _, c, d, _, 0.0, 0.0, 1.0] = self.0 {
+            return (a * d - b * c).abs().sqrt();
+        }
         let e = 0.5;
         let (a, b) = (self.apply(x - e, y), self.apply(x + e, y));
         let (c, d) = (self.apply(x, y - e), self.apply(x, y + e));
@@ -851,7 +856,9 @@ fn warp(
                     }
                 }
                 let al = acc[a].clamp(0.0, 1.0);
-                if al <= 0.0 {
+                // NTMapp: a corner a hair off the pixels leaves a trace of cover in the row beside them. Nothing shows
+                // there, yet the picture counted as a row larger (`warp` has the same rule).
+                if al <= 1e-6 {
                     continue;
                 }
                 any = true;

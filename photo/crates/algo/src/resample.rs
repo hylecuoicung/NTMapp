@@ -286,11 +286,18 @@ fn taps(dst0: i32, dst1: i32, scale: f64, kernel: Kernel, edge: Option<(i32, i32
 }
 
 /// Output rectangle for `r` scaled by `(sx, sy)` about the origin.
+// NTMapp: a side that misses a whole pixel by the last digits of the product alone lies on it. 100 × 0.28 is
+// 28.000000000000004, and the picture came out 29 wide.
 pub fn scaled_rect(r: Rect, sx: f64, sy: f64) -> Rect {
     if r.is_empty() {
         return Rect::EMPTY;
     }
-    Rect::new((r.x0 as f64 * sx).floor() as i32, (r.y0 as f64 * sy).floor() as i32, (r.x1 as f64 * sx).ceil() as i32, (r.y1 as f64 * sy).ceil() as i32)
+    let side = |v: i32, scale: f64, outwards: fn(f64) -> f64| {
+        let at = f64::from(v) * scale;
+        let whole = at.round();
+        (if (at - whole).abs() <= at.abs() * 1e-12 { whole } else { outwards(at) }) as i32
+    };
+    Rect::new(side(r.x0, sx, f64::floor), side(r.y0, sy, f64::floor), side(r.x1, sx, f64::ceil), side(r.y1, sy, f64::ceil))
 }
 
 /// The largest rectangle a resize of content at `r` by `(sx, sy)` with `filter` stores: the

@@ -297,6 +297,23 @@ fn canvas_edges_repeat_instead_of_fading() {
     }
 }
 
+/// NTMapp: the last digits of `size × scale` made it a column and a row larger than asked, which the canvas hid and the
+/// layer's bounds did not.
+#[test]
+fn a_picture_made_a_whole_size_has_that_size() {
+    for (from, to) in [(100, 28), (100, 7), (7, 29)] {
+        let (canvas, scale) = (Rect::new(0, 0, from, from), f64::from(to) / f64::from(from));
+        let mut s = Surface::new(PixelFormat::new(ColorMode::Rgb, SampleType::U8, true));
+        s.fill_rect(canvas, &[0.2, 0.6, 1.0, 1.0]);
+        for filter in [Resample::Nearest, Resample::Bilinear, Resample::Bicubic, Resample::BicubicAutomatic, Resample::Lanczos] {
+            let made = resize_surface_in_canvas(&s, scale, scale, filter, canvas);
+            assert_eq!(made.content_bounds(), Rect::new(0, 0, to, to), "{from} to {to}, {filter:?}");
+        }
+    }
+    // The part of a pixel a side reaches into stays, however small the scale.
+    assert_eq!(scaled_rect(Rect::new(-1, -1, 1, 1), 1e-7, 0.501), Rect::new(-1, -1, 1, 1));
+}
+
 /// Two tiles in opposite corners of a 20096 px square: the content bounds are huge but
 /// almost nothing is stored. Shrinking it to one pixel must neither allocate a window
 /// proportional to the scale (#713) nor read the empty middle.
