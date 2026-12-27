@@ -392,8 +392,8 @@ pub struct FilmcraftApp {
     /// change of it (an access click or the keyboard moving focus into another group) focuses
     /// that panel, as a press in its body does.
     pub(crate) dock_key_focus: Option<PanelKind>,
-    /// NTMapp: the panels the last dock pass showed, each with its window and the id of its group: whose control has the
-    /// keys (`clicked_keys`).
+    /// NTMapp: the panels the dock area last showed, each with its window and the id of its group: whose control has the
+    /// keys (`clicked_keys`). A run that only measures the dock area shows none and leaves this as it was.
     pub(crate) dock_groups: Vec<(PanelKind, egui::ViewportId, egui::Id)>,
     /// Whether the current or the previous frame's first pass had input events: a key focus move in a
     /// later pass, or in the frame after an access click, came from that input.

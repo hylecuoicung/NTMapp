@@ -283,7 +283,7 @@ impl FilmcraftApp {
         let beside = in_window_above(ctx);
         // A slider has no use for Space, but in a window of its own it keeps it from the commands.
         let space = rec.stop.role.space || keys.activate.space() || beside;
-        let moves = (left_behind || self.gives_up_moves(rec)) && !beside;
+        let moves = (left_behind || self.gives_up_moves(rec)) && (!beside || self.in_dock(ctx));
         let arrows = moves && !self.arrow_controls.0.contains(&rec.stop.id);
         let asked = CHORDS.iter().filter(|chord| match chord.key {
             Key::Space => space,
@@ -291,6 +291,12 @@ impl FilmcraftApp {
             _ => moves,
         });
         asked.filter(|chord| !keys.claims_chord(chord) && self.key_command(ctx, chord).is_some()).copied().collect()
+    }
+
+    /// Whether what has the keys of this window is in a panel. One that floats counts as a window above the panels where it
+    /// has no window of its own, as while the main window is in full screen.
+    fn in_dock(&self, ctx: &egui::Context) -> bool {
+        self.dock_groups.iter().any(|(_, shown_in, group)| *shown_in == ctx.viewport_id() && commands::focus_within(ctx, *group))
     }
 
     /// The presses the framework gives a canvas while no control has the keys: the arrows, alone or with Shift.

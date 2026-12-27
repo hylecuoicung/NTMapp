@@ -795,6 +795,69 @@ fn arrows_belong_to_the_panel_in_use_in_whichever_window_it_is() {
     }
 }
 
+/// NTMapp: so does a frame in which the main window runs a second pass and first measures its panels, as while the bar of the
+/// Program monitor scrolls during playback: what was clicked in the panel's own window keeps its arrows.
+#[test]
+fn arrows_stay_with_a_list_in_a_window_of_its_own_after_a_second_pass_of_the_main_window() {
+    let mut d = Driver::new(5);
+    open_demo_sequence(&mut d);
+    d.float("Project", [900.0, 120.0, 680.0, 420.0]);
+    let bin = rect(&d.elements("project.bin.")[0]).center();
+    click_in(&mut d, true, bin);
+    assert_eq!(d.app().ui.focused, filmcraft_ui_egui::dock::PanelKind::Project, "premise: the click on a bin puts its panel in use");
+    let playhead = d.app().session.playhead();
+    for key in [egui::Key::ArrowDown, egui::Key::ArrowRight] {
+        window_frame_replayed(&mut d, vec![egui::Event::PointerMoved(bin)]);
+        for pressed in [true, false] {
+            tap_key(&mut d, true, key, pressed, false);
+        }
+        d.frames(2);
+        assert_eq!(d.app().session.playhead(), playhead, "{key:?} is the list's");
+    }
+}
+
+/// NTMapp: while the main window is in full screen a floating panel stands inside it. What was clicked there gives up its
+/// arrows as it does anywhere else: a clip in the Timeline at once, a bin once another panel is in use.
+#[test]
+fn arrows_step_the_playhead_after_a_click_in_a_panel_that_floats_inside_the_main_window() {
+    use filmcraft_ui_egui::dock::PanelKind;
+    let arrows = [egui::Key::ArrowLeft, egui::Key::ArrowRight];
+    let in_full_screen = |panel: &str| {
+        let mut d = Driver::new(5);
+        open_demo_sequence(&mut d);
+        d.float(panel, [900.0, 120.0, 680.0, 420.0]);
+        d.main_window().fullscreen = Some(true);
+        d.frames(6);
+        assert!(WINDOW.with(|w| w.borrow().viewport.is_none()), "premise: {panel} has no window of its own");
+        d
+    };
+    let mut d = in_full_screen("Timeline");
+    let clip = d.app().session.active_sequence().unwrap().video_tracks[0].items[0].id;
+    let at = rect(&d.element(&format!("timeline.clip.{}", clip.0))).center();
+    click_in(&mut d, false, at);
+    assert!(d.app().session.state.selection.contains(&clip), "premise: the click is on the clip");
+    for key in arrows {
+        assert_key(&mut d, false, key, false);
+    }
+
+    let mut d = in_full_screen("Project");
+    let bin = rect(&d.elements("project.bin.")[0]).center();
+    click_in(&mut d, false, bin);
+    assert_eq!(d.app().ui.focused, PanelKind::Project, "premise: the click on a bin puts its panel in use");
+    let playhead = d.app().session.playhead();
+    for pressed in [true, false] {
+        tap_key(&mut d, false, egui::Key::ArrowDown, pressed, false);
+    }
+    d.frames(2);
+    assert_eq!(d.app().session.playhead(), playhead, "Down goes to the next bin");
+    let tab = rect(&d.element("panel.tab.EffectControls")).center();
+    click_in(&mut d, false, tab);
+    assert_eq!(d.app().ui.focused, PanelKind::EffectControls, "premise: the panel of the tab is in use");
+    for key in arrows {
+        assert_key(&mut d, false, key, false);
+    }
+}
+
 /// NTMapp: while no control has the keys of a monitor's own window, its picture gets the arrows and does nothing with them:
 /// they step the playhead, as in the main window.
 #[test]

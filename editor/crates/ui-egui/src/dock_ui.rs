@@ -481,7 +481,10 @@ impl FilmcraftApp {
         }
         let output = area.show(&mut child);
         let FilmPanels { seq_events, groups, .. } = panels;
-        self.dock_groups = groups;
+        // NTMapp: a run that only measures shows no panel, so the record stays that of the last one that did.
+        if !craft::ui::runtime::measure::active(&ctx) {
+            self.dock_groups = groups;
+        }
         // NTMapp: from upstream #6297.
         // Keys pressed in a floating window that nothing there took are the app's: the dock hands
         // them over (a window runs no app input hook of its own), so run them as the main window's.

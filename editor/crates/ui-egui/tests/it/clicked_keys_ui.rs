@@ -407,7 +407,8 @@ fn arrows_stay_with_a_text_field_after_a_click_on_the_tab_of_another_panel() {
     }
 }
 
-/// A strip of tabs that Tab or a screen reader went to walks its tabs with the arrows, until the mouse is used again.
+/// A strip of tabs that Tab or a screen reader went to walks its tabs with the arrows, until a click in another group of
+/// panels.
 #[test]
 fn a_tab_strip_reached_without_the_mouse_keeps_its_arrows() {
     let (mut d, _) = demo();
