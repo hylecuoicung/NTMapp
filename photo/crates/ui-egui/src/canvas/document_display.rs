@@ -672,7 +672,10 @@ fn canvas_controls(
 ) -> Option<(photocraft_doc::LayerId, photocraft_doc::Fill)> {
     let pointer = ui.input(|i| i.pointer.hover_pos());
     let primary = host.is_primary(app);
-    crate::distort_ui::show_in_canvas(app, ui, rect);
+    // NTMapp: the handles of a warp stand in its own document alone (`tool_controls`).
+    if app.session.active_index() == Some(host.idx) {
+        crate::distort_ui::show_in_canvas(app, ui, rect);
+    }
     if primary && app.session.active_index() == Some(host.idx) {
         crate::blur_pins::overlay(app, ui, rect);
         // NTMapp: the Local Adjustments window's mask handles.
@@ -722,8 +725,11 @@ fn canvas_controls(
             crate::tools::place_action_bar::draw(app, ui, bar_area);
         }
     }
-    crate::vector_ui::shapes::show_preview(app, ui, rect, &space.view);
     let active = app.session.active_index() == Some(host.idx);
+    // NTMapp: and so does a shape that is being drawn.
+    if active {
+        crate::vector_ui::shapes::show_preview(app, ui, rect, &space.view);
+    }
     crate::tools::brush_feedback::show(ui, app, rect, pointer, active);
     // A press belongs to the active document, so only its tile shows the "Choose an object" rectangle.
     if app.session.active_index() == Some(host.idx) {
@@ -736,6 +742,8 @@ fn canvas_controls(
 }
 
 /// The controls of the tools themselves, in the order of [`canvas_controls`], which shows them.
+// NTMapp: they are the active document's. With two documents on screen, side by side or in windows of their own, they
+// stood on both, and a press on one in the other document changed the active one.
 fn tool_controls(
     app: &mut PhotocraftApp,
     ui: &mut egui::Ui,
@@ -753,14 +761,21 @@ fn tool_controls(
         let pointer = crate::direct_select::edits::PassPointer::of(&frame, &space.view);
         crate::direct_select::edits::apply(app, &shown.output, &shown.refs, app.ui.tool, frame.mods, pointer);
     }
-    crate::type_tool::canvas_controls(app, ui, rect);
-    crate::type_path_placement::show(app, ui, rect);
+    if app.session.active_index() == Some(host.idx) {
+        crate::type_tool::canvas_controls(app, ui, rect);
+        crate::type_path_placement::show(app, ui, rect);
+    }
     // Only the document's own canvas shows and drives the open Free Transform (production's `paint_primary_overlays`):
     // a New Window copy of the document shows no box, and its tool keeps its presses.
-    let session = if primary { crate::transform_tool::show_in_canvas(app, ui, rect, now) } else { crate::transform_tool::SessionShown::default() };
+    // NTMapp: its document need not be the active one: where a transform still applies, its pixels stay in view.
+    let transforms = primary && crate::transform_tool::transform_document(app) == Some(doc);
+    let session = if transforms { crate::transform_tool::show_in_canvas(app, ui, rect, now) } else { crate::transform_tool::SessionShown::default() };
     let session_box_shown = session.shown;
     reported.transform_snapped = session.snapped;
     reported.transform_picture = session.picture;
+    if app.session.active_index() != Some(host.idx) {
+        return None;
+    }
     crate::cam_transform::show(app, ui, rect);
     super::transform_controls::show(app, ui, rect, session_box_shown);
     crate::transform_tool::show_held_notice(app, ui.ctx());

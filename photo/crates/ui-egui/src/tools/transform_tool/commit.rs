@@ -323,7 +323,8 @@ fn prints_document(id: &str) -> bool {
 }
 
 // NTMapp: from upstream #13499.
-fn transform_document(app: &PhotocraftApp) -> Option<DocId> {
+/// The document of the open Free Transform.
+pub(crate) fn transform_document(app: &PhotocraftApp) -> Option<DocId> {
     app.ui.transform.as_ref()?;
     app.transform_preview.as_ref().map(|preview| preview.doc.id)
 }

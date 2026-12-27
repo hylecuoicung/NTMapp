@@ -1,0 +1,292 @@
+//! NTMapp: two documents on screen, side by side. The controls of the tools stand on the active one alone and change that
+//! one alone, and what is done on the other one goes to the other one.
+
+use craft::behavior::kurbo::Point;
+use craft::ui::canvas::ToolHost;
+use egui::{Event, Modifiers, PointerButton, Pos2, Vec2, vec2};
+use egui_kittest::Harness;
+use egui_kittest::kittest::{By, NodeT as _, Queryable as _};
+use photocraft_geom::Rect;
+use serde_json::{Value, json};
+
+use super::{CanvasHost, arranged_cells, canvas_view};
+use crate::PhotocraftApp;
+use crate::state::Tool;
+
+type App = Harness<'static, Box<PhotocraftApp>>;
+
+/// Where every document has a block of colour, on a layer of its own.
+const BLOCK: Rect = Rect { x0: 100, y0: 90, x1: 300, y1: 210 };
+
+fn run(app: &mut PhotocraftApp, command: &str, params: Value) {
+    app.run(command, params).unwrap_or_else(|error| panic!("{command}: {error}"));
+}
+
+/// Picks `command` in the menus.
+fn choose(app: &mut PhotocraftApp, command: &str) {
+    let ctx = app.ctx().clone();
+    crate::menus::invoke(app, &ctx, command, json!({})).unwrap_or_else(|error| panic!("{command}: {error}"));
+}
+
+/// Opens two documents of 400 × 300 and makes `active` the active one.
+fn open_two(app: &mut PhotocraftApp, active: usize) {
+    app.background_jobs = false;
+    for name in ["Left", "Right"] {
+        run(app, "file.new", json!({"width": 400, "height": 300, "name": name}));
+        run(app, "layer.new.layer", json!({}));
+        run(app, "select.rect", json!({"x": BLOCK.x0, "y": BLOCK.y0, "width": BLOCK.width(), "height": BLOCK.height()}));
+        run(app, "edit.fill", json!({"color": "#336699"}));
+        run(app, "select.deselect", json!({}));
+    }
+    run(app, "document.activate", json!({"document": active}));
+    app.sync_views();
+    app.ui.extras.snap = false;
+}
+
+fn show_at_100_percent(app: &mut PhotocraftApp) {
+    for view in &mut app.ui.views {
+        view.zoom = 1.0;
+        view.center = [200.0, 150.0];
+        view.clear_pending();
+    }
+}
+
+/// The whole app with the two documents in tiles, `active` the active one, which `set_up` changes.
+fn tiled(active: usize, set_up: SetUp) -> App {
+    let mut h = Harness::builder().with_size(vec2(1500.0, 900.0)).with_max_steps(64).build_eframe(move |cc| {
+        PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
+        let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), crate::Services::default());
+        open_two(&mut app, active);
+        app.ui.tool = Tool::Hand;
+        app
+    });
+    h.run_steps(4);
+    choose(h.state_mut(), "window.arrange.twoUpVertical");
+    h.run_steps(4);
+    show_at_100_percent(h.state_mut());
+    h.run_steps(2);
+    set_up(h.state_mut());
+    h.run_steps(8);
+    assert_eq!(h.state().session.active_index(), Some(active));
+    h
+}
+
+/// Where the pixel `at` of document `idx` is on the screen.
+fn on_screen(h: &App, idx: usize, at: [f64; 2]) -> Pos2 {
+    let shown = ToolHost::shown_space(h.state().ctx(), CanvasHost::main(idx).canvas_id()).expect("the document is on screen");
+    let pos = shown.view.to_screen(Point::new(at[0], at[1]));
+    assert!(shown.view.rect.contains(pos), "{at:?} of document {idx} is in its tile");
+    pos
+}
+
+fn button(h: &mut App, pos: Pos2, pressed: bool) {
+    h.event(Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
+    h.run_steps(2);
+}
+
+/// Drags from `from` by `by` points of the screen, in some steps.
+fn drag(h: &mut App, from: Pos2, by: Vec2) {
+    h.hover_at(from);
+    h.run_steps(2);
+    button(h, from, true);
+    for part in [0.3, 0.7, 1.0] {
+        h.hover_at(from + by * part);
+        h.run_steps(2);
+    }
+    button(h, from + by, false);
+    h.run_steps(3);
+}
+
+/// What stands on the canvas of document `idx` for a screen reader: the role and the name of every part, in order. A part
+/// without a size is none: the tool that is in use describes itself with such on every canvas.
+fn on_canvas(h: &App, idx: usize) -> Vec<String> {
+    let app = h.state();
+    let cells = arranged_cells(app, app.last_canvas_rect).expect("the documents are in tiles");
+    let tile = cells.iter().find(|(shown, _)| *shown == idx).expect("the document has a tile").1;
+    let mut parts: Vec<String> = h
+        .query_all(By::new().predicate(|node| node.bounding_box().is_some_and(|at| at.x1 > at.x0 && at.y1 > at.y0)))
+        .filter(|node| tile.contains(node.rect().center()))
+        .map(|node| format!("{:?} {}", node.accesskit_node().role(), node.accesskit_node().label().unwrap_or_default()))
+        .collect();
+    parts.sort();
+    parts
+}
+
+/// Where the layer with the block has its pixels in document `idx`.
+fn block(h: &App, idx: usize) -> Rect {
+    let open = &h.state().session.documents()[idx];
+    open.doc.layer(open.active_layer.expect("a layer")).expect("the layer").surface().expect("its pixels").content_bounds()
+}
+
+fn steps_in_history(h: &App, idx: usize) -> usize {
+    h.state().session.documents()[idx].history.past_len()
+}
+
+/// Has a tool show something over the active document.
+type SetUp = fn(&mut PhotocraftApp);
+
+/// What the tools show over a document.
+const CONTROLS: [(&str, SetUp); 8] = [
+    ("Free Transform", |app| {
+        app.ui.tool = Tool::Move;
+        choose(app, "edit.freeTransform");
+    }),
+    ("Show Transform Controls", |app| {
+        app.ui.tool = Tool::Move;
+        app.ui.tool_options.move_show_transform = true;
+    }),
+    ("Puppet Warp", |app| choose(app, "edit.puppetWarp")),
+    ("type", |app| {
+        app.ui.tool = Tool::Type;
+        run(app, "type.create", json!({"x": 120, "y": 150, "text": "Pixels", "size": 40}));
+        let ctx = app.ctx().clone();
+        crate::type_tool::edit_active(app, &ctx).expect("the text opens");
+    }),
+    ("the line of a gradient", |app| {
+        run(app, "layer.newFillLayer.gradient", json!({}));
+        app.ui.tool = Tool::Gradient;
+    }),
+    ("the box of a shape", |app| {
+        run(app, "shape.create", json!({"kind": "rect", "rect": [120, 100, 100, 80], "fill": "#ff0000"}));
+        app.ui.tool = Tool::Rectangle;
+    }),
+    ("artboards", |app| {
+        run(app, "layer.new.artboard", json!({"rect": [20, 20, 200, 160]}));
+        app.ui.tool = Tool::Artboard;
+    }),
+    ("slices", |app| {
+        run(app, "slice.new", json!({"rect": [20, 20, 100, 80]}));
+        app.ui.tool = Tool::SliceSelect;
+    }),
+];
+
+#[test]
+fn the_controls_of_the_tools_stand_on_the_active_document_alone() {
+    let mut wrong = Vec::new();
+    for active in [0, 1] {
+        let other = 1 - active;
+        let plain = tiled(active, |_| {});
+        let (bare, beside) = (on_canvas(&plain, active), on_canvas(&plain, other));
+        for (what, set_up) in CONTROLS {
+            let h = tiled(active, set_up);
+            if on_canvas(&h, active) == bare {
+                wrong.push(format!("{what}: nothing of it stands on document {active}, the active one"));
+            }
+            let there = on_canvas(&h, other);
+            if there != beside {
+                wrong.push(format!("{what}: {there:?} on document {other}, not {beside:?}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// Notes and counts are painted and have no name, so they are looked for where they lie, with room for one of them.
+#[test]
+fn notes_and_counts_stand_on_the_active_document_alone() {
+    fn painted(shape: &egui::Shape, around: egui::Rect) -> usize {
+        match shape {
+            egui::Shape::Vec(parts) => parts.iter().map(|part| painted(part, around)).sum(),
+            egui::Shape::PaintChunk(parts) => parts.iter().map(|part| painted(&part.shape, around)).sum(),
+            part => usize::from(around.contains_rect(part.visual_bounding_rect())),
+        }
+    }
+    let marks = [("a note", [150.0, 40.0]), ("a count", [60.0, 90.0])];
+    for active in [0, 1] {
+        let h = tiled(active, |app| {
+            run(app, "notes.add", json!({"x": 150, "y": 40}));
+            run(app, "count.add", json!({"x": 60, "y": 90}));
+        });
+        for (what, at) in marks {
+            let [own, beside] = [active, 1 - active].map(|idx| {
+                let around = egui::Rect::from_center_size(on_screen(&h, idx, at), Vec2::splat(60.0));
+                h.output().shapes.iter().map(|clipped| painted(&clipped.shape, around)).sum::<usize>()
+            });
+            assert!(own > 0, "{what} stands on document {active}, the active one");
+            assert_eq!(beside, 0, "{what} of document {active} stands on the other one");
+        }
+    }
+}
+
+/// The transform that is open applies in its own document when the other one is pressed, there also where its box would be.
+#[test]
+fn a_press_on_the_other_document_applies_the_open_transform_in_its_own() {
+    for active in [0, 1] {
+        let other = 1 - active;
+        let mut h = tiled(active, |app| {
+            app.ui.tool = Tool::Move;
+            choose(app, "edit.freeTransform");
+        });
+        let before = [0, 1].map(|idx| steps_in_history(&h, idx));
+        let inside = on_screen(&h, active, [160.0, 120.0]);
+        drag(&mut h, inside, vec2(24.0, -16.0));
+        assert_eq!(block(&h, active), BLOCK, "the box is still open");
+        let there = on_screen(&h, other, [160.0, 120.0]);
+        h.hover_at(there);
+        h.run_steps(2);
+        button(&mut h, there, true);
+        button(&mut h, there, false);
+        h.run_steps(4);
+        assert_eq!(h.state().session.active_index(), Some(other), "the press goes to the document it is on");
+        assert!(h.state().ui.transform.is_none(), "the box is applied");
+        assert_eq!(block(&h, active), BLOCK.translate(24, -16), "in document {active}, its own");
+        assert_eq!(block(&h, other), BLOCK, "document {other} stays as it is");
+        assert_eq!(steps_in_history(&h, active), before[active] + 1);
+        assert_eq!(steps_in_history(&h, other), before[other]);
+    }
+}
+
+/// Two canvases as windows of their own show them, with nothing over the one that is not active: a drag there from where a
+/// corner of the box would be leaves the box as it is.
+#[test]
+fn a_drag_on_another_documents_canvas_leaves_the_open_transform_alone() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    open_two(&mut app, 1);
+    show_at_100_percent(&mut app);
+    app.ui.tool = Tool::Move;
+    choose(&mut app, "edit.freeTransform");
+    let other = egui::Rect::from_min_size(egui::pos2(20.0, 20.0), vec2(440.0, 340.0));
+    let own = other.translate(vec2(480.0, 0.0));
+    let mut h: App = Harness::builder().with_size(vec2(960.0, 400.0)).with_context(app.ctx().clone()).build_ui_state(
+        move |ui, app: &mut Box<PhotocraftApp>| {
+            egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| {
+                for (idx, rect) in [(1, own), (0, other)] {
+                    let view = app.ui.views[idx].clone();
+                    canvas_view(app, ui, CanvasHost::main(idx), rect, view, idx == 1);
+                }
+            });
+        },
+        app,
+    );
+    h.run_steps(4);
+    let state = |h: &App| *h.state().ui.transform.as_ref().expect("the box is open").session.state();
+    let from = state(&h);
+    let corner = |h: &App, idx: usize| on_screen(h, idx, [f64::from(BLOCK.x1), f64::from(BLOCK.y1)]);
+    let there = corner(&h, 0);
+    drag(&mut h, there, vec2(-40.0, -24.0));
+    assert_eq!(state(&h), from, "a drag on the other document");
+    let here = corner(&h, 1);
+    drag(&mut h, here, vec2(-40.0, -24.0));
+    assert_ne!(state(&h), from, "the same drag on its own document changes the box");
+}
+
+/// An anchor is dragged with a document beside it, whichever of the two is drawn first.
+#[test]
+fn an_anchor_is_moved_with_another_document_beside_it() {
+    for active in [0, 1] {
+        let mut h = tiled(active, |app| {
+            let path = json!({"subpaths": [{"closed": true, "knots": [[100, 100], [220, 100], [220, 200], [100, 200]]}]});
+            run(app, "path.set", json!({"name": "work", "path": path}));
+            app.ui.tool = Tool::DirectSelection;
+        });
+        let anchor = |h: &App| {
+            let open = &h.state().session.documents()[active];
+            open.doc.work_path.as_ref().expect("the path").subpaths[0].knots[0].anchor
+        };
+        let from = anchor(&h);
+        let at = on_screen(&h, active, [from.x, from.y]);
+        drag(&mut h, at, vec2(30.0, 20.0));
+        let to = anchor(&h);
+        assert!((to.x - from.x - 30.0).abs() < 1.5 && (to.y - from.y - 20.0).abs() < 1.5, "document {active}: {from:?} went to {to:?}");
+    }
+}

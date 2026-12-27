@@ -270,6 +270,10 @@ mod arrange_window_origin_tests;
 #[cfg(test)]
 mod arrange_active_document_tests;
 
+// NTMapp:
+#[cfg(test)]
+mod side_by_side_tests;
+
 #[cfg(test)]
 mod tests;
 

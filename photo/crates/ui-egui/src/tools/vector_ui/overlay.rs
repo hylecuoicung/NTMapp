@@ -130,12 +130,16 @@ fn plan(app: &PhotocraftApp, doc: DocId, mods: Mods) -> (BezierTool, Vec<(PathRe
 
 /// Shows the paths of the canvas of `doc` as one `BezierOverlay` over `at` and returns
 /// its report with the path of each `EditPath`. `None` when no path shows; the editing state is
-/// then told so (`edits::not_shown`).
+/// then told so (`edits::not_shown`) if `doc` is the active document.
 pub(crate) fn show_paths(app: &mut PhotocraftApp, ui: &mut egui::Ui, at: egui::Rect, doc: DocId) -> Option<BezierShown> {
     let mods = craft::ui::runtime::pointer::mods(ui.ctx());
     let (tool, shown) = plan(app, doc, mods);
     if shown.is_empty() {
-        crate::direct_select::edits::not_shown(app);
+        // NTMapp: a gesture is the active document's. The canvas of one beside it shows no path, and each time it was drawn
+        // the drag of an anchor was dropped.
+        if app.session.active().is_some_and(|st| st.doc.id == doc) {
+            crate::direct_select::edits::not_shown(app);
+        }
         return None;
     }
     let anchors = shown.first().map_or(AnchorsShown::Hidden, |(_, _, a)| *a);
