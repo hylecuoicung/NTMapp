@@ -468,7 +468,7 @@ impl FilmcraftApp {
         let focus = self.dock_focus_pass;
         let raise = self.dock_raise_pass;
         let focused = self.ui.focused;
-        let mut panels = FilmPanels { app: self, open, active, seq_events: Vec::new(), groups: Vec::new() };
+        let mut panels = FilmPanels { app: self, open, active, seq_events: Vec::new(), groups: Vec::new(), right_pressed: None };
         let mut area = DockArea::new(DOCK_KEY, Bind::given(workspace), &specs, &mut panels, config).current_panel(focused);
         if let Some(panel) = maximized {
             area = area.maximized(panel);
@@ -480,7 +480,7 @@ impl FilmcraftApp {
             area = area.raise(panel);
         }
         let output = area.show(&mut child);
-        let FilmPanels { seq_events, groups, .. } = panels;
+        let FilmPanels { seq_events, groups, right_pressed, .. } = panels;
         // NTMapp: a run that only measures shows no panel, so the record stays that of the last one that did.
         if !craft::ui::runtime::measure::active(&ctx) {
             self.dock_groups = groups;
@@ -497,6 +497,7 @@ impl FilmcraftApp {
         }
         // A press in a group's body or a click on its tab focuses its panel; a panel the app focused
         // itself (Source after `source.open`) keeps the focus otherwise.
+        // NTMapp: a press of the right button in the body too, which the dock does not report.
         // Key focus that moved into another group without a press (an automation click on a
         // control, the keyboard) focuses that group's panel too.
         let key_focus = output.focused;
@@ -528,7 +529,7 @@ impl FilmcraftApp {
         if key_focus.is_some() {
             self.dock_key_focus = key_focus;
         }
-        if let Some(panel) = output.picked.or(output.pressed).or(moved) {
+        if let Some(panel) = output.picked.or(output.pressed).or(right_pressed).or(moved) {
             self.ui.focused = panel;
             if panel == PanelKind::Timeline {
                 self.raise_program_for_timeline();
@@ -630,7 +631,7 @@ impl FilmcraftApp {
                 });
                 let Some((command, chord)) = run else { continue };
                 let phase = if *repeat { FirePhase::Repeat } else { FirePhase::Press };
-                self.fired.push(Fired::new(command, FireSource::Key, phase, ctx.input(|input| input.time)).mods(chord.mods));
+                self.fired.push(Fired::new(command, FireSource::Key, phase, ctx.input(|input| input.time)).chord(chord));
                 // NTMapp: the next frame runs it, and nothing else may be waiting to wake that frame.
                 ctx.request_repaint();
             }
@@ -649,6 +650,8 @@ struct FilmPanels<'a> {
     seq_events: Vec<DocumentTabsEvent<u64>>,
     /// NTMapp: this pass's `dock_groups`.
     groups: Vec<(PanelKind, egui::ViewportId, egui::Id)>,
+    /// NTMapp: the panel whose body the right button went down in, in this pass.
+    right_pressed: Option<PanelKind>,
 }
 
 impl FilmPanels<'_> {
@@ -691,6 +694,10 @@ impl DockPanels<PanelKind> for FilmPanels<'_> {
         self.groups.extend(cx.command_chain().innermost(DockCommands::SCOPE.name()).map(|group| (*panel, window, group)));
         crate::framework::app_style(ui);
         let rect = ui.max_rect();
+        // NTMapp: a run that only measures the body takes no press.
+        if !craft::ui::runtime::measure::active(ui.ctx()) && right_pressed_in(ui, rect) {
+            self.right_pressed = Some(*panel);
+        }
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect).id_salt(("panel", panel.id())));
         child.set_clip_rect(rect.intersect(ui.clip_rect()));
         // The Timeline is FilmCraft's document view: Tab stays in egui for it; the edit chords run as commands.
@@ -784,6 +791,13 @@ impl DockPanels<PanelKind> for FilmPanels<'_> {
             && self.app.session.state.active_sequence.is_some()
             && matches!(command, DockCommands::ClosePanel | DockCommands::CloseOthers))
     }
+}
+
+/// NTMapp: whether the right button went down in `rect` in this pass, and not on a menu or a window above it.
+fn right_pressed_in(ui: &egui::Ui, rect: egui::Rect) -> bool {
+    let ctx = ui.ctx();
+    let press = craft::ui::runtime::pointer::press_state(ctx).press.filter(|press| press.button == craft::behavior::PointerButton::Secondary);
+    press.is_some_and(|press| rect.contains(press.origin) && ctx.layer_id_at(press.origin) == Some(ui.layer_id()))
 }
 
 /// The panels of the docked tab group holding `panel`, if that group shows one tab at a time and

@@ -164,6 +164,8 @@ struct KeyFocus {
     by_keys: bool,
     /// While a dialog has the keys: what `by_keys` was before it, which holds again once it gave them back.
     before_dialog: Option<bool>,
+    /// Whether a modal dialog was open.
+    modal: bool,
     /// The passes left in which a focus move is a Tab's.
     tabbing: u8,
     /// The pass and its time. A second call in one pass changes nothing, nor do the ticks of a hidden window, which
@@ -175,16 +177,21 @@ impl KeyFocus {
     /// Notes where the keys are now and whether Tab or a screen reader took them there.
     fn follow(&mut self, ctx: &egui::Context, stop: Option<(egui::Id, Option<PartRef>)>) {
         let modal = overlay::any_open(ctx, OpenFilter::AnyModal);
-        if modal || in_window_above(ctx) {
-            self.before_dialog.get_or_insert(self.by_keys);
-        } else if let Some(before) = self.before_dialog.take() {
-            // A Tab in the dialog says nothing about the control the keys go back to.
-            (self.by_keys, self.tabbing) = (before, 0);
-            self.stop = stop;
-        }
         let events = keys::pass_events(ctx);
         let clicked = events.iter().any(|(_, event)| matches!(event, egui::Event::PointerButton { pressed: true, .. }));
         let tabbed = events.iter().any(|(_, event)| matches!(event, egui::Event::Key { key: egui::Key::Tab, pressed: true, .. }));
+        if modal || in_window_above(ctx) {
+            self.before_dialog.get_or_insert(self.by_keys);
+        } else if let Some(before) = self.before_dialog.take() {
+            // A Tab in the dialog says nothing about the control the keys go back to. One that took them out of a window
+            // that stays open does: a panel that floats inside the main window is one.
+            let left = !self.modal && (tabbed || self.tabbing > 0) && overlay::top(ctx).is_some();
+            if !left {
+                (self.by_keys, self.tabbing) = (before, 0);
+                self.stop = stop;
+            }
+        }
+        self.modal = modal;
         let asked = ctx
             .input(|input| input.events.iter().any(|event| matches!(event, egui::Event::AccessKitActionRequest(request) if request.action == Action::Focus)));
         if clicked {

@@ -2,6 +2,7 @@
 //! interface runs reaches `menus::invoke_with_paste` from here, once per frame. The rules a key press adds on top
 //! apply to `FireSource::Key` only.
 
+use craft::keymap::{Key, Mods};
 use craft::ui::runtime::commands::{FirePhase, FireSource, Fired};
 use serde_json::{Value, json};
 
@@ -37,6 +38,8 @@ impl FilmcraftApp {
         // `edit.selectAll`, which the panel in focus routes (`menus::invoke`).
         let id = match fired.command.id.as_str() {
             "edit.delete" => "edit.clear".to_string(),
+            // NTMapp: a set of shortcuts, Final Cut's for one, can give Backspace to Ripple Delete.
+            "edit.rippleDelete" if is_delete_key(&fired) && clears_its_own(self.ui.focused) => "edit.clear".to_string(),
             "edit.select_all" => "edit.selectAll".to_string(),
             other => other.to_string(),
         };
@@ -199,6 +202,16 @@ fn leaves_the_edit_alone(id: &str) -> bool {
     const HELD: [&str; 2] = ["file.close", "file.newBinFromSelection"];
     RUNS.iter().any(|runs| id.starts_with(runs)) && !HELD.contains(&id)
         || !(filmcraft_engine::find_command(id).is_some() || menus::frontend_commands().any(|command| command.id == id))
+}
+
+/// NTMapp: whether `fired` is a press of Delete or Backspace alone.
+fn is_delete_key(fired: &Fired) -> bool {
+    fired.mods == Mods::NONE && matches!(fired.key, Some(Key::Delete | Key::Backspace))
+}
+
+/// NTMapp: whether Clear is for what is selected in `panel` itself while that is in use, and never for a clip.
+fn clears_its_own(panel: PanelKind) -> bool {
+    matches!(panel, PanelKind::History | PanelKind::Project | PanelKind::Script)
 }
 
 /// Whether `id` is a transport command.

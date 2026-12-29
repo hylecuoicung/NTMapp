@@ -73,6 +73,33 @@ impl Driver {
         self.press_tab(panel);
     }
 
+    /// How many menus are open.
+    fn menus(&self) -> usize {
+        craft::ui::runtime::overlay::open_popups(&self.harness.ctx).len()
+    }
+
+    /// Clicks with the right button of the mouse at `at`, some frames between the move, the press and the release.
+    fn right_click(&mut self, at: egui::Pos2) {
+        let button = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Secondary, pressed, modifiers: egui::Modifiers::NONE };
+        for event in [egui::Event::PointerMoved(at), button(true), button(false)] {
+            self.harness.input_mut().events.push(event);
+            self.frames(4);
+        }
+    }
+
+    /// Opens the menu of the element `id` with the right button.
+    fn open_the_menu(&mut self, id: &str) {
+        let at = egui_rect(self.expect_rect(id)).center();
+        self.right_click(at);
+        assert_eq!(self.menus(), 1, "premise: the menu of {id} is open");
+    }
+
+    fn close_the_menu(&mut self) {
+        self.key("Escape");
+        self.frames(6);
+        assert_eq!(self.menus(), 0, "premise: the menu is closed");
+    }
+
     /// Drags with the mouse from `from` to the place `x`, `y` of the way across the panel `over`.
     fn drag_over(&mut self, from: &str, over: PanelKind, (x, y): (f32, f32), modifiers: egui::Modifiers) {
         let from = egui_rect(self.expect_rect(from)).center();
@@ -127,6 +154,19 @@ fn demo() -> (Driver, u64) {
     d.frames(2);
     let clip = d.app().session.active_sequence().expect("the demo sequence").audio_tracks[0].items[0].id.0;
     (d, clip)
+}
+
+/// Three clips of a second each on the one video track of a sequence, where Ripple Delete is free to close a gap, and the id
+/// of an item of the project that no clip uses.
+fn three_mattes() -> (Driver, u64) {
+    let (mut d, _) = demo();
+    d.exec("file.newSequence", json!({"fps": 30, "video": 1, "audio": 1}));
+    let [used, spare] = [(); 2].map(|()| d.exec("file.newColorMatte", json!({"seconds": 1, "color": "#408080"}))["item"].as_u64().expect("a new item"));
+    for second in 0..3 {
+        d.exec("timeline.place", json!({"item": used, "track": "V1", "seconds": second}));
+    }
+    d.frames(2);
+    (d, spare)
 }
 
 #[test]
@@ -414,6 +454,108 @@ fn a_key_that_clears_spares_the_clip_while_the_project_panel_is_in_use() {
     }
 }
 
+/// So does Backspace where it is Ripple Delete, by the Final Cut set or the user's own choice: in a panel with something of
+/// its own to clear it still clears that.
+#[test]
+fn backspace_given_to_ripple_delete_spares_the_clip_while_a_panel_that_clears_is_in_use() {
+    let given = [
+        ("shortcuts.loadPreset", json!({"name": "Final Cut Pro Compatible"})),
+        ("shortcuts.set", json!({"command": "edit.rippleDelete", "keys": "Backspace"})),
+    ];
+    for (how, what) in given {
+        let (mut d, spare) = three_mattes();
+        d.exec(how, what);
+        let sequence = d.app().session.active_sequence().unwrap().clone();
+        for panel in [PanelKind::Project, PanelKind::Script, PanelKind::History] {
+            d.ok("ui.panel.show", json!({"panel": panel.id()}));
+            d.frames(3);
+            d.exec("project.select", json!({"items": [spare]}));
+            d.press_clip_then_tab(panel);
+            d.key("Backspace");
+            d.frames(3);
+            assert!(d.app().session.active_sequence().unwrap() == &sequence, "{how}: no clip goes while {panel:?} is in use");
+            let there = d.app().session.project.items.contains_key(&filmcraft_project::ItemId(spare));
+            assert_eq!(there, panel != PanelKind::Project, "{how}: the selected item goes while Project is in use, not {panel:?}");
+            if !there {
+                // the undone step is what History has to clear
+                d.exec("edit.undo", json!({}));
+            }
+        }
+        assert!(d.has("history.deleteRedoable.ok"), "{how}: History asks about the steps after the current one");
+    }
+}
+
+/// A key that clears nothing by itself clears nothing in Project because Ripple Delete has it.
+#[test]
+fn ripple_delete_on_another_key_spares_the_item_that_is_selected_in_project() {
+    let (mut d, spare) = three_mattes();
+    for key in ["Shift+Delete", "X"] {
+        d.exec("shortcuts.set", json!({"command": "edit.rippleDelete", "keys": key}));
+        d.exec("project.select", json!({"items": [spare]}));
+        d.press_clip_then_tab(PanelKind::Project);
+        d.key(key);
+        assert!(d.app().session.project.items.contains_key(&filmcraft_project::ItemId(spare)), "{key}");
+    }
+}
+
+/// A click of the right button puts its panel in use as one of the left does, also where that panel has the keys already,
+/// as the Timeline does after a click on the tab of Project: Delete clears the clip then and leaves the project alone.
+#[test]
+fn delete_after_a_right_click_on_a_clip_clears_the_clip() {
+    for selected in [true, false] {
+        let (mut d, _) = demo();
+        let clip = d.first_clip().id;
+        let matte = d.exec("file.newColorMatte", json!({"seconds": 1, "color": "#408080"}))["item"].as_u64().expect("a new item");
+        let chosen = if selected { vec![matte] } else { Vec::new() };
+        d.exec("project.select", json!({"items": chosen}));
+        d.press_clip_then_tab(PanelKind::Project);
+        d.open_the_menu(&format!("timeline.clip.{}", clip.0));
+        d.close_the_menu();
+        let items = d.app().session.project.items.len();
+        d.key("Delete");
+        assert!(d.app().session.active_sequence().unwrap().find_item(clip).is_none(), "an item selected: {selected}: the clip goes");
+        assert_eq!(d.app().session.project.items.len(), items, "an item selected: {selected}: the project keeps its items");
+    }
+}
+
+/// And a list keeps its arrows, also after a name was typed in it.
+#[test]
+fn a_bin_that_was_right_clicked_keeps_its_arrows() {
+    for rename in [false, true] {
+        let (mut d, _) = demo();
+        let bin = format!("project.bin.{}", demo_footage(d.app()).0);
+        d.press_clip_then_tab(PanelKind::EffectControls);
+        d.open_the_menu(&bin);
+        if rename {
+            d.press("project.binMenu.rename", 0.0);
+            d.frames(6);
+            assert!(d.harness.ctx.text_edit_focused(), "premise: the name is typed");
+            d.key("Enter");
+            d.frames(6);
+        } else {
+            d.close_the_menu();
+        }
+        let (keys, playhead) = (d.keys_on(), d.app().session.playhead());
+        d.key("Down");
+        let next = d.keys_on();
+        assert!(next.starts_with("project.bin.") && next != keys, "renamed: {rename}: Down goes from {keys} to another bin: {next}");
+        assert_eq!(d.app().session.playhead(), playhead, "renamed: {rename}: the playhead stays");
+    }
+}
+
+/// A click of the right button on a menu is none in the panel that the menu covers.
+#[test]
+fn a_right_click_on_a_menu_leaves_the_panel_under_it_alone() {
+    let (mut d, _) = demo();
+    let clip = format!("timeline.clip.{}", d.first_clip().id.0);
+    d.open_the_menu(&clip);
+    let timeline = egui_rect(d.expect_rect("panel.Timeline"));
+    let rows = d.ids("timeline.clipMenu.");
+    let over_another = rows.iter().map(|row| egui_rect(d.expect_rect(row)).center()).find(|at| !timeline.contains(*at));
+    d.right_click(over_another.expect("premise: the menu reaches over another panel"));
+    assert_eq!(d.app().ui.focused, PanelKind::Timeline);
+}
+
 /// Text that is typed in one panel keeps the arrows after a click on the tab of another.
 #[test]
 fn arrows_stay_with_a_text_field_after_a_click_on_the_tab_of_another_panel() {
@@ -454,6 +596,26 @@ fn a_tab_strip_reached_without_the_mouse_keeps_its_arrows() {
     d.moves_the_playhead("a strip of tabs and a click on a tab of another");
 }
 
+/// So does a control of the header that Tab went to from a panel that floats inside the main window: the panel is no dialog
+/// in which Tab says nothing about what gets the keys after it.
+#[test]
+fn a_control_of_the_header_reached_from_a_floating_panel_keeps_its_arrows() {
+    let (mut d, _) = demo();
+    d.ok("ui.menu.invoke", json!({"id": "window.floatPanel", "params": {"panel": "Project", "rect": [300.0, 120.0, 680.0, 420.0]}}));
+    d.frames(4);
+    let bin = format!("project.bin.{}", demo_footage(d.app()).0);
+    d.press(&bin, 0.0);
+    assert_eq!(d.keys_on(), bin, "premise: the clicked bin has the keys");
+    let reached = (0..200).any(|_| {
+        d.key("Tab");
+        d.keys_on().starts_with("header.")
+    });
+    assert!(reached, "premise: Tab gets to the header");
+    let playhead = d.app().session.playhead();
+    d.key("Right");
+    assert_eq!(d.app().session.playhead(), playhead, "the playhead stays");
+}
+
 /// Where a click lands on nothing that takes the keys, no control has them. The framework gives the arrows to the first
 /// canvas of the window then, a monitor's picture or the Timeline, which has no use for them.
 #[test]
@@ -491,13 +653,12 @@ fn an_arrow_after_f10_opens_a_menu_and_leaves_the_playhead() {
     d.press(&format!("timeline.clip.{clip}"), 0.0);
     d.key("Right");
     let playhead = d.app().session.playhead();
-    let menus = |d: &Driver| craft::ui::runtime::overlay::open_popups(&d.harness.ctx).len();
-    assert_eq!(menus(&d), 0, "premise: no menu is open");
+    assert_eq!(d.menus(), 0, "premise: no menu is open");
     d.key("F10");
     d.key("Right");
     d.key("Down");
     assert_eq!(d.app().session.playhead(), playhead, "the arrows are the menu bar's");
-    assert_eq!(menus(&d), 1, "Down opens the menu");
+    assert_eq!(d.menus(), 1, "Down opens the menu");
     d.key("Escape");
     d.key("Escape");
     d.press(&format!("timeline.clip.{clip}"), 0.0);
@@ -516,7 +677,7 @@ fn an_arrow_after_f10_opens_a_menu_while_no_control_has_the_keys() {
         d.key(key);
         assert_eq!(d.app().session.playhead(), from, "{key} is the menu bar's");
     }
-    assert_eq!(craft::ui::runtime::overlay::open_popups(&d.harness.ctx).len(), 1, "a menu is open");
+    assert_eq!(d.menus(), 1, "a menu is open");
 }
 
 /// Tab in a dialog says nothing about the clip that has the keys again once the dialog is gone.

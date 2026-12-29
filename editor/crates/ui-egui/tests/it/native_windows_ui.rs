@@ -858,6 +858,36 @@ fn arrows_step_the_playhead_after_a_click_in_a_panel_that_floats_inside_the_main
     }
 }
 
+/// NTMapp: Backspace in the window of a panel with something of its own to clear spares the clip that is selected, also where
+/// a set of shortcuts gives it to Ripple Delete.
+#[test]
+fn backspace_in_a_floating_history_asks_there_and_spares_the_clip() {
+    let mut d = Driver::new(5);
+    let run = |d: &mut Driver, command: &str, params: Value| d.ok("engine.execute", json!({"command": command, "params": params}));
+    let item = run(&mut d, "file.newColorMatte", json!({"seconds": 1, "color": "#408080"}))["item"].clone();
+    for second in 0..3 {
+        run(&mut d, "timeline.place", json!({"item": item, "track": "V1", "seconds": second}));
+    }
+    let clips = |d: &Driver| -> Vec<_> { d.app().session.active_sequence().unwrap().video_tracks[0].items.iter().map(|clip| (clip.id, clip.start)).collect() };
+    let placed = clips(&d);
+    run(&mut d, "markers.add", json!({}));
+    run(&mut d, "shortcuts.loadPreset", json!({"name": "Final Cut Pro Compatible"}));
+    d.float("History", [900.0, 120.0, 680.0, 420.0]);
+    let before_the_marker = d.app().session.history.undo.len() - 1;
+    let row = rect(&d.element(&format!("history.row.{before_the_marker}"))).center();
+    click_in(&mut d, true, row);
+    assert!(d.app().session.history.can_redo(), "premise: the click goes back before the marker");
+    assert_eq!(d.app().ui.focused, filmcraft_ui_egui::dock::PanelKind::History, "premise: the panel in the window is in use");
+    run(&mut d, "timeline.select", json!({"clips": [placed[1].0.0]}));
+    d.frames(2);
+    for pressed in [true, false] {
+        tap_key(&mut d, true, egui::Key::Backspace, pressed, false);
+    }
+    d.frames(3);
+    assert_eq!(clips(&d), placed, "no clip goes");
+    assert!(!d.elements("history.deleteRedoable").is_empty(), "the panel asks about the steps after the current one");
+}
+
 /// NTMapp: while no control has the keys of a monitor's own window, its picture gets the arrows and does nothing with them:
 /// they step the playhead, as in the main window.
 #[test]

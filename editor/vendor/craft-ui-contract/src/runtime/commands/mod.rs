@@ -219,6 +219,9 @@ pub struct Fired {
     /// The modifiers the firing input carried: a key's chord, a component's activation, the frame's held modifiers for
     /// an injected activation. Automation and the palette carry none.
     pub mods: craft_keymap::Mods,
+    /// NTMapp: for a key press, the key of the chord that fired it. Where Delete and Backspace stand for each other it can
+    /// be the other one of the two. `None` for a key's release and for the other sources.
+    pub key: Option<craft_keymap::Key>,
     /// For a key, the place of its event among the pass's events, which the editor inputs of the pass share, so an
     /// editor runs the command between the inputs typed before and after it (`Cx::editor_steps`). `None` for the other
     /// sources and for a key whose hold settles by its deadline or a modifier change, or whose window lost focus.
@@ -245,6 +248,7 @@ impl Fired {
             alt_variant: false,
             time,
             mods: craft_keymap::Mods::NONE,
+            key: None,
             place: None,
             pasted: None,
             paste_at: None,
@@ -254,6 +258,11 @@ impl Fired {
     /// The command with `mods` as the modifiers its firing input carried.
     pub fn mods(self, mods: craft_keymap::Mods) -> Fired {
         Fired { mods, ..self }
+    }
+
+    /// NTMapp: the command as a press of `chord` fires it.
+    pub fn chord(self, chord: craft_keymap::Chord) -> Fired {
+        Fired { mods: chord.mods, key: Some(chord.key), ..self }
     }
 }
 
