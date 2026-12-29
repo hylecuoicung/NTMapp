@@ -4,9 +4,10 @@
 //! neighbours: the picture got softer, and one pixel wider and higher.
 //!
 //! The way is rounded, never the corners: the box of a scaled smart object, and one that was scaled or turned before it is
-//! moved, lies between the pixels where it likes, and keeps its size. Where such a box snaps with a side to the canvas's
-//! edge or to a guide on a whole pixel, it stays there: rounded, it ended beside the line, and what is behind the picture
-//! showed through its outermost pixels. Shapes and paths alone have the canvas's own rounding (`snap_ui::pixel_grid`).
+//! moved, lies between the pixels where it likes, and keeps its size. Where such a box snaps with a side or its middle to a
+//! line, it stays there, wherever the line lies: rounded, it ended beside the line, and what is behind the picture showed
+//! through its outermost pixels. A box on whole pixels stays on them, beside a line that lies between two. Shapes and paths
+//! alone have the canvas's own rounding (`snap_ui::pixel_grid`).
 //!
 //! The library's box stays at the pointer for as long as its drag runs, whatever box it is given, and gives the drag up
 //! when that is another one than it told last. So it goes on over a session of its own that has that box, the open
@@ -38,7 +39,7 @@ pub(super) struct Move {
     of: egui::Id,
     from: BoxState,
     to: BoxState,
-    /// Whether a side of the box snapped to a line on a whole pixel, across x and across y.
+    /// Whether the box lies between the pixels and snapped to a line, across x and across y.
     at_line: [bool; 2],
 }
 
@@ -60,14 +61,18 @@ impl Move {
     }
 }
 
-/// Whether a side of the box `at` snapped to one of `lines` that lies on a whole pixel, across x and across y.
-fn at_whole_line(at: &BoxState, lines: &[SnapLine]) -> [bool; 2] {
-    let across = |along: Axis, sides: [f64; 4]| {
-        let (low, high) = sides.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(low, high), v| (low.min(*v), high.max(*v)));
-        let on = |line: &SnapLine| [low, high].iter().any(|side| (side - line.position).abs() < HAIR);
-        lines.iter().any(|line| line.along == along && line.position.fract() == 0.0 && on(line))
+/// Whether the box `at` snapped to one of `lines` with a side or its middle, and lay between the pixels `from` where it came,
+/// across x and across y.
+fn at_line(from: &BoxState, at: &BoxState, lines: &[SnapLine]) -> [bool; 2] {
+    let ends = |corners: [f64; 4]| corners.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(low, high), v| (low.min(*v), high.max(*v)));
+    let across = |along: Axis, from: [f64; 4], at: [f64; 4]| {
+        let ((first, last), (low, high)) = (ends(from), ends(at));
+        let between = [first, last].iter().any(|side| (side - side.round()).abs() > HAIR);
+        let on = |line: &SnapLine| [low, (low + high) / 2.0, high].iter().any(|place| (place - line.position).abs() < HAIR);
+        between && lines.iter().any(|line| line.along == along && on(line))
     };
-    [across(Axis::Y, at.quad.map(|corner| corner.x)), across(Axis::X, at.quad.map(|corner| corner.y))]
+    let (x, y) = (|state: &BoxState| state.quad.map(|corner| corner.x), |state: &BoxState| state.quad.map(|corner| corner.y));
+    [across(Axis::Y, x(from), x(at)), across(Axis::X, y(from), y(at))]
 }
 
 /// Whether the box of `t` moves by whole pixels: over layers, selected pixels, a mask or a channel. Transform Selection,
@@ -114,7 +119,7 @@ pub(super) fn show(
             }
             EditEvent::Update { value: to, .. } => {
                 if let Some(run) = &mut running {
-                    (run.to, run.at_line) = (*to, at_whole_line(to, &shown.snapped));
+                    (run.to, run.at_line) = (*to, at_line(&run.from, to, &shown.snapped));
                     *to = run.landing();
                 }
             }

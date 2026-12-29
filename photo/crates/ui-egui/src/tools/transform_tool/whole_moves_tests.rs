@@ -449,16 +449,21 @@ fn snapping(size: [i32; 2]) -> Box<PhotocraftApp> {
     app
 }
 
-/// Moves the box by its inside until its corner `corner` is three pixels short of `goal`, near enough to snap to it, and
+/// Moves the box by its inside until the point `at` of it is three pixels short of `goal`, near enough to snap to it, and
 /// lets go there.
-fn snap_corner_to(app: &mut PhotocraftApp, corner: usize, goal: [f64; 2]) {
-    let at = state(app).quad[corner];
+fn snap_to(app: &mut PhotocraftApp, at: Point, goal: [f64; 2]) {
     let by = [goal[0] - at.x, goal[1] - at.y].map(|v| if v.abs() < 1e-6 { 0.0 } else { v - 3.0 * v.signum() });
     let mut snapped = false;
     drag_with(app, &[0.4, 0.8, 1.0].map(|part| by.map(|v| v * part)), Modifiers::NONE, |app, _| {
         snapped = app.canvas_tools.last_response.as_ref().is_some_and(|response| !response.snapped.is_empty());
     });
-    assert!(snapped, "corner {corner} snaps at {goal:?}");
+    assert!(snapped, "{at:?} snaps at {goal:?}");
+}
+
+/// [`snap_to`] with the box's corner `corner`.
+fn snap_corner_to(app: &mut PhotocraftApp, corner: usize, goal: [f64; 2]) {
+    let at = state(app).quad[corner];
+    snap_to(app, at, goal);
 }
 
 /// Whether `v` lies clearly between two pixels.
@@ -540,25 +545,68 @@ fn a_smart_object_put_against_a_guide_begins_there() {
 /// pixels, and past the guide it goes on by whole pixels from where it began.
 #[test]
 fn a_scaled_box_leaves_a_guide_by_whole_pixels() {
-    let mut app = document([1200, 900], 8);
-    app.ui.extras.snap = true;
-    picture(&mut app, ON_CANVAS);
-    app.run("view.newGuide", json!({"orientation": "vertical", "position": 500})).unwrap();
-    free_transform(&mut app, ON_CANVAS, 1.0);
+    for guide in [500.0, 500.5] {
+        let mut app = document([1200, 900], 8);
+        app.ui.extras.snap = true;
+        picture(&mut app, ON_CANVAS);
+        app.run("view.newGuide", json!({"orientation": "vertical", "position": guide})).unwrap();
+        free_transform(&mut app, ON_CANVAS, 1.0);
+        app.ui.transform.as_mut().unwrap().edit_box(|b| *b = b.scaled_about_pivot(1.013, 1.007));
+        let from = state(&app).quad[2];
+        assert!(between_pixels(from.x), "{from:?}");
+        let steps: Vec<[f64; 2]> = (0..31).map(|i| [guide - from.x - 15.2 + 0.97 * f64::from(i), 31.7]).collect();
+        let mut seen = Vec::new();
+        drag_with(&mut app, &steps, Modifiers::NONE, |app, _| {
+            let snapped = app.canvas_tools.last_response.as_ref().is_some_and(|response| !response.snapped.is_empty());
+            seen.push((state(app).quad[2], snapped));
+        });
+        let whole = |v: f64| (v - v.round()).abs() < 1e-6;
+        assert!(seen.iter().all(|(at, _)| whole(at.y - from.y)), "{guide}: the way down is whole: {seen:?}");
+        assert!(seen.iter().filter(|(_, snapped)| *snapped).count() > 5, "{guide}: it did snap: {seen:?}");
+        let right = |(at, snapped): &(Point, bool)| if *snapped { (at.x - guide).abs() < 1e-6 } else { whole(at.x - from.x) };
+        assert!(seen.iter().all(right), "{guide}: {seen:?}");
+        assert!(!seen[0].1 && !seen.last().unwrap().1, "{guide}: it comes to the guide and goes on past it: {seen:?}");
+    }
+}
+
+/// Opens Free Transform over a picture of an odd width and makes it a little larger: its sides lie between the pixels, and
+/// so does its middle.
+fn scaled_picture(app: &mut PhotocraftApp) {
+    picture(app, Rect::new(100, 120, 301, 260));
+    free_transform(app, Rect::new(0, 0, 1280, 720), 0.5);
     app.ui.transform.as_mut().unwrap().edit_box(|b| *b = b.scaled_about_pivot(1.013, 1.007));
-    let from = state(&app).quad[2];
-    assert!((from.x - from.x.round()).abs() > 0.05, "{from:?}");
-    let steps: Vec<[f64; 2]> = (0..31).map(|i| [500.0 - from.x - 15.2 + 0.97 * f64::from(i), 31.7]).collect();
-    let mut seen = Vec::new();
-    drag_with(&mut app, &steps, Modifiers::NONE, |app, _| {
-        let snapped = app.canvas_tools.last_response.as_ref().is_some_and(|response| !response.snapped.is_empty());
-        seen.push((state(app).quad[2], snapped));
-    });
-    let whole = |v: f64| (v - v.round()).abs() < 1e-6;
-    assert!(seen.iter().all(|(at, _)| whole(at.y - from.y)), "the way down is whole: {seen:?}");
-    assert!(seen.iter().filter(|(_, snapped)| *snapped).count() > 5, "it did snap: {seen:?}");
-    assert!(seen.iter().all(|(at, snapped)| if *snapped { (at.x - 500.0).abs() < 1e-6 } else { whole(at.x - from.x) }), "{seen:?}");
-    assert!(!seen[0].1 && !seen.last().unwrap().1, "it comes to the guide and goes on past it: {seen:?}");
+    let now = state(app);
+    assert!(between_pixels(now.quad[2].x) && between_pixels(now.pivot.x), "{now:?}");
+}
+
+/// A guide that was pulled out of the ruler, or that a layout of columns made, may lie between two pixels, and the last one
+/// of a layout lies on the canvas's edge but for its last digits.
+#[test]
+fn a_scaled_box_goes_all_the_way_to_a_guide_on_no_whole_pixel() {
+    for (command, params, goal) in
+        [("view.newGuide", json!({"orientation": "vertical", "position": 700.5}), 700.5), ("view.newGuideLayout", json!({"columns": 12, "gutter": 20}), 1280.0)]
+    {
+        let mut app = snapping([1280, 720]);
+        app.run(command, params).unwrap();
+        let guides = &app.session.active().unwrap().doc.guides.vertical;
+        assert!(guides.iter().any(|at| at.fract() != 0.0 && (at - goal).abs() < 1e-6), "{command}: {guides:?}");
+        scaled_picture(&mut app);
+        let side = state(&app).quad[2];
+        snap_to(&mut app, side, [goal, side.y]);
+        let landed = state(&app).quad[2];
+        assert!((landed.x - goal).abs() < 1e-6, "{command}: {landed:?}, not {goal}");
+    }
+}
+
+/// The library snaps a moved box by its middle too.
+#[test]
+fn a_scaled_box_put_in_the_middle_of_the_canvas_has_its_middle_there() {
+    let mut app = snapping([1280, 720]);
+    scaled_picture(&mut app);
+    let middle = state(&app).pivot;
+    snap_to(&mut app, middle, [640.0, middle.y]);
+    let landed = state(&app).pivot;
+    assert!((landed.x - 640.0).abs() < 1e-6, "{landed:?}");
 }
 
 /// Enter while the button is still down applies the box where it is shown.
