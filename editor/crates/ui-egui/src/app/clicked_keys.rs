@@ -15,7 +15,7 @@ use std::sync::LazyLock;
 
 use craft::behavior::Preview;
 use craft::font_manager::picker::FontPickerOutput;
-use craft::keymap::{Active, Chord, CommandRef, Key, Lookup, Mods};
+use craft::keymap::{Active, Chord, CommandRef, Key, Lookup, Mods, PressKind, Scope};
 use craft::ui::form::SliderFieldOutput;
 use craft::ui::runtime::commands::{self, FirePhase, FireSource, Fired};
 use craft::ui::runtime::focus::{self, ActivateKeys, FocusTarget, KeepKeys, NudgeMods, StopRec};
@@ -333,18 +333,72 @@ impl FilmcraftApp {
         self.ui.mode == Mode::Edit && !in_use.any(|(.., group)| commands::focus_within(ctx, *group))
     }
 
-    /// The command the keymap gives `chord` in the focused panel. One that cannot run now is passed over, as it is for
-    /// any key press. The framework holds every command back while a window above the panels has the keys: Space gets
-    /// past that.
-    fn key_command(&self, ctx: &egui::Context, chord: &Chord) -> Option<CommandRef> {
+    /// The command the keymap gives `chord` in the focused panel, unless it [strays](Self::strays). One that cannot run now is
+    /// passed over, as it is for any key press. The framework holds every command back while a window above the panels has the
+    /// keys: Space gets past that.
+    pub(super) fn key_command(&self, ctx: &egui::Context, chord: &Chord) -> Option<CommandRef> {
         let focused = Active::panel(self.ui.focused.context_name());
         let beside = *chord == SPACE && in_window_above(ctx);
         let runs = |command: &CommandRef| commands::resolve(ctx, command.clone()).enabled || (beside && crate::menus::state_of(self, command.id.as_str()).0);
-        match commands::keymap(ctx)?.lookup_where(chord, false, &focused, &[], &runs) {
+        let command = match commands::keymap(ctx)?.lookup_where(chord, false, &focused, &[], &runs) {
             Lookup::Run(command) => Some(command),
             Lookup::Cycle(commands) => commands.into_iter().next(),
             _ => None,
+        };
+        command.filter(|command| !self.strays(ctx, chord, command, &[self.ui.focused]))
+    }
+
+    /// The panel that has the keys of the main window. A click on the tab of another one leaves them there.
+    pub(super) fn key_panel(&self, ctx: &egui::Context) -> Option<PanelKind> {
+        let root = egui::ViewportId::ROOT;
+        self.dock_groups.iter().find(|(_, shown_in, group)| *shown_in == root && commands::focus_within(ctx, *group)).map(|(panel, ..)| *panel)
+    }
+
+    /// Whether `command` has `chord` in none of `panels` but in another one, while a command that is for the whole app has it
+    /// too. The framework passes over that one when it cannot run, and takes what another panel has: without a sequence the
+    /// arrows step nothing, and those of History undid the last edit instead. Those never leave History, also where a set of
+    /// shortcuts has the steps of the playhead on other keys.
+    pub(super) fn strays(&self, ctx: &egui::Context, chord: &Chord, command: &CommandRef, panels: &[PanelKind]) -> bool {
+        let Some(keymap) = commands::keymap(ctx) else { return false };
+        // Delete and Backspace are one key to the framework.
+        let keys = match chord.key {
+            Key::Delete | Key::Backspace => vec![Key::Delete, Key::Backspace],
+            key => vec![key],
+        };
+        let pressed: Vec<Chord> = keys.into_iter().map(|key| Chord { key, ..*chord }).collect();
+        let same = |held: &Chord| pressed.iter().any(|chord| chord.effective(keymap.platform()) == held.effective(keymap.platform()));
+        let places = |command: &CommandRef| -> Vec<Scope> {
+            let bindings = keymap.bindings(command).into_iter().filter(|held| held.trigger.press == PressKind::Single && same(&held.trigger.chord));
+            let home = keymap.bindable(command).map(|def| def.scope.clone());
+            bindings.filter_map(|held| held.scope.or_else(|| home.clone())).collect()
+        };
+        let name = |panel: &PanelKind| match panel {
+            PanelKind::Bin(_) => PanelKind::Project.context_name(),
+            panel => panel.context_name(),
+        };
+        let elsewhere =
+            |place: &Scope| filmcraft_engine::shortcuts::PANELS.contains(&place.as_str()) && panels.iter().all(|panel| name(panel) != place.as_str());
+        let own = places(command);
+        let historys = || own.iter().all(|place| place.as_str() == PanelKind::History.context_name());
+        let for_the_app = || pressed.iter().flat_map(|chord| keymap.holders(chord)).any(|holder| places(&holder).iter().any(Scope::is_app));
+        !own.is_empty() && own.iter().all(elsewhere) && (historys() || for_the_app())
+    }
+
+    /// The list of Project took a key that clears: gives the press to the panel in use when that is another one, and whether it
+    /// did. A click on the tab of that panel leaves the keys in the list, and an item went with all its clips.
+    pub(crate) fn clears_elsewhere(&mut self, ctx: &egui::Context) -> bool {
+        if self.project_in_use() {
+            return false;
         }
+        let press = keys::pass_events(ctx).iter().find_map(|(place, event)| match event {
+            egui::Event::Key { key: egui::Key::Delete, pressed: true, .. } => Some((Key::Delete, Some(*place))),
+            egui::Event::Key { key: egui::Key::Backspace, pressed: true, .. } => Some((Key::Backspace, Some(*place))),
+            _ => None,
+        });
+        let (key, place) = press.unwrap_or((Key::Delete, None));
+        self.fire_key(ctx, &Chord::new(Mods::NONE, key), place);
+        ctx.request_repaint_of(egui::ViewportId::ROOT);
+        true
     }
 
     /// Fires the command of `chord` for the claimed press at `place` among the pass's events.
@@ -352,7 +406,7 @@ impl FilmcraftApp {
         let Some(command) = self.key_command(ctx, chord) else { return };
         let repeats = place.and_then(|place| keys::key_repeat_at(ctx, place)) == Some(true);
         let phase = if repeats { FirePhase::Repeat } else { FirePhase::Press };
-        self.fired.push(Fired::new(command, FireSource::Key, phase, ctx.input(|input| input.time)).mods(chord.mods));
+        self.fired.push(Fired::new(command, FireSource::Key, phase, ctx.input(|input| input.time)).chord(*chord));
         if ctx.viewport_id() != egui::ViewportId::ROOT {
             // The main window runs it, and nothing else may be waiting to wake that window.
             ctx.request_repaint_of(egui::ViewportId::ROOT);

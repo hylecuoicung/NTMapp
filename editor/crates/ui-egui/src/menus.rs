@@ -582,6 +582,10 @@ pub(crate) fn state_of(app: &FilmcraftApp, id: &str) -> (bool, Option<bool>) {
         "edit.copy" if app.ui.focused == PanelKind::EffectControls && !app.ui.keyframe_selection.is_empty() => true,
         "edit.cut" if app.ui.focused == PanelKind::EffectControls => !app.ui.keyframe_selection.is_empty(),
         _ if pastes_keyframes(app, id) => true,
+        // NTMapp: Source steps through its clip without a sequence too.
+        "playhead.stepBack" | "playhead.stepForward" | "playhead.stepBack5" | "playhead.stepForward5" if targets_source(app, &Value::Null) => {
+            app.session.state.source_item.is_some() || app.session.is_enabled(id)
+        }
         // Help's practice has its own history, and its example clip is no project clip.
         "edit.undo" | "edit.redo" if app.ui.focused == PanelKind::Script && crate::panels::script::history_enabled(app, id).is_some() => {
             crate::panels::script::history_enabled(app, id).unwrap_or(false)

@@ -248,6 +248,20 @@ pub(crate) fn shown_bin_of(app: &FilmcraftApp, panel: Panel) -> BinId {
     valid_bin(app, shown).unwrap_or_else(|| top_of(app, panel))
 }
 
+/// What Clear takes in `panel` ([`clear_params`](crate::panels::project_views::clear_params)): nothing that only another
+/// tab or window shows. A bin that was opened in one of its own stays selected in the list it was opened from.
+pub(crate) fn to_clear(app: &FilmcraftApp, panel: Panel) -> Option<Value> {
+    let root = &app.session.project.root;
+    let shown = shown_bin_of(app, panel);
+    let here = |holds: &dyn Fn(&filmcraft_project::Bin) -> bool| shown == root.id || root.find_bin(shown).is_some_and(holds);
+    let selection = &app.session.state.project_selection;
+    if !selection.is_empty() && !here(&|bin| selection.iter().any(|item| bin.parent_of(*item).is_some())) {
+        return None;
+    }
+    let bin = app.ui.project_panel.selected_bin.filter(|id| BinId(*id) != shown && here(&|bin| bin.find_bin(BinId(*id)).is_some()));
+    crate::panels::project_views::clear_params(selection, bin)
+}
+
 /// A panel's view, search and open bins.
 pub(crate) fn view_state(app: &FilmcraftApp, panel: Panel) -> Option<(BinView, &str, &OpenSet<ProjectKey>)> {
     let state = state_of(app, panel)?;
@@ -505,7 +519,7 @@ pub(crate) fn panel_rows(app: &FilmcraftApp, panel: Panel) -> Vec<PanelRow> {
     // Rows the panel names more fully than the commands' titles in the File menu, as production named them.
     let named = |key: &str, label: &str, command: CommandRef| PanelRow::keyed(key.to_owned(), PanelRow::Labelled(label.to_string().into(), command));
     let prefs = &app.session.prefs.project_panel;
-    let clear = crate::panels::project_views::clear_params(&app.session.state.project_selection, app.ui.project_panel.selected_bin);
+    let clear = to_clear(app, panel);
     let mut rows = Vec::new();
     if panel == Panel::Main {
         rows.extend([
@@ -685,8 +699,8 @@ fn icon_sort_columns() -> Vec<ColumnSpec> {
 /// The footer's host actions, as production orders them from the end edge: Clear and New Item (a menu, and a drop
 /// target that makes a sequence from the dropped clips, #2855) between New Bin and the end edge, then Find and
 /// Automate to Sequence past New Bin. Returns the end actions and the others.
-fn footer_actions(app: &FilmcraftApp) -> ([FooterAction; 2], [FooterAction; 2]) {
-    let clear = crate::panels::project_views::clear_params(&app.session.state.project_selection, app.ui.project_panel.selected_bin);
+fn footer_actions(app: &FilmcraftApp, panel: Panel) -> ([FooterAction; 2], [FooterAction; 2]) {
+    let clear = to_clear(app, panel);
     // in the order of CLEAR and NEW_ITEM, then FIND and AUTOMATE
     let end = [
         FooterAction::new(IconId::new("trash"), tl!("Clear (Delete)")).key("button.project.delete").enabled(clear.is_some()),
@@ -842,7 +856,7 @@ fn show_body(app: &mut FilmcraftApp, ui: &mut egui::Ui, panel: Panel) {
         let model = FilmBins::new(app, top, panel == Panel::Main && state.settings.view == BinView::List, durations);
         let source = FilmThumbs { app };
         let label = if panel == Panel::Main { tl!("Project") } else { tl!("Bin") };
-        let (end_actions, other_actions) = footer_actions(app);
+        let (end_actions, other_actions) = footer_actions(app, panel);
         let mut bin = MediaBin::new(label, Bind::bound(&mut state), &model)
             .selection(Bind::bound(&mut selection))
             .thumbnails(&thumbnails, &source)
@@ -1072,6 +1086,8 @@ fn apply_events(
                 let bin = drop_bin(app, panel, into.as_ref());
                 actions.push(("project.moveToBin".into(), json!({"items": ids_of(&items), "bin": bin})));
             }
+            // NTMapp: the key was for the panel in use
+            BinEvent::Remove(_) if app.clears_elsewhere(ctx) => {}
             BinEvent::Remove(keys) => {
                 app.ui.project_panel.rename = None;
                 actions.push(("project.delete".into(), json!({"items": ids_of(&keys)})));
@@ -1089,7 +1105,7 @@ fn apply_events(
             }
             BinEvent::Footer { action, .. } => match action {
                 CLEAR => {
-                    if let Some(params) = crate::panels::project_views::clear_params(&app.session.state.project_selection, app.ui.project_panel.selected_bin) {
+                    if let Some(params) = to_clear(app, panel) {
                         app.ui.project_panel.rename = None;
                         actions.push(("project.delete".into(), params));
                     }

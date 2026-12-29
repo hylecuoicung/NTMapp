@@ -2,11 +2,12 @@
 //! interface runs reaches `menus::invoke_with_paste` from here, once per frame. The rules a key press adds on top
 //! apply to `FireSource::Key` only.
 
-use craft::keymap::{Key, Mods};
+use craft::keymap::{Chord, Key, Mods};
 use craft::ui::runtime::commands::{FirePhase, FireSource, Fired};
 use serde_json::{Value, json};
 
 use super::{FilmcraftApp, PanelKind, menus, state::Mode};
+use crate::dock::LayoutExt as _;
 
 impl FilmcraftApp {
     /// Runs the commands fired since the last frame, in order. Called on the first logic pass only: that pass owns the
@@ -33,13 +34,29 @@ impl FilmcraftApp {
 
     /// Runs one fired command through the route chain, after the rules of its source.
     fn run_fired(&mut self, ctx: &egui::Context, mut fired: Fired) {
+        // NTMapp: the command of a panel that neither is in use nor has the keys, on a key whose own command cannot run now. The
+        // key does what it has in the panel in use, or nothing. One that clears is the panel's own there in any case.
+        let clears_here = is_delete_key(&fired) && self.clears_its_own();
+        if fired.source == FireSource::Key
+            && !clears_here
+            && let Some(chord) = fired.key.map(|key| Chord::new(fired.mods, key))
+        {
+            let panels: Vec<PanelKind> = std::iter::once(self.ui.focused).chain(self.key_panel(ctx)).collect();
+            if self.strays(ctx, &chord, &fired.command, &panels) {
+                let Some(command) = self.key_command(ctx, &chord) else { return };
+                fired.command = command;
+            }
+        }
         // The framework's Edit ▸ Delete (bound to Delete and Backspace) is the app's Clear; the engine has no
         // `edit.delete`. Its Select All (`edit.select_all`, Cmd+A when a focused component takes no edit) is the app's
         // `edit.selectAll`, which the panel in focus routes (`menus::invoke`).
         let id = match fired.command.id.as_str() {
             "edit.delete" => "edit.clear".to_string(),
             // NTMapp: a set of shortcuts, Final Cut's for one, can give Backspace to Ripple Delete.
-            "edit.rippleDelete" if is_delete_key(&fired) && clears_its_own(self.ui.focused) => "edit.clear".to_string(),
+            "edit.rippleDelete" if clears_here => "edit.clear".to_string(),
+            // NTMapp: Project's Clear has Delete everywhere in the app, and its list keeps the keys after a click on the tab of
+            // another panel. What is in use there has nothing to do with the items.
+            "project.delete" if is_delete_key(&fired) && !self.project_in_use() => "edit.clear".to_string(),
             "edit.select_all" => "edit.selectAll".to_string(),
             other => other.to_string(),
         };
@@ -59,6 +76,21 @@ impl FilmcraftApp {
                 // NTMapp: what the command left as it was, like a locked music track
                 if let Some(warnings) = menus::messages(&done, "warnings") {
                     self.ui.status = warnings;
+                }
+                // NTMapp: a panel shown by its key takes the keys from what was clicked in another one: Delete went on working
+                // there. It gives them to none of its own controls: the first one can be a list whose choice the arrows change.
+                // One that is maximized gives way to it, as to an item opened in Source.
+                if fired.source == FireSource::Key
+                    && let Some(panel) = id.strip_prefix("window.panel.").and_then(PanelKind::from_name)
+                {
+                    if self.key_panel(ctx) != Some(panel)
+                        && let Some(left) = ctx.memory(|memory| memory.focused())
+                    {
+                        ctx.memory_mut(|memory| memory.surrender_focus(left));
+                    }
+                    if self.ui.keys.maximized.is_some_and(|shown| shown != panel) {
+                        self.ui.keys.maximized = None;
+                    }
                 }
             }
             Err(e) => self.ui.status = e,
@@ -94,11 +126,11 @@ impl FilmcraftApp {
             return true;
         }
         // Clear in the Project panel removes the selected bin when no item is selected (#587).
-        // NTMapp: a key that clears is the panel's own while it is in use and never reaches a clip: one that was clicked before
-        // has the keys still after a click on the panel's tab.
-        if self.ui.focused == PanelKind::Project && matches!(id, "project.delete" | "edit.clear") {
+        // NTMapp: Clear is the panel's own while it, or the window of a bin, is in use, and leaves the clips alone: one that was
+        // clicked before has the keys still after a click on the panel's tab.
+        if self.project_in_use() && matches!(id, "project.delete" | "edit.clear") {
             self.ui.project_panel.rename = None;
-            let selected = crate::panels::project_views::clear_params(&self.session.state.project_selection, self.ui.project_panel.selected_bin);
+            let selected = crate::panels::project::to_clear(self, crate::panels::project::shown_panel(self));
             if id == "edit.clear" {
                 if let Some(p) = selected
                     && let Err(e) = menus::invoke(self, ctx, "project.delete", p)
@@ -107,8 +139,11 @@ impl FilmcraftApp {
                 }
                 return true;
             }
-            if let Some(p) = selected {
-                *params = p;
+            match selected {
+                Some(p) => *params = p,
+                // NTMapp: what is selected is in another tab or window
+                None if !self.session.state.project_selection.is_empty() => return true,
+                None => {}
             }
         }
         // Clear and Ripple Delete in Effect Controls never reach the clip (#1354). They remove the selected effect,
@@ -166,6 +201,17 @@ impl FilmcraftApp {
         }
         false
     }
+
+    /// NTMapp: whether the Project panel or the window of a bin is in use. One that was closed is so until another panel is
+    /// clicked, but nobody sees what is selected there.
+    pub(super) fn project_in_use(&self) -> bool {
+        matches!(self.ui.focused, PanelKind::Project | PanelKind::Bin(_)) && self.ui.dock.is_visible(self.ui.focused)
+    }
+
+    /// NTMapp: whether Clear is for what is selected in the panel in use itself, and never for a clip.
+    fn clears_its_own(&self) -> bool {
+        matches!(self.ui.focused, PanelKind::History | PanelKind::Script) || self.project_in_use()
+    }
 }
 
 /// Whether a key may run the command `id` while the Edit page is hidden: one that changes neither the clips nor what is
@@ -207,11 +253,6 @@ fn leaves_the_edit_alone(id: &str) -> bool {
 /// NTMapp: whether `fired` is a press of Delete or Backspace alone.
 fn is_delete_key(fired: &Fired) -> bool {
     fired.mods == Mods::NONE && matches!(fired.key, Some(Key::Delete | Key::Backspace))
-}
-
-/// NTMapp: whether Clear is for what is selected in `panel` itself while that is in use, and never for a clip.
-fn clears_its_own(panel: PanelKind) -> bool {
-    matches!(panel, PanelKind::History | PanelKind::Project | PanelKind::Script)
 }
 
 /// Whether `id` is a transport command.

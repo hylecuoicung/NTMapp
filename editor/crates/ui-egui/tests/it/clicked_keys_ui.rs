@@ -73,6 +73,37 @@ impl Driver {
         self.press_tab(panel);
     }
 
+    /// Holds the key down that `key` names: a press, and three more as the keyboard repeats it.
+    fn hold(&mut self, key: egui::Key) {
+        for (pressed, repeat) in [(true, false), (true, true), (true, true), (true, true), (false, false)] {
+            let modifiers = egui::Modifiers::NONE;
+            self.harness.input_mut().events.push(egui::Event::Key { key, physical_key: Some(key), pressed, repeat, modifiers });
+            self.frames(2);
+        }
+    }
+
+    /// Whether the project has the item `item`.
+    fn has_item(&mut self, item: u64) -> bool {
+        self.app().session.project.items.contains_key(&filmcraft_project::ItemId(item))
+    }
+
+    /// Closes every sequence and makes some items, the last one of them undone.
+    fn without_a_sequence(&mut self) -> Vec<u64> {
+        while self.app().session.active_sequence().is_some() {
+            self.exec("sequence.close", json!({}));
+        }
+        let items = [4, 5, 6].map(|seconds| self.exec("file.newBarsAndTone", json!({"seconds": seconds}))["item"].as_u64().expect("a new item"));
+        self.exec("edit.undo", json!({}));
+        self.frames(4);
+        items.to_vec()
+    }
+
+    /// How many steps can be undone and redone.
+    fn steps(&mut self) -> (usize, usize) {
+        let history = &self.app().session.history;
+        (history.undo.len(), history.redo.len())
+    }
+
     /// How many menus are open.
     fn menus(&self) -> usize {
         craft::ui::runtime::overlay::open_popups(&self.harness.ctx).len()
@@ -361,6 +392,56 @@ fn move_keys_move_the_playhead_after_a_click_on_a_disabled_control() {
     assert_eq!(d.expect_rect(gutter), place, "the panels keep their size");
 }
 
+/// Without a sequence there is no playhead to step, and the arrows do nothing: they never run what History has on them.
+#[test]
+fn arrows_without_a_sequence_undo_nothing() {
+    for place in ["nothing", "Project", "Program", "Timeline"] {
+        let (mut d, _) = demo();
+        d.without_a_sequence();
+        if let Some(panel) = [PanelKind::Project, PanelKind::Program, PanelKind::Timeline].into_iter().find(|panel| panel.id() == place) {
+            let at = egui_rect(d.expect_rect(&format!("panel.{}", panel.id()))).center();
+            d.ok("ui.click", json!({"x": at.x, "y": at.y}));
+            d.frames(2);
+        }
+        let steps = d.steps();
+        assert!(steps.0 > 1 && steps.1 > 0, "premise: there are steps to undo and to redo: {steps:?}");
+        for key in ["Left", "Right", "Shift+Left", "Shift+Right"] {
+            d.key(key);
+            assert_eq!(d.steps(), steps, "{key} after a click on {place}");
+        }
+        d.hold(egui::Key::ArrowLeft);
+        assert_eq!(d.steps(), steps, "Left held after a click on {place}");
+    }
+}
+
+/// An item that is open in Source is stepped through without a sequence too.
+#[test]
+fn arrows_step_through_an_item_in_source_without_a_sequence() {
+    for click in [None, Some("source.picture"), Some("panel.tab.Source")] {
+        let (mut d, _) = demo();
+        let item = d.without_a_sequence()[0];
+        d.exec("source.open", json!({"item": item}));
+        d.frames(4);
+        assert_eq!(d.app().ui.focused, PanelKind::Source, "premise: Source is in use");
+        d.exec("source.setPlayhead", json!({"seconds": 2}));
+        d.frames(2);
+        if let Some(id) = click {
+            d.press(id, 0.0);
+        }
+        let steps = d.steps();
+        let playhead = |d: &mut Driver| d.app().session.state.source_playhead;
+        let from = playhead(&mut d);
+        d.key("Left");
+        let back = playhead(&mut d);
+        assert!(back < from, "{click:?}: Left steps back: {from:?} to {back:?}");
+        d.key("Right");
+        assert_eq!(playhead(&mut d), from, "{click:?}: Right steps forward again");
+        d.key("Shift+Left");
+        assert!(playhead(&mut d) < back, "{click:?}: Shift+Left goes back further");
+        assert_eq!(d.steps(), steps, "{click:?}: nothing is undone");
+    }
+}
+
 /// The keys go to the commands of the panel in use: in History, Left undoes and Right redoes.
 #[test]
 fn arrows_after_a_clip_undo_and_redo_in_history() {
@@ -495,6 +576,187 @@ fn ripple_delete_on_another_key_spares_the_item_that_is_selected_in_project() {
         d.press_clip_then_tab(PanelKind::Project);
         d.key(key);
         assert!(d.app().session.project.items.contains_key(&filmcraft_project::ItemId(spare)), "{key}");
+    }
+}
+
+/// A press that finds nothing more to clear in the Timeline goes no further: Ripple Delete, which has the key, cannot run then,
+/// and Clear of the Project panel has it too.
+#[test]
+fn ripple_delete_held_on_a_clip_spares_the_item_that_is_selected_in_project() {
+    for keep in [false, true] {
+        for held in [false, true] {
+            let (mut d, spare) = three_mattes();
+            if !keep {
+                d.exec("shortcuts.set", json!({"command": "edit.rippleDelete", "keys": "Backspace"}));
+            }
+            d.exec("shortcuts.set", json!({"command": "edit.rippleDelete", "keys": "Delete", "add": true, "keepConflicts": keep}));
+            d.exec("project.select", json!({"items": [spare]}));
+            d.press_clip();
+            let clip = d.first_clip().id;
+            if held {
+                d.hold(egui::Key::Delete);
+            } else {
+                d.key("Delete");
+                d.key("Delete");
+            }
+            let how = format!("both commands keep the key: {keep}, held: {held}");
+            assert!(d.app().session.active_sequence().unwrap().find_item(clip).is_none(), "{how}: the clip goes");
+            assert!(d.has_item(spare), "{how}: the item stays");
+        }
+    }
+}
+
+/// A bin that is opened in a tab or a window stays selected in the list it was opened from. There it is what is shown, not
+/// what is selected, so a key that clears takes an item in it, and never the whole bin.
+#[test]
+fn delete_in_an_open_bin_spares_the_bin() {
+    for how in ["newTab", "newWindow"] {
+        for key in ["Delete", "Backspace"] {
+            let (mut d, _) = demo();
+            let (bin, items) = demo_footage(d.app());
+            d.exec("project.view.set", json!({"view": "list"}));
+            d.frames(2);
+            d.press(&format!("project.bin.{bin}"), 0.0);
+            assert_eq!(d.app().ui.project_panel.selected_bin, Some(bin), "premise: the bin is selected");
+            d.ok("ui.menu.invoke", json!({"id": "projectPanel.openBin", "params": {"bin": bin, "how": how}}));
+            d.frames(4);
+            let window = d.app().ui.dock.panels().into_iter().copied().find(|panel| matches!(panel, PanelKind::Bin(_)));
+            assert_eq!(window.is_some(), how == "newWindow", "premise: it is open as asked");
+            d.press_clip_then_tab(window.unwrap_or(PanelKind::Project));
+            let sequence = d.app().session.active_sequence().unwrap().clone();
+            let bin_there = |d: &mut Driver| d.app().session.project.root.find_bin(filmcraft_project::BinId(bin)).is_some();
+            d.key(key);
+            assert!(bin_there(&mut d) && items.iter().all(|item| d.has_item(*item)), "{how}, {key}: the open bin stays with all that is in it");
+            assert!(d.app().session.active_sequence().unwrap() == &sequence, "{how}, {key}: and so do the clips");
+            let matte = d.exec("file.newColorMatte", json!({"seconds": 1, "color": "#408080", "bin": bin}))["item"].as_u64().expect("a new item");
+            d.exec("project.select", json!({"items": [matte]}));
+            d.frames(3);
+            d.key(key);
+            assert!(!d.has_item(matte), "{how}, {key}: an item that is selected in it goes");
+            assert!(bin_there(&mut d) && d.app().session.active_sequence().unwrap() == &sequence, "{how}, {key}: and nothing else");
+        }
+    }
+}
+
+/// A panel that was closed is still the one in use, but it shows nothing that a key could clear.
+#[test]
+fn delete_after_the_project_panel_was_closed_clears_the_clip() {
+    let (mut d, spare) = three_mattes();
+    d.exec("project.select", json!({"items": [spare]}));
+    d.press_clip_then_tab(PanelKind::Project);
+    let clip = d.first_clip().id;
+    d.ok("ui.menu.invoke", json!({"id": "window.closePanel"}));
+    d.frames(4);
+    assert!(!d.app().ui.dock.contains(&PanelKind::Project), "premise: the panel is closed");
+    d.key("Delete");
+    assert!(d.app().session.active_sequence().unwrap().find_item(clip).is_none(), "the clip goes");
+    assert!(d.has_item(spare), "the item stays");
+}
+
+/// A click on the tab of a panel leaves the keys on what was clicked before, and a key does what it did there: one that has a
+/// command in that panel and another one everywhere else, and Delete in each set of shortcuts, which is for the panel in use.
+#[test]
+fn keys_of_the_panel_clicked_before_work_after_a_click_on_the_tab_of_another() {
+    for set in ["FilmCraft Default", "Premiere Pro Compatible", "Final Cut Pro Compatible", "Avid Media Composer Compatible"] {
+        let (mut d, spare) = three_mattes();
+        d.exec("shortcuts.loadPreset", json!({"name": set}));
+        d.exec("project.view.set", json!({"view": "list"}));
+        d.press_clip();
+        let clip = d.first_clip().id;
+        d.press(&format!("project.item.{spare}"), 0.0);
+        d.press_tab(PanelKind::Timeline);
+        let marked = |d: &mut Driver| d.app().session.active_sequence().unwrap().mark_in;
+        assert_eq!(marked(&mut d), None, "premise: nothing is marked");
+        d.key("I");
+        assert!(marked(&mut d).is_some(), "{set}: I marks the sequence");
+        d.key("Delete");
+        assert!(d.has_item(spare), "{set}: Delete leaves the item alone while the Timeline is in use");
+        assert!(d.app().session.active_sequence().unwrap().find_item(clip).is_none(), "{set}: and clears the clip");
+
+        d.exec("project.select", json!({"items": [spare]}));
+        d.press_clip_then_tab(PanelKind::Project);
+        let sequence = d.app().session.active_sequence().unwrap().clone();
+        d.key("Delete");
+        assert!(!d.has_item(spare), "{set}: Delete clears the item while Project is in use");
+        assert!(d.app().session.active_sequence().unwrap() == &sequence, "{set}: and leaves the clips alone");
+    }
+    let (mut d, _) = three_mattes();
+    let sequence = d.app().session.state.active_sequence;
+    assert!(sequence.is_some(), "premise: a sequence is open");
+    d.press_clip_then_tab(PanelKind::Project);
+    d.key("Cmd+W");
+    assert_ne!(d.app().session.state.active_sequence, sequence, "Cmd+W closes the sequence");
+}
+
+/// The arrows of History are for History, also where a set of shortcuts steps the playhead with other keys.
+#[test]
+fn arrows_undo_nothing_outside_history_in_the_set_for_avid() {
+    let (mut d, _) = three_mattes();
+    d.exec("shortcuts.loadPreset", json!({"name": "Avid Media Composer Compatible"}));
+    d.exec("edit.undo", json!({}));
+    d.press_clip();
+    let steps = d.steps();
+    assert!(steps.0 > 0 && steps.1 > 0, "premise: there is something to undo and to redo");
+    for panel in [None, Some(PanelKind::Project), Some(PanelKind::Program)] {
+        if let Some(panel) = panel {
+            d.press_tab(panel);
+        }
+        for key in ["Left", "Right"] {
+            d.key(key);
+            assert_eq!(d.steps(), steps, "{key}, the tab of {panel:?} clicked");
+        }
+    }
+}
+
+/// A panel shown by its key leaves the arrows to the playhead, as a click on its tab does. They change nothing in it: the first
+/// control of a mixer is a list, and the arrows pick another mode there.
+#[test]
+fn move_keys_move_the_playhead_after_a_panel_was_shown_by_its_key() {
+    let (mut d, _) = demo();
+    for (key, panel) in [
+        ("Shift+1", PanelKind::Project),
+        ("Shift+3", PanelKind::Timeline),
+        ("Shift+4", PanelKind::Program),
+        ("Shift+5", PanelKind::EffectControls),
+        ("Shift+6", PanelKind::AudioTrackMixer),
+        ("Shift+7", PanelKind::Effects),
+        ("Shift+8", PanelKind::MediaBrowser),
+        ("Shift+9", PanelKind::AudioClipMixer),
+    ] {
+        d.press_clip();
+        d.key(key);
+        d.frames(3);
+        assert_eq!(d.app().ui.focused, panel, "premise: {key} shows {panel:?}");
+        d.moves_the_playhead(key);
+    }
+}
+
+/// A panel that its key shows takes the keys from the list that was clicked before, and shows where another one filled the
+/// window: Delete clears there, not in the list.
+#[test]
+fn delete_after_a_panel_was_shown_by_its_key_clears_there() {
+    for maximized in [false, true] {
+        let (mut d, spare) = three_mattes();
+        d.exec("project.view.set", json!({"view": "list"}));
+        d.press_clip();
+        let clip = d.first_clip().id;
+        d.press(&format!("project.item.{spare}"), 0.0);
+        assert_eq!(d.app().ui.focused, PanelKind::Project, "premise: the list is in use");
+        if maximized {
+            d.ok("ui.menu.invoke", json!({"id": "window.maximizeFrame"}));
+            d.frames(4);
+            assert!(!d.has("panel.Timeline"), "premise: the list fills the window");
+        }
+        d.key("Shift+3");
+        d.frames(3);
+        assert_eq!(d.app().ui.focused, PanelKind::Timeline, "premise: Shift+3 shows the Timeline");
+        assert!(d.has("panel.Timeline"), "maximized before: {maximized}: the Timeline is on show");
+        d.key("Delete");
+        assert!(d.has_item(spare), "maximized before: {maximized}: the item stays");
+        assert!(d.app().session.active_sequence().unwrap().find_item(clip).is_none(), "maximized before: {maximized}: the clip goes");
+        d.app().session.set_playhead(filmcraft_time::Tick(0));
+        d.key("Right");
+        assert!(d.app().session.playhead().0 > 0, "maximized before: {maximized}: the arrows step the playhead");
     }
 }
 
