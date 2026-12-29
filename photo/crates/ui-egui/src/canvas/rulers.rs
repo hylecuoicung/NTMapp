@@ -162,7 +162,8 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, host: CanvasHost,
     }
     let shown = guides_of(&list, color, guide_line(g.guide_style), app.ui.extras.lock_guides);
     // The selected guide, found by its position in the list shown; none while New Guide edits a guide.
-    let selected = edit_preview.is_none().then(|| guide_select::selected(app)).flatten().and_then(|(vertical, index)| {
+    // NTMapp: it is one of the active document.
+    let selected = (primary && edit_preview.is_none()).then(|| guide_select::selected(app)).flatten().and_then(|(vertical, index)| {
         let positions = if vertical { &doc.guides.vertical } else { &doc.guides.horizontal };
         let position = *positions.get(index)?;
         shown.iter().find(|guide| is_vertical(guide.along) == vertical && guide.position == position).map(|guide| guide.key)

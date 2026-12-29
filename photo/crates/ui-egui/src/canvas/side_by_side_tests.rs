@@ -97,14 +97,18 @@ fn drag(h: &mut App, from: Pos2, by: Vec2) {
     h.run_steps(3);
 }
 
-/// What stands on the canvas of document `idx` for a screen reader: the role and the name of every part, in order. A part
-/// without a size is none: the tool that is in use describes itself with such on every canvas.
-fn on_canvas(h: &App, idx: usize) -> Vec<String> {
+/// The tile of document `idx`.
+fn tile(h: &App, idx: usize) -> egui::Rect {
     let app = h.state();
     let cells = arranged_cells(app, app.last_canvas_rect).expect("the documents are in tiles");
-    let tile = cells.iter().find(|(shown, _)| *shown == idx).expect("the document has a tile").1;
+    cells.iter().find(|(shown, _)| *shown == idx).expect("the document has a tile").1
+}
+
+/// What stands on the canvas of document `idx` for a screen reader: the role and the name of every part, in order.
+fn on_canvas(h: &App, idx: usize) -> Vec<String> {
+    let tile = tile(h, idx);
     let mut parts: Vec<String> = h
-        .query_all(By::new().predicate(|node| node.bounding_box().is_some_and(|at| at.x1 > at.x0 && at.y1 > at.y0)))
+        .query_all(By::new().predicate(|node| node.bounding_box().is_some()))
         .filter(|node| tile.contains(node.rect().center()))
         .map(|node| format!("{:?} {}", node.accesskit_node().role(), node.accesskit_node().label().unwrap_or_default()))
         .collect();
@@ -231,6 +235,119 @@ fn an_outline_that_is_still_open_stands_on_the_active_document_alone() {
             assert!(painted(&h, active, middle) > 0, "{tool:?}: the outline stands on document {active}, the active one");
             assert_eq!(painted(&h, 1 - active, middle), 0, "{tool:?}: the outline on document {active} stands on the other one");
         }
+    }
+}
+
+/// What is painted on the tile of document `idx` and is at least `least` large: what each shape is, in order. One counts where
+/// the middle of its visible part is.
+fn shapes_on(h: &App, idx: usize, least: Vec2) -> Vec<String> {
+    fn collect(shape: &egui::Shape, clip: egui::Rect, tile: egui::Rect, least: Vec2, all: &mut Vec<String>) {
+        match shape {
+            egui::Shape::Vec(parts) => parts.iter().for_each(|part| collect(part, clip, tile, least, all)),
+            egui::Shape::PaintChunk(parts) => parts.iter().for_each(|part| collect(&part.shape, clip.intersect(part.clip_rect), tile, least, all)),
+            part => {
+                let whole = part.visual_bounding_rect();
+                let seen = whole.intersect(clip);
+                if seen.is_positive() && tile.contains(seen.center()) && whole.width() >= least.x && whole.height() >= least.y {
+                    all.push(match part {
+                        egui::Shape::Mesh(mesh) => format!("a mesh of {} corners at {whole:?}", mesh.vertices.len()),
+                        egui::Shape::Text(text) => format!("the text {:?} at {whole:?}", text.galley.text()),
+                        egui::Shape::Callback(_) => format!("a picture at {whole:?}"),
+                        part => format!("{part:?}"),
+                    });
+                }
+            }
+        }
+    }
+    let (tile, mut all) = (tile(h, idx), Vec::new());
+    h.output().shapes.iter().for_each(|clipped| collect(&clipped.shape, clipped.clip_rect, tile, least, &mut all));
+    all.sort();
+    all
+}
+
+/// Checks that `change` paints something of `least` size on the document `active` and nothing new on the one beside it.
+fn paints_on_its_own(what: &str, h: &mut App, active: usize, least: Vec2, change: impl FnOnce(&mut App)) {
+    let before = [0, 1].map(|idx| shapes_on(h, idx, least));
+    change(h);
+    let after = [0, 1].map(|idx| shapes_on(h, idx, least));
+    assert_ne!(after[active], before[active], "{what}: it stands on document {active}, the active one");
+    assert_eq!(after[1 - active], before[1 - active], "{what} of document {active} stands on the other one");
+}
+
+/// So do the marks of the brushes: the way of a stroke, what waits to be removed, the source that is cloned, the size that is
+/// being changed.
+#[test]
+fn the_marks_of_a_brush_stand_on_the_active_document_alone() {
+    for active in [0, 1] {
+        for tool in [Tool::SpotHealing, Tool::Remove, Tool::CloneStamp, Tool::Brush] {
+            let mut h = tiled(active, |_| {});
+            let app = h.state_mut();
+            app.ui.tool = tool;
+            app.ui.tool_options.remove_after_each_stroke = false;
+            if tool == Tool::CloneStamp {
+                crate::retouch_ui::set_source(app, 250.0, 180.0);
+            }
+            let way = [[130.0, 120.0], [150.0, 130.0], [170.0, 140.0]].map(|at| on_screen(&h, active, at));
+            h.hover_at(way[0]);
+            h.run_steps(4);
+            paints_on_its_own(&format!("{tool:?}"), &mut h, active, Vec2::ZERO, |h| {
+                let (which, modifiers) =
+                    if tool == Tool::Brush { (PointerButton::Secondary, Modifiers::ALT) } else { (PointerButton::Primary, Modifiers::NONE) };
+                h.event(Event::ModifiersChanged(modifiers));
+                h.event(Event::PointerButton { pos: way[0], button: which, pressed: true, modifiers });
+                h.run_steps(2);
+                for at in &way[1..] {
+                    h.hover_at(*at);
+                    h.run_steps(2);
+                }
+                if tool == Tool::Remove {
+                    button(h, way[2], false);
+                }
+                h.run_steps(2);
+                let app = h.state();
+                let shows = match tool {
+                    Tool::SpotHealing => app.trail.is_some(),
+                    Tool::Remove => app.remove_trail.is_some(),
+                    Tool::CloneStamp => crate::canvas::paint_tool::stroking(app).is_some(),
+                    _ => app.brush_resize.active(),
+                };
+                assert!(shows, "premise: {tool:?} has something to show");
+            });
+        }
+    }
+}
+
+/// And the guide that is selected: the other document can have one at the same place.
+#[test]
+fn a_selected_guide_is_the_active_documents_alone() {
+    for active in [0, 1] {
+        let mut h = tiled(active, |app| {
+            let active = app.session.active_index().expect("a document");
+            for idx in [1 - active, active] {
+                run(app, "document.activate", json!({"document": idx}));
+                run(app, "view.newGuide", json!({"orientation": "vertical", "position": 60}));
+            }
+            app.ui.tool = Tool::Move;
+        });
+        paints_on_its_own("a selected guide", &mut h, active, Vec2::ZERO, |h| {
+            crate::guide_select::select(h.state_mut(), true, 0);
+            h.run_steps(4);
+        });
+    }
+}
+
+/// And the mask that Color Range previews over the picture.
+#[test]
+fn the_preview_of_color_range_covers_the_active_document_alone() {
+    for active in [0, 1] {
+        let mut h = tiled(active, |app| choose(app, "select.colorRange"));
+        // The dialog lies over one of the two: only what is as large as a document counts.
+        paints_on_its_own("the preview", &mut h, active, vec2(399.0, 299.0), |h| {
+            let app = h.state_mut();
+            let (ctx, dialog) = (app.ctx().clone(), app.framework.dialogs.stack().top().expect("the dialog is open"));
+            app.framework.dialogs.set_json_field(&ctx, dialog, "selectionPreview", json!("quickMask")).expect("the list of the dialog");
+            h.run_steps(6);
+        });
     }
 }
 

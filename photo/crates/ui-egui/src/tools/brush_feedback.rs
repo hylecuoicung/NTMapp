@@ -26,9 +26,13 @@ use crate::state::Tool;
 /// Called once per pass after the displays, in the order the parts stack. The tip cell is not one
 /// of them: the canvas shows it with [`show_tip_cell`] right after the tools run.
 pub(crate) fn show(ui: &mut egui::Ui, app: &mut PhotocraftApp, rect: egui::Rect, pointer: Option<egui::Pos2>, active: bool) {
-    crate::stroke_trail::show(ui, app, rect);
-    show_source_marker(ui, app, rect);
-    let at = pointer.filter(|p| rect.contains(*p)).and_then(|p| crate::canvas::document_display::doc_point_at(app, p));
+    // NTMapp: the stroke and what it leaves to confirm are of the active document.
+    if active {
+        crate::stroke_trail::show(ui, app, rect);
+        show_source_marker(ui, app, rect);
+    }
+    // NTMapp: every window counts its points from its own corner, so one over another document can lie in the active canvas too.
+    let at = pointer.filter(|p| active && rect.contains(*p)).and_then(|p| crate::canvas::document_display::doc_point_at(app, p));
     // The Clone Source panel's X/Y read the pairing at the last hover point (#13124): a new point
     // repaints so the panel shows it.
     if let Some(at) = at
@@ -46,7 +50,9 @@ pub(crate) fn show(ui: &mut egui::Ui, app: &mut PhotocraftApp, rect: egui::Rect,
         let tool = app.ui.tool;
         crate::stroke_constraint::show_line_preview(ui, app, at, tool, shift);
     }
-    app.brush_resize.show_preview(ui, app, rect);
+    if active {
+        app.brush_resize.show_preview(ui, app, rect);
+    }
 }
 
 /// The Clone Source crosshair, while a Clone Stamp or Healing Brush stroke paints.

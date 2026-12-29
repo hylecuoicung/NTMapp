@@ -291,6 +291,26 @@ fn a_press_after_an_eyedropper_sample_in_the_focused_window_edits_that_windows_d
     assert_eq!(samplers, [0, 1], "the colour sampler lands in B, never in A");
 }
 
+/// NTMapp: what the Clone Stamp shows at the pointer, and tells in its panel, is of the active document: the pointer in the
+/// window of another one says nothing about it, though the same point of that window lies on a canvas in both.
+#[test]
+fn the_pointer_over_another_window_leaves_the_clone_source_alone() {
+    let mut desktop = Desktop::new();
+    let app = desktop.h.state_mut();
+    app.ui.tool = Tool::CloneStamp;
+    crate::retouch_ui::set_source(app, 250.0, 180.0);
+    let (over_a, over_b) = (desktop.at(false, [330.0, 260.0]), desktop.at(true, [200.0, 150.0]));
+    desktop.event(false, Event::PointerMoved(over_a));
+    desktop.steps(2);
+    let told = desktop.h.state().ui.presets_ui.clone_cursor;
+    assert!(told.is_some(), "premise: over its own window the pointer counts");
+    assert!(crate::canvas::document_display::doc_point_at(desktop.h.state(), over_b).is_some(), "premise: the point lies on both canvases");
+    desktop.event(false, Event::PointerGone);
+    desktop.event(true, Event::PointerMoved(over_b));
+    desktop.steps(2);
+    assert_eq!(desktop.h.state().ui.presets_ui.clone_cursor, told);
+}
+
 /// NTMapp: a letter is held with the keyboard in the main window, and a document in a window of its own is pressed: that takes
 /// the keyboard, and the main window tells the letter as let go in the frame of the press. It is held all the same, and gives
 /// the tool back after the stroke. One that was tapped before does not.

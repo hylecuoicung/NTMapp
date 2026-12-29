@@ -400,7 +400,10 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
         // canvas hides them meanwhile).
         clipping.extend(crate::move_ui::snapshot_shapes(app, ctx, &space.view, idx));
         // Color Range's Selection Preview: the dialog's proxy mask, drawn by the selection overlay without ants.
-        if let Some(preview) = crate::color_range_ui::selection_preview(app, ctx) {
+        // NTMapp: a mask of the active document.
+        if app.session.active_index() == Some(idx)
+            && let Some(preview) = crate::color_range_ui::selection_preview(app, ctx)
+        {
             SelectionOverlay::new(format!("{label} Selection Preview"), &*preview.mask)
                 .visible(false)
                 .reduction(preview.reduction)
