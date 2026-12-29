@@ -226,7 +226,8 @@ pub fn canvas_view(
     if matches!(shown.output.press.phase, PressPhase::Down { .. }) {
         // A press on the canvas while a tool letter is held makes that tool temporary (#2672).
         // NTMapp: only the next frame knows which letters were held, so it is told of every press and where it was.
-        crate::spring_tools::note_canvas_press(&ctx, active && !app.dialog_open());
+        let own = active && !app.dialog_open();
+        crate::spring_tools::note_canvas_press(app, &ctx, own);
         crate::nudge_bundle::note_canvas_press(app);
     }
     if let Some(stored) = stored

@@ -291,6 +291,41 @@ fn a_press_after_an_eyedropper_sample_in_the_focused_window_edits_that_windows_d
     assert_eq!(samplers, [0, 1], "the colour sampler lands in B, never in A");
 }
 
+/// NTMapp: a letter is held with the keyboard in the main window, and a document in a window of its own is pressed: that takes
+/// the keyboard, and the main window tells the letter as let go in the frame of the press. It is held all the same, and gives
+/// the tool back after the stroke. One that was tapped before does not.
+#[test]
+fn a_letter_held_while_another_window_is_pressed_gives_the_tool_back() {
+    let letter = |pressed| Event::Key { key: egui::Key::B, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE };
+    for held in [true, false] {
+        let mut desktop = Desktop::new();
+        desktop.h.state_mut().ui.tool = Tool::Move;
+        let (from, to) = (desktop.at(false, [150.0, 150.0]), desktop.at(false, [220.0, 180.0]));
+        desktop.event(false, Event::PointerMoved(from));
+        let window = desktop.viewport(false);
+        let in_main = |desktop: &mut Desktop, events: Vec<Event>| desktop.h.input_mut().events.extend(events);
+        in_main(&mut desktop, vec![letter(true)]);
+        desktop.steps(2);
+        assert_eq!(desktop.h.state().ui.tool, Tool::Brush, "premise: the letter picks the Brush");
+        if !held {
+            in_main(&mut desktop, vec![letter(false)]);
+            desktop.steps(3);
+        }
+        let last = if held { vec![letter(false), Event::WindowFocused(false)] } else { vec![Event::WindowFocused(false)] };
+        in_main(&mut desktop, last);
+        let press = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+        desktop.host.borrow_mut().focused = Some(window);
+        desktop.host.borrow_mut().events.insert(window, vec![Event::WindowFocused(true), press(from, true)]);
+        desktop.steps(3);
+        assert_eq!(desktop.h.state().ui.tool, Tool::Brush, "held {held}: the stroke is the Brush's");
+        desktop.event(false, Event::PointerMoved(to));
+        desktop.event(false, press(to, false));
+        desktop.steps(3);
+        assert_eq!(desktop.h.state().ui.tool, if held { Tool::Move } else { Tool::Brush }, "held {held}");
+        assert_eq!(desktop.h.state().ui.spring, None);
+    }
+}
+
 pub(crate) fn verify_inactive_floating_drag() {
     let mut desktop = Desktop::new();
     desktop.h.state_mut().ui.tool_options.eyedropper.source = SampleSource::Current;

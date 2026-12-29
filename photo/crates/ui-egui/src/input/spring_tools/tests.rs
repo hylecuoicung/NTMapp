@@ -238,6 +238,56 @@ fn a_letter_tapped_during_a_stroke_was_tapped() {
     assert_eq!(finish_stroke(&mut h), Tool::Brush);
 }
 
+/// NTMapp: a slow frame takes in more than one tap, as when a letter is tapped again because nothing happens: each of them is
+/// one, and the last letter has the tool. A letter that was held before gives its tool back first.
+#[test]
+fn letters_tapped_one_after_the_other_in_a_slow_frame_were_tapped() {
+    let tap = |key| [letter(key, true), letter(key, false)];
+    for (second, tool) in [(Key::B, Tool::Brush), (Key::E, Tool::Eraser)] {
+        let (mut h, _) = over_a_layer();
+        in_one_frame(&mut h, [tap(Key::B), tap(second)].concat());
+        h.run_steps(2);
+        assert_eq!(h.state().ui.tool, tool, "B, then {second:?}");
+        assert_eq!(h.state().ui.spring, None, "B, then {second:?}");
+    }
+
+    let (mut h, _) = over_a_layer();
+    down(&mut h, Key::B);
+    wait(&mut h, SPRING_HOLD_SECS + 0.1);
+    in_one_frame(&mut h, [vec![letter(Key::B, false)], tap(Key::E).to_vec()].concat());
+    h.run_steps(2);
+    assert_eq!(h.state().ui.tool, Tool::Eraser, "B held, then E tapped");
+    assert_eq!(h.state().ui.spring, None);
+
+    // The hold is the last letter's: what comes back is the tool that the first one picked.
+    let (mut h, _) = over_a_layer();
+    in_one_frame(&mut h, [tap(Key::B).to_vec(), vec![letter(Key::E, true)]].concat());
+    wait(&mut h, SPRING_HOLD_SECS + 0.1);
+    assert_eq!(h.state().ui.tool, Tool::Eraser);
+    up(&mut h, Key::E);
+    assert_eq!(h.state().ui.tool, Tool::Brush, "B tapped, then E held");
+}
+
+/// NTMapp: the drag of a held letter goes on after it, and another letter is held meanwhile: the tool from before both comes
+/// back.
+#[test]
+fn a_letter_held_while_the_drag_of_another_goes_on_gives_the_first_tool_back() {
+    let (mut h, press) = over_a_layer();
+    down(&mut h, Key::B);
+    in_one_frame(&mut h, vec![press]);
+    move_to(&mut h, 180.0, 140.0);
+    up(&mut h, Key::B);
+    assert_eq!(h.state().ui.tool, Tool::Brush, "premise: the stroke goes on");
+    down(&mut h, Key::E);
+    assert_eq!(h.state().ui.tool, Tool::Eraser, "premise: the letter picks its tool");
+    let at = screen(&mut h, 180.0, 140.0);
+    button(&mut h, at, false, Modifiers::NONE);
+    wait(&mut h, SPRING_HOLD_SECS + 0.1);
+    up(&mut h, Key::E);
+    assert_eq!(h.state().ui.tool, Tool::Move);
+    assert_eq!(h.state().ui.spring, None);
+}
+
 /// NTMapp: the other order in the same few frames: the canvas was pressed while the letter was down.
 #[test]
 fn a_letter_let_go_after_the_press_was_held() {

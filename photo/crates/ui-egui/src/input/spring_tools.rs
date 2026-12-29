@@ -9,7 +9,8 @@
 //!   field, editing type or under a modal dialog, which never reach the tool keys.
 //! - Pressing the current group's own letter cycles the group, as a tap does, and doesn't spring.
 //! - A canvas drag still in progress when the key comes up finishes with the temporary tool; the
-//!   previous tool returns once the button is up (as `hold_keys` latches Space).
+//!   previous tool returns once the button is up (as `hold_keys` latches Space). NTMapp: a letter pressed meanwhile gives
+//!   back that same tool, not the temporary one.
 //! - Another letter pressed while one is held wins (newest first); releasing every held letter
 //!   returns the original tool. Holding two letters at once counts as a hold.
 //! - Key repeats are not presses: the runtime fires them as `FirePhase::Repeat`, which no tool letter acts on.
@@ -89,6 +90,8 @@ pub fn pressed(app: &mut PhotocraftApp, letter: char, before: Tool, plain: bool,
         }
         return;
     }
+    // NTMapp: the tool that waits for its drag is on its way out.
+    let before = app.ui.spring.as_ref().map_or(before, |waiting| waiting.previous);
     // The current group's own key cycles it (or keeps it), as a tap always has.
     let tool = app.ui.tool;
     app.ui.spring = (before.key() != letter).then(|| Spring { previous: before, tool, keys: vec![letter], since: at, up: None, used: false, released: false });
@@ -103,10 +106,15 @@ pub fn holds(app: &PhotocraftApp, tool: Tool) -> bool {
 /// A canvas was pressed: a held letter's tool becomes temporary, once [`tick`] knows which letters are held. `own` is
 /// the active document's canvas with no dialog over it; elsewhere only a press that begins a gesture counts.
 // NTMapp: a slow frame takes in a whole tap and the press after it. A frame's press is the last thing in it, and the
-// commands of its keys run in the next one, so a letter that came up before the press still looks held here.
-pub fn note_canvas_press(ctx: &egui::Context, own: bool) {
+// commands of its keys run in the next one, so a letter that came up before the press still looks held here. A press in
+// another window than the one with the keyboard takes that away: the letter is told as let go, though it is still down.
+pub fn note_canvas_press(app: &mut PhotocraftApp, ctx: &egui::Context, own: bool) {
     let frame = ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT);
     ctx.data_mut(|d| d.insert_temp(last_press(), (frame, own)));
+    let took_the_keyboard = ctx.input(|i| i.events.iter().any(|event| matches!(event, egui::Event::WindowFocused(true))));
+    if took_the_keyboard && (own || crate::canvas::tools::in_gesture(app)) {
+        app.ui.spring.iter_mut().filter(|spring| !spring.keys.is_empty()).for_each(|spring| spring.used = true);
+    }
 }
 
 /// Where the latest press on a canvas is kept: the main window's frame that took it, and whether it was the `own` one.

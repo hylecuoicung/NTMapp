@@ -799,7 +799,13 @@ pub(crate) fn run_fired(app: &mut PhotocraftApp, ctx: &egui::Context, fired: &[F
                     let step = tool_step(app, f);
                     pick_tool(app, tool.key(), step, true, f.time);
                 }
-                FirePhase::Release => crate::spring_tools::released(app, tool.key(), f.time),
+                FirePhase::Release => {
+                    crate::spring_tools::released(app, tool.key(), f.time);
+                    // NTMapp: a slow frame took in the keys after this one too. They find the tool that this one leaves.
+                    if app.ui.spring.as_ref().is_some_and(|spring| spring.keys.is_empty()) {
+                        crate::spring_tools::tick(app, ctx);
+                    }
+                }
                 FirePhase::Repeat => {}
             }
             continue;
