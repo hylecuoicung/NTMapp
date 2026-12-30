@@ -68,7 +68,8 @@ fn effects_list_reports_folders_and_badges() {
     let n =
         arr.iter().filter(|e| e["kind"] == "Video" && e["category"][0] == "Video Effects" && e["folder"] != "Obsolete" && e["folder"] != Value::Null).count();
     assert_eq!(find("threshold")["folder"], "Stylize");
-    assert_eq!(n, 94, "Premiere 26's current Video Effects");
+    // NTMapp: 5 of this fork's own
+    assert_eq!(n, 94 + 5, "Premiere 26's current Video Effects and ours");
 }
 
 #[test]

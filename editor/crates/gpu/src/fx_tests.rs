@@ -5,8 +5,8 @@
 //! - Exact checks ([`gpu_effects_match_cpu_exactly`]): the working image read back as f32 from a
 //!   half-float-representable source (so the source draw is lossless) must match the CPU op to
 //!   [`EXACT`] per value (f32 arithmetic and the GPU's `pow` / `sqrt` differ in the last bits).
-//!   Step functions (Posterize, Color Pass, Leave Color and Change to Color keys, Extract,
-//!   Threshold) may flip a pixel that lands on a threshold; at most [`FLIPS`] of the values may
+//!   Step functions (Posterize, Color Pass, Leave Color, Change to Color and Change Color keys,
+//!   Extract, Threshold) may flip a pixel that lands on a threshold; at most [`FLIPS`] of the values may
 //!   differ by more.
 //! - Composited plans ([`gpu_effect_layers_match_cpu_plan`]): the compositor's criterion (p99 of
 //!   the per-pixel max 8-bit channel difference ≤ 6, mean < 1.5) away from layer outlines, as for
@@ -196,6 +196,39 @@ fn cases() -> Vec<(&'static str, Vec<(&'static str, ParamValue)>, bool)> {
         ("threshold", vec![("level", fl(0.0))], true),
         ("threshold", vec![("level", fl(200.0))], true),
         ("threshold", vec![("level", fl(54.5))], true),
+        // ---- NTMapp ----
+        ("solarize_effect", vec![], false),
+        ("solarize_effect", vec![("threshold", fl(20.0))], false),
+        ("solarize_effect", vec![("threshold", fl(100.0))], false),
+        ("radial_wipe_effect", vec![("completion", fl(30.0)), ("start_angle", fl(50.0))], false),
+        ("radial_wipe_effect", vec![("completion", fl(70.0)), ("wipe", ch(1)), ("center", pt(12.0, 30.0)), ("feather", fl(9.0))], false),
+        ("radial_wipe_effect", vec![("completion", fl(55.0)), ("wipe", ch(2)), ("center", pt(-20.0, 90.0)), ("feather", fl(300.0))], false),
+        ("radial_wipe_effect", vec![("feather", fl(20.0))], false),
+        ("radial_wipe_effect", vec![("completion", fl(100.0)), ("feather", fl(20.0))], false),
+        ("venetian_blinds_effect", vec![("completion", fl(40.0)), ("width", fl(13.0)), ("direction", fl(25.0))], false),
+        ("venetian_blinds_effect", vec![("completion", fl(80.0)), ("width", fl(30.0)), ("direction", fl(-200.0)), ("feather", fl(12.0))], false),
+        ("venetian_blinds_effect", vec![("completion", fl(50.0)), ("width", fl(1.0))], false),
+        ("bevel_edges", vec![], false),
+        ("bevel_edges", vec![("thickness", fl(0.5)), ("angle", fl(130.0)), ("intensity", fl(1.0)), ("color", col(0.9, 0.5, 0.2))], false),
+        ("radial_shadow", vec![], false),
+        (
+            "radial_shadow",
+            vec![("distance", fl(60.0)), ("softness", fl(8.0)), ("color", col(0.1, 0.3, 0.8)), ("opacity", fl(90.0)), ("light", pt(50.0, 5.0))],
+            false,
+        ),
+        ("radial_shadow", vec![("distance", fl(20.0)), ("softness", fl(300.0)), ("only", ParamValue::Bool(true))], false),
+        ("change_color", vec![("hue", fl(90.0)), ("softness", fl(20.0))], true),
+        ("change_color", vec![("saturation", fl(-60.0)), ("lightness", fl(30.0)), ("match", ch(1)), ("invert", ParamValue::Bool(true))], true),
+        ("change_color", vec![("lightness", fl(-50.0)), ("saturation", fl(80.0)), ("match", ch(2)), ("softness", fl(50.0)), ("tolerance", fl(30.0))], true),
+        ("change_color", vec![("view", ch(1)), ("color", col(0.2, 0.7, 0.4)), ("softness", fl(60.0))], true),
+        ("remove_matte", vec![], false),
+        ("remove_matte", vec![("matte", ch(0))], false),
+        // values out of range or not numbers are clamped before they reach either side
+        ("radial_wipe_effect", vec![("completion", fl(40.0)), ("start_angle", fl(f64::NAN)), ("center", pt(f64::INFINITY, -1e30))], false),
+        ("venetian_blinds_effect", vec![("completion", fl(50.0)), ("width", fl(-1e30)), ("direction", fl(f64::INFINITY)), ("feather", fl(1e30))], false),
+        ("bevel_edges", vec![("thickness", fl(1e30)), ("angle", fl(f64::NEG_INFINITY)), ("intensity", fl(1e30))], false),
+        ("radial_shadow", vec![("distance", fl(f64::INFINITY)), ("softness", fl(1e30)), ("opacity", fl(f64::NAN)), ("light", pt(1e30, 5.0))], false),
+        ("change_color", vec![("hue", fl(f64::NAN)), ("tolerance", fl(-1e30)), ("softness", fl(f64::NAN)), ("lightness", fl(1e30))], true),
         ("posterize", vec![("levels", fl(7.0))], true),
         ("posterize", vec![("levels", fl(255.0))], true),
         ("gaussian_blur", vec![("blurriness", fl(0.0))], false),

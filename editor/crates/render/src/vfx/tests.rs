@@ -8,6 +8,9 @@ use filmcraft_project::{EffectKind, Interpolation, Keyframe, Param, ParamKind, f
 
 use super::*;
 
+/// NTMapp: this fork's own effects.
+mod extra;
+
 fn cx() -> FxCtx<'static> {
     FxCtx {
         t: Tick::ZERO,
@@ -143,6 +146,14 @@ const NEW_IDS: &[&str] = &[
     "simple_text",
     "noise",
     "mosaic",
+    // NTMapp
+    "solarize_effect",
+    "radial_wipe_effect",
+    "venetian_blinds_effect",
+    "bevel_edges",
+    "radial_shadow",
+    "change_color",
+    "remove_matte",
 ];
 
 #[test]

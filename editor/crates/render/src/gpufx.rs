@@ -16,6 +16,7 @@ use rayon::prelude::*;
 
 use crate::effects::{FxCtx, b, choice, color, dec, enc, f, gaussian_boxes, grade_space, lift_scale, on, point, text};
 use crate::image::Image;
+use crate::vfx::{bv, chv, cv, fv, pv};
 
 /// A bilinear resample of the working image through an affine map (`Image::transformed` at a
 /// magnification or mild minification: no mip pre-filter).
@@ -27,6 +28,61 @@ pub struct Resample {
     pub rect: [u32; 4],
     /// Alpha scale applied afterwards (Transform's Opacity; 1 = none).
     pub opacity: f32,
+}
+
+/// NTMapp: Change Color's evaluated parameters; colours display-encoded.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ColorChange {
+    /// What two colours are compared by: 0 RGB, 1 hue, 2 chroma.
+    pub by: u32,
+    pub key: [f32; 3],
+    pub tol: f32,
+    pub soft: f32,
+    /// Hue shift in turns, lightness and saturation -1..1.
+    pub shift: [f32; 3],
+    /// Shows how much of the change each pixel gets instead of the changed picture.
+    pub mask: bool,
+    pub invert: bool,
+}
+
+impl ColorChange {
+    /// How far the encoded colour `e` is from the key (0 the same, 1 as far as it gets).
+    fn distance(&self, e: [f32; 3]) -> f32 {
+        let d = [e[0] - self.key[0], e[1] - self.key[1], e[2] - self.key[2]];
+        match self.by {
+            1 => {
+                let (h, k) = (rgb_to_hsl(e[0], e[1], e[2]), rgb_to_hsl(self.key[0], self.key[1], self.key[2]));
+                let turn = (h[0] - k[0]).abs();
+                // greys have no hue: the nearer to grey, the less they match any
+                (turn.min(1.0 - turn) * 2.0).max(1.0 - h[1] * 10.0)
+            }
+            2 => {
+                let y = luma709(d[0], d[1], d[2]);
+                (((d[2] - y) / 1.8556).powi(2) + ((d[0] - y) / 1.5748).powi(2)).sqrt()
+            }
+            _ => ((d[0] * d[0] + d[1] * d[1] + d[2] * d[2]) / 3.0).sqrt(),
+        }
+    }
+
+    /// The encoded colour `e` changed as far as it matches.
+    fn change(&self, e: [f32; 3]) -> [f32; 3] {
+        let mut w = 1.0 - ((self.distance(e) - self.tol) / self.soft).clamp(0.0, 1.0);
+        if self.invert {
+            w = 1.0 - w;
+        }
+        if self.mask {
+            return [w; 3];
+        }
+        if w <= 0.0 {
+            return e;
+        }
+        let [hue, light, sat] = self.shift.map(|v| v * w);
+        let mut hsl = rgb_to_hsl(e[0], e[1], e[2]);
+        hsl[0] = (hsl[0] + hue).rem_euclid(1.0);
+        hsl[1] = (hsl[1] * (1.0 + sat)).clamp(0.0, 1.0);
+        hsl[2] += if light > 0.0 { (1.0 - hsl[2]) * light } else { hsl[2] * light };
+        hsl_to_rgb(hsl[0], hsl[1], hsl[2])
+    }
 }
 
 /// One evaluated effect.
@@ -108,6 +164,53 @@ pub enum FxOp {
     /// (already moved half an 8-bit code down, so a code at the level counts), black elsewhere.
     Threshold {
         level: f32,
+    },
+    // ---- NTMapp: effects of `filmcraft_project::effect`'s `extra` module ----
+    /// Solarize on the encoded colour: the lower of the picture raised by `lift` and its negative
+    /// raised by `white` - 1 (0 and 2: the picture; 0 and 1: the classic tent; 1 and 1: the negative).
+    Solarize {
+        lift: f32,
+        white: f32,
+    },
+    /// Radial Wipe: alpha falls off across the edges of a sector with its tip at `center`, half as
+    /// wide as the angle whose (cosine, sine) is `half`, about the direction `mid`; see [`wiped`].
+    RadialWipe {
+        center: [f32; 2],
+        mid: [f32; 2],
+        half: [f32; 2],
+        soft: f32,
+        bias: f32,
+    },
+    /// Venetian Blinds: every `width` pixels along `normal` a strip `open` (0..1) of that is wiped.
+    VenetianBlinds {
+        normal: [f32; 2],
+        width: f32,
+        open: f32,
+        soft: f32,
+        bias: f32,
+    },
+    /// Bevel Edges: a sloped border of `size` pixels lit from the direction `light`; `color` encoded.
+    BevelEdges {
+        size: f32,
+        light: [f32; 2],
+        color: [f32; 3],
+        intensity: f32,
+    },
+    /// Radial Shadow: the alpha seen from `light` through a lens of scale `shrink` (up to 1),
+    /// filled with `color` (linear), blurred by the box radii and put under the picture.
+    RadialShadow {
+        light: [f32; 2],
+        shrink: f32,
+        color: [f32; 3],
+        opacity: f32,
+        rx: Vec<u32>,
+        ry: Vec<u32>,
+        only: bool,
+    },
+    ChangeColor(ColorChange),
+    /// Remove Matte: takes white (or black) out of the colour of half-transparent pixels.
+    RemoveMatte {
+        white: bool,
     },
     /// Three box passes per axis approximating a Gaussian (radii per pass; empty: axis untouched).
     Gaussian {
@@ -243,6 +346,13 @@ pub const GPU_EFFECTS: &[&str] = &[
     "invert",
     "posterize",
     "threshold",
+    "solarize_effect", // NTMapp, to "remove_matte"
+    "radial_wipe_effect",
+    "venetian_blinds_effect",
+    "bevel_edges",
+    "radial_shadow",
+    "change_color",
+    "remove_matte",
     "gaussian_blur",
     "gaussian_blur_legacy",
     "camera_blur",
@@ -286,6 +396,42 @@ fn minifies(m: &Affine, w: usize, h: usize) -> bool {
     // (a non-finite factor: keep such maps off the GPU; `apply` still hands them to the CPU's
     // `Image::transformed`, which decides as before)
     !minify.is_finite() || minify >= 2.0 && w >= 4 && h >= 4
+}
+
+/// NTMapp: `v` within `lo..=hi`, `lo` for a NaN.
+fn within(v: f32, lo: f32, hi: f32) -> f32 {
+    v.max(lo).min(hi)
+}
+
+/// NTMapp: how softly a wipe `completion` (0..1) of the way through ends, for a feather in working
+/// pixels: the width of its edge (a pixel at least, for smooth outlines) and the bias [`wiped`] adds.
+/// The bias moves the feather from outside the wiped area to inside it on the way, so a wipe starts
+/// and ends without a jump whatever its feather.
+fn wipe_edge(completion: f32, feather: f32) -> (f32, f32) {
+    let bias = if completion <= 0.0 {
+        1e30
+    } else if completion >= 1.0 {
+        -1e30
+    } else {
+        1.0 - completion
+    };
+    (within(feather, 1.0, 1e6), bias)
+}
+
+/// NTMapp: what a wipe leaves of a pixel `dist` pixels outside (negative: inside) the wiped area.
+fn wiped(dist: f32, soft: f32, bias: f32) -> f32 {
+    (dist / soft + bias).clamp(0.0, 1.0)
+}
+
+/// NTMapp: scale each pixel by `f` of its centre.
+fn scale_pixels(img: &mut Image, f: impl Fn(f32, f32) -> f32 + Sync) {
+    let w = img.w;
+    img.px.par_chunks_mut(w * 4).enumerate().for_each(|(y, row)| {
+        for (x, p) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            let k = f(x as f32 + 0.5, y as f32 + 0.5);
+            *p = p.map(|v| v * k);
+        }
+    });
 }
 
 impl FxOp {
@@ -397,6 +543,75 @@ impl FxOp {
             // the first whole code at or above Level, half a code down: luma that rounds to it counts
             // (the linear round trip leaves a code just under itself; `max` first: NaN becomes 0)
             "threshold" => FxOp::Threshold { level: (f(e, "level", cx).max(0.0).clamp(0.0, 255.0).ceil() - 0.5) / 255.0 },
+            // ---- NTMapp ----
+            "solarize_effect" => {
+                let t = within(fv(e, "threshold", cx) / 100.0, 0.0, 1.0);
+                FxOp::Solarize { lift: (2.0 * t - 1.0).max(0.0), white: 1.0 + (1.0 - 2.0 * t).max(0.0) }
+            }
+            "radial_wipe_effect" => {
+                let done = within(fv(e, "completion", cx) / 100.0, 0.0, 1.0);
+                let half = done * std::f32::consts::PI;
+                let start = within(fv(e, "start_angle", cx), -1e6, 1e6).to_radians();
+                // the sector opens clockwise from the start angle, counterclockwise, or both ways
+                let mid = match chv(e, "wipe") {
+                    0 => start + half,
+                    1 => start - half,
+                    _ => start,
+                };
+                let c = pv(e, "center", cx, &Image { w, h, px: Vec::new() });
+                let (soft, bias) = wipe_edge(done, fv(e, "feather", cx) * cx.px_scale);
+                FxOp::RadialWipe {
+                    center: [within(c.x as f32, -1e6, 1e6), within(c.y as f32, -1e6, 1e6)],
+                    mid: [mid.sin(), -mid.cos()],
+                    half: [half.cos(), half.sin()],
+                    soft,
+                    bias,
+                }
+            }
+            "venetian_blinds_effect" => {
+                let open = within(fv(e, "completion", cx) / 100.0, 0.0, 1.0);
+                let dir = within(fv(e, "direction", cx), -1e6, 1e6).to_radians();
+                let (soft, bias) = wipe_edge(open, fv(e, "feather", cx) * cx.px_scale);
+                FxOp::VenetianBlinds { normal: [dir.cos(), dir.sin()], width: within(fv(e, "width", cx) * cx.px_scale, 0.01, 1e6), open, soft, bias }
+            }
+            "bevel_edges" => {
+                let c = cv(e, "color", cx);
+                let from = within(fv(e, "angle", cx), -1e6, 1e6).to_radians();
+                FxOp::BevelEdges {
+                    size: within(fv(e, "thickness", cx), 0.0, 0.5) * w.min(h) as f32,
+                    light: [from.sin(), -from.cos()],
+                    color: [c[0], c[1], c[2]].map(|v| within(v, 0.0, 1.0)),
+                    intensity: within(fv(e, "intensity", cx), 0.0, 1.0),
+                }
+            }
+            "radial_shadow" => {
+                let c = cv(e, "color", cx);
+                let l = pv(e, "light", cx, &Image { w, h, px: Vec::new() });
+                let soft = fv(e, "softness", cx) * cx.px_scale * 0.5;
+                let (rx, ry) = gaussian_boxes(w, h, soft, soft);
+                FxOp::RadialShadow {
+                    light: [within(l.x as f32, -1e6, 1e6), within(l.y as f32, -1e6, 1e6)],
+                    shrink: 1.0 / (1.0 + within(fv(e, "distance", cx), 0.0, 1000.0) / 100.0),
+                    color: dec([c[0], c[1], c[2]].map(|v| within(v, 0.0, 1.0))),
+                    opacity: within(fv(e, "opacity", cx) / 100.0, 0.0, 1.0),
+                    rx,
+                    ry,
+                    only: bv(e, "only"),
+                }
+            }
+            "change_color" => {
+                let c = cv(e, "color", cx);
+                FxOp::ChangeColor(ColorChange {
+                    by: chv(e, "match").min(2),
+                    key: [c[0], c[1], c[2]].map(|v| within(v, 0.0, 1.0)),
+                    tol: within(fv(e, "tolerance", cx) / 100.0, 0.0, 1.0),
+                    soft: within(fv(e, "softness", cx) / 100.0, 1e-3, 1.0),
+                    shift: [("hue", 360.0), ("lightness", 100.0), ("saturation", 100.0)].map(|(id, full)| within(fv(e, id, cx) / full, -1.0, 1.0)),
+                    mask: chv(e, "view") == 1,
+                    invert: bv(e, "invert"),
+                })
+            }
+            "remove_matte" => FxOp::RemoveMatte { white: chv(e, "matte") == 0 },
             "gaussian_blur" | "gaussian_blur_legacy" => {
                 let r = f(e, "blurriness", cx) * cx.px_scale * 0.5;
                 let dims = choice(e, "dimensions");
@@ -698,6 +913,14 @@ impl FxOp {
             FxOp::Invert { blend, .. } => blend.is_finite(),
             FxOp::Posterize { n } => n.is_finite(),
             FxOp::Threshold { level } => level.is_finite(),
+            // NTMapp: `eval` clamps every number of these
+            FxOp::Solarize { .. }
+            | FxOp::RadialWipe { .. }
+            | FxOp::VenetianBlinds { .. }
+            | FxOp::BevelEdges { .. }
+            | FxOp::RadialShadow { .. }
+            | FxOp::ChangeColor(_)
+            | FxOp::RemoveMatte { .. } => true,
             FxOp::Gaussian { .. } => true,
             FxOp::DirectionalBlur { dx, dy, .. } => fin(&[*dx, *dy]),
             FxOp::Bokeh { boost, threshold, sides, rot, rr, rings, .. } => fin(&[*boost, *threshold, *rot, *rr]) && *sides <= 8 && *rings <= 12,
@@ -907,6 +1130,77 @@ impl FxOp {
                     let e = enc(c);
                     let v = if 0.2126 * e[0] + 0.7152 * e[1] + 0.0722 * e[2] >= level { 1.0 } else { 0.0 };
                     [v, v, v]
+                });
+            }
+            // ---- NTMapp ----
+            FxOp::Solarize { lift, white } => {
+                let (lift, white) = (*lift, *white);
+                img.map_rgb(|c, _, _| dec(enc(c).map(|v| (v + lift).min(white - v))));
+            }
+            FxOp::RadialWipe { center: c, mid: m, half: [cos, sin], soft, bias } => scale_pixels(img, |x, y| {
+                let d = [x - c[0], y - c[1]];
+                // the sector is symmetric about `mid`: fold the pixel onto one side, then measure to
+                // that side's edge, or to the tip for a pixel behind it
+                let (along, across) = (d[0] * m[0] + d[1] * m[1], (d[0] * m[1] - d[1] * m[0]).abs());
+                let side = across * cos - along * sin;
+                let dist = if across * sin + along * cos > 0.0 { side.abs() } else { (d[0] * d[0] + d[1] * d[1]).sqrt() };
+                wiped(if side < 0.0 { -dist } else { dist }, *soft, *bias)
+            }),
+            FxOp::VenetianBlinds { normal: n, width, open, soft, bias } => scale_pixels(img, |x, y| {
+                // distance from the middle of the nearest wiped strip, in strip widths
+                let u = (x * n[0] + y * n[1]) / width - open * 0.5;
+                let d = (u - (u + 0.5).floor()).abs();
+                wiped((d - open * 0.5) * width, *soft, *bias)
+            }),
+            FxOp::BevelEdges { size, light, color, intensity } => {
+                let (w, h) = (img.w as f32, img.h as f32);
+                img.map_rgb(|c, x, y| {
+                    let (x, y) = (x as f32 + 0.5, y as f32 + 0.5);
+                    let (dx, dy) = (x.min(w - x), y.min(h - y));
+                    // the light on the upright (left or right) face and on the level one; the two
+                    // meet in a mitre
+                    let upright = if x < w - x { -light[0] } else { light[0] };
+                    let level = if y < h - y { -light[1] } else { light[1] };
+                    let lit = level + (upright - level) * (dy - dx + 0.5).clamp(0.0, 1.0);
+                    let shade = lit * intensity * (size - dx.min(dy) + 0.5).clamp(0.0, 1.0);
+                    if shade == 0.0 {
+                        return c;
+                    }
+                    let e = enc(c);
+                    dec(if shade > 0.0 { crate::vfx::lerp3(e, *color, shade) } else { e.map(|v| v * (1.0 + shade)) })
+                });
+            }
+            FxOp::RadialShadow { light: l, shrink, color, opacity, rx, ry, only } => {
+                let mut shadow = Image::new(img.w, img.h);
+                let w = img.w;
+                shadow.px.par_chunks_mut(w * 4).enumerate().for_each(|(y, row)| {
+                    for (x, p) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                        let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
+                        let a = img.sample_bilinear(l[0] + (px - l[0]) * shrink, l[1] + (py - l[1]) * shrink)[3] * opacity;
+                        *p = [color[0] * a, color[1] * a, color[2] * a, a];
+                    }
+                });
+                crate::effects::box_blur(&mut shadow, rx, ry, false);
+                if !only {
+                    shadow.px.par_chunks_mut(4).zip(img.px.par_chunks(4)).for_each(|(s, o)| {
+                        let k = 1.0 - o[3];
+                        for (s, o) in s.iter_mut().zip(o) {
+                            *s = o + *s * k;
+                        }
+                    });
+                }
+                *img = shadow;
+            }
+            FxOp::ChangeColor(c) => img.map_rgb(|v, _, _| dec(c.change(enc(v)))),
+            FxOp::RemoveMatte { white } => {
+                let matte = if *white { 1.0 } else { 0.0 };
+                img.px.par_chunks_mut(4).for_each(|p| {
+                    let a = p[3];
+                    if a <= 1e-6 || a >= 1.0 {
+                        return;
+                    }
+                    let c = dec(enc([p[0] / a, p[1] / a, p[2] / a]).map(|v| (v - matte * (1.0 - a)) / a));
+                    p[..3].copy_from_slice(&c.map(|v| v * a));
                 });
             }
             FxOp::Gaussian { rx, ry, repeat } => crate::effects::box_blur(img, rx, ry, *repeat),

@@ -58,6 +58,15 @@ const OP_BOKEH: u32 = 34;
 const OP_BOKEH_UP: u32 = 35;
 const OP_THREE_WAY: u32 = 36;
 const OP_THRESHOLD: u32 = 37;
+// NTMapp: numbered from 60, clear of what upstream may add
+const OP_SOLARIZE: u32 = 60;
+const OP_RADIAL_WIPE: u32 = 61;
+const OP_VENETIAN_BLINDS: u32 = 62;
+const OP_BEVEL_EDGES: u32 = 63;
+const OP_CAST_SHADOW: u32 = 64;
+const OP_PUT_UNDER: u32 = 65;
+const OP_CHANGE_COLOR: u32 = 66;
+const OP_REMOVE_MATTE: u32 = 67;
 
 type Target = (wgpu::Texture, wgpu::TextureView);
 
@@ -188,6 +197,34 @@ fn steps(op: &FxOp, w: u32, h: u32) -> Vec<Step> {
         FxOp::Invert { channel, blend } => out.push(step(OP_INVERT, [*channel, 0, 0, 0], &[*blend])),
         FxOp::Posterize { n } => out.push(step(OP_POSTERIZE, [0; 4], &[*n])),
         FxOp::Threshold { level } => out.push(step(OP_THRESHOLD, [0; 4], &[*level])),
+        // ---- NTMapp ----
+        FxOp::Solarize { lift, white } => out.push(step(OP_SOLARIZE, [0; 4], &[*lift, *white])),
+        FxOp::RadialWipe { center: c, mid: m, half, soft, bias } => {
+            out.push(step(OP_RADIAL_WIPE, [0; 4], &[c[0], c[1], m[0], m[1], half[0], half[1], *soft, *bias]));
+        }
+        FxOp::VenetianBlinds { normal: n, width, open, soft, bias } => {
+            out.push(step(OP_VENETIAN_BLINDS, [0; 4], &[n[0], n[1], *width, *open, *soft, *bias]));
+        }
+        FxOp::BevelEdges { size, light, color: c, intensity } => {
+            out.push(step(OP_BEVEL_EDGES, [0; 4], &[c[0], c[1], c[2], *intensity, light[0], light[1], *size]));
+        }
+        FxOp::RadialShadow { light, shrink, color: c, opacity, rx, ry, only } => {
+            // the picture waits in its own texture while its shadow is cast and blurred
+            out.push(step(OP_CAST_SHADOW, [0; 4], &[c[0], c[1], c[2], *opacity, light[0], light[1], *shrink]));
+            boxes(rx, false, false, &mut out);
+            boxes(ry, true, false, &mut out);
+            for s in &mut out {
+                s.unsharp_blur = true;
+            }
+            let mut s = step(OP_PUT_UNDER, [*only as u32, 0, 0, 0], &[]);
+            s.combine = true;
+            out.push(s);
+        }
+        FxOp::ChangeColor(c) => {
+            let (k, s) = (c.key, c.shift);
+            out.push(step(OP_CHANGE_COLOR, [c.by, c.mask as u32, c.invert as u32, 0], &[k[0], k[1], k[2], c.tol, s[0], s[1], s[2], c.soft]));
+        }
+        FxOp::RemoveMatte { white } => out.push(step(OP_REMOVE_MATTE, [0; 4], &[if *white { 1.0 } else { 0.0 }])),
         FxOp::Gaussian { rx, ry, repeat } => {
             boxes(rx, false, *repeat, &mut out);
             boxes(ry, true, *repeat, &mut out);

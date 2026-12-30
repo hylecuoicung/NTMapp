@@ -56,6 +56,15 @@ const OP_BOKEH: u32 = 34u;
 const OP_BOKEH_UP: u32 = 35u;
 const OP_THREE_WAY: u32 = 36u;
 const OP_THRESHOLD: u32 = 37u;
+// NTMapp
+const OP_SOLARIZE: u32 = 60u;
+const OP_RADIAL_WIPE: u32 = 61u;
+const OP_VENETIAN_BLINDS: u32 = 62u;
+const OP_BEVEL_EDGES: u32 = 63u;
+const OP_CAST_SHADOW: u32 = 64u;
+const OP_PUT_UNDER: u32 = 65u;
+const OP_CHANGE_COLOR: u32 = 66u;
+const OP_REMOVE_MATTE: u32 = 67u;
 
 fn size() -> vec2<i32> {
     return vec2<i32>(i32(u.i0.y), i32(u.i0.z));
@@ -395,6 +404,63 @@ fn limit_video(v: vec3<f32>, max_val: f32, comp: f32, axis: u32) -> vec3<f32> {
     return clamp(out_rgb, vec3(0.0), vec3(max_val));
 }
 
+// ---- NTMapp: the math of `filmcraft_render::gpufx`'s ops of the same names
+
+// `gpufx::wiped`
+fn wiped(dist: f32, soft: f32, bias: f32) -> f32 {
+    return clamp(dist / soft + bias, 0.0, 1.0);
+}
+
+// `ColorChange::distance`: by i1.x (0 RGB, 1 hue, 2 chroma) from the key p0.xyz
+fn color_distance(e: vec3<f32>) -> f32 {
+    let key = u.p0.xyz;
+    let d = e - key;
+    if u.i1.x == 1u {
+        let h = rgb_to_hsl(e);
+        let turn = abs(h.x - rgb_to_hsl(key).x);
+        return max(min(turn, 1.0 - turn) * 2.0, 1.0 - h.y * 10.0);
+    }
+    if u.i1.x == 2u {
+        let y = luma709(d);
+        let cb = (d.z - y) / 1.8556;
+        let cr = (d.x - y) / 1.5748;
+        return sqrt(cb * cb + cr * cr);
+    }
+    return sqrt((d.x * d.x + d.y * d.y + d.z * d.z) / 3.0);
+}
+
+// `ColorChange::change`: tolerance p0.w, (hue, lightness, saturation) p1.xyz, softness p1.w
+fn change_color(e: vec3<f32>) -> vec3<f32> {
+    var w = 1.0 - clamp((color_distance(e) - u.p0.w) / u.p1.w, 0.0, 1.0);
+    if u.i1.z != 0u {
+        w = 1.0 - w;
+    }
+    if u.i1.y != 0u {
+        return vec3(w);
+    }
+    if w <= 0.0 {
+        return e;
+    }
+    let by = u.p1.xyz * w;
+    let hsl = rgb_to_hsl(e);
+    let l = hsl.z + select(hsl.z, 1.0 - hsl.z, by.y > 0.0) * by.y;
+    return hsl_to_rgb(fract_euclid(hsl.x + by.x), clamp(hsl.y * (1.0 + by.z), 0.0, 1.0), l);
+}
+
+// Bevel Edges: light colour p0.xyz, intensity p0.w, light direction p1.xy, border width p1.z
+fn bevel_edges(c: vec3<f32>, p: vec2<f32>) -> vec3<f32> {
+    let far = vec2<f32>(size()) - p;
+    let d = min(p, far);
+    let face = select(u.p1.xy, -u.p1.xy, p < far);
+    let lit = face.y + (face.x - face.y) * clamp(d.y - d.x + 0.5, 0.0, 1.0);
+    let shade = lit * u.p0.w * clamp(u.p1.z - min(d.x, d.y) + 0.5, 0.0, 1.0);
+    if shade == 0.0 {
+        return c;
+    }
+    let e = enc(c);
+    return dec(select(e * (1.0 + shade), e + (u.p0.xyz - e) * shade, shade > 0.0));
+}
+
 // ---- per-pixel colour effects on straight colour (`Image::map_rgb`)
 
 fn color_op(op: u32, c: vec3<f32>) -> vec3<f32> {
@@ -516,6 +582,13 @@ fn color_op(op: u32, c: vec3<f32>) -> vec3<f32> {
         case OP_THRESHOLD: {
             let e = enc(c);
             return vec3(select(0.0, 1.0, 0.2126 * e.x + 0.7152 * e.y + 0.0722 * e.z >= u.p0.x));
+        }
+        case OP_SOLARIZE: { // NTMapp
+            let e = enc(c);
+            return dec(min(e + u.p0.x, u.p0.y - e));
+        }
+        case OP_CHANGE_COLOR: { // NTMapp
+            return dec(change_color(enc(c)));
         }
         case OP_POSTERIZE: {
             let n = u.p0.x;
@@ -826,6 +899,48 @@ fn pixel(op: u32, p: vec2<i32>) -> vec4<f32> {
             }
             let res = vec3(enc_to_linear_limiter(out_enc.x), enc_to_linear_limiter(out_enc.y), enc_to_linear_limiter(out_enc.z));
             return vec4(res * a, a);
+        }
+        // ---- NTMapp ----
+        case OP_RADIAL_WIPE: {
+            // tip p0.xy, direction p0.zw, (cos, sin) of half the angle p1.xy, softness, bias p1.zw
+            let d = pc - u.p0.xy;
+            let along = d.x * u.p0.z + d.y * u.p0.w;
+            let across = abs(d.x * u.p0.w - d.y * u.p0.z);
+            let side = across * u.p1.x - along * u.p1.y;
+            let dist = select(sqrt(d.x * d.x + d.y * d.y), abs(side), across * u.p1.y + along * u.p1.x > 0.0);
+            return ld(p) * wiped(select(dist, -dist, side < 0.0), u.p1.z, u.p1.w);
+        }
+        case OP_VENETIAN_BLINDS: {
+            // normal p0.xy, strip width p0.z, how far open p0.w, softness, bias p1.xy
+            let v = (pc.x * u.p0.x + pc.y * u.p0.y) / u.p0.z - u.p0.w * 0.5;
+            let d = abs(v - floor(v + 0.5));
+            return ld(p) * wiped((d - u.p0.w * 0.5) * u.p0.z, u.p1.x, u.p1.y);
+        }
+        case OP_BEVEL_EDGES: {
+            let o = ld(p);
+            if o.a <= 1e-6 {
+                return o;
+            }
+            return vec4(bevel_edges(o.rgb / o.a, pc) * o.a, o.a);
+        }
+        case OP_CAST_SHADOW: {
+            // colour p0.xyz, opacity p0.w, light p1.xy, scale p1.z
+            let q = u.p1.xy + (pc - u.p1.xy) * u.p1.z;
+            let a = sample_bilinear(q.x, q.y).a * u.p0.w;
+            return vec4(u.p0.xyz * a, a);
+        }
+        case OP_PUT_UNDER: {
+            // src: the shadow, aux: the picture; i1.x: the shadow alone
+            let s0 = ld(p);
+            let o = textureLoad(aux, p, 0);
+            return select(o + s0 * (1.0 - o.a), s0, u.i1.x != 0u);
+        }
+        case OP_REMOVE_MATTE: {
+            let o = ld(p);
+            if o.a <= 1e-6 || o.a >= 1.0 {
+                return o;
+            }
+            return vec4(dec((enc(o.rgb / o.a) - u.p0.x * (1.0 - o.a)) / o.a) * o.a, o.a);
         }
         case OP_LUMETRI: {
             let o = ld(p);

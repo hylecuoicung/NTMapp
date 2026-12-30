@@ -426,7 +426,9 @@ pub fn effect_cost_ms(id: &str) -> f64 {
         | "vr_blur"
         | "vr_glow"
         | "vr_denoise"
-        | "vr_sharpen" => 50.0,
+        | "vr_sharpen"
+        // NTMapp
+        | "radial_shadow" => 50.0,
         "vertical_flip" | "horizontal_flip" | "crop" | "timecode" | "black_white" | "extract" | "threshold" | "clip_name" | "strobe" | "mosaic" | "mirror"
         | "simple_text" | "track_matte" => 6.0,
         _ => 20.0,

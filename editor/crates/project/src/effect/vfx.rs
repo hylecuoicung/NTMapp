@@ -40,10 +40,10 @@ pub const LIGHT_IDS: [[&str; 8]; 5] = [
 ];
 const LIGHT_GROUPS: [&str; 5] = ["Light 1", "Light 2", "Light 3", "Light 4", "Light 5"];
 
-fn pct(id: &'static str, label: &'static str, def: f64) -> ParamDef {
+pub(super) fn pct(id: &'static str, label: &'static str, def: f64) -> ParamDef {
     f(id, label, def, 0.0, 100.0, "%")
 }
-fn px(id: &'static str, label: &'static str, def: f64, max: f64, soft: f64) -> ParamDef {
+pub(super) fn px(id: &'static str, label: &'static str, def: f64, max: f64, soft: f64) -> ParamDef {
     fs(id, label, def, (0.0, max), (0.0, soft), "", 1)
 }
 fn layout() -> ParamDef {
@@ -75,6 +75,7 @@ pub fn auto_point(effect: &str, param: &str) -> Option<(f64, f64)> {
         ("four_color_gradient", "p2") => (0.75, 0.25),
         ("four_color_gradient", "p3") => (0.25, 0.75),
         ("four_color_gradient", "p4") => (0.75, 0.75),
+        ("radial_shadow", "light") => (0.25, 0.25), // NTMapp
         _ => return None,
     })
 }
@@ -1254,11 +1255,24 @@ mod tests {
         "Magnify (Legacy)",
         "Mosaic (Legacy)",
         "Noise (Legacy)",
+        "Radial Wipe", // NTMapp
         "Ramp",
         "Replicate",
         "Twirl (Legacy)",
+        "Venetian Blinds", // NTMapp
     ];
 
+    /// NTMapp: what this fork adds to those folders (`effect::extra`; the wipes are in the Legacy bin).
+    const OURS: &[(&str, &str)] = &[
+        ("Color Correction", "Change Color"),
+        ("Keying", "Remove Matte"),
+        ("Perspective", "Bevel Edges"),
+        ("Perspective", "Radial Shadow"),
+        ("Stylize", "Solarize"),
+    ];
+
+    /// Every effect of Premiere 26's Video Effects bin exists in its folder, and nothing else does
+    /// but this fork's own.
     #[test]
     fn premiere_26_video_effects_catalogue() {
         let mut n = 0;
@@ -1273,13 +1287,17 @@ mod tests {
         }
         assert_eq!(n, 94);
         assert_eq!(CATALOGUE.len(), 16);
+        for (folder, name) in OURS {
+            let d = find_effect_by_name(name).unwrap_or_else(|| panic!("missing {name}"));
+            assert_eq!((d.kind, d.category), (EffectKind::Video, &["Video Effects", *folder][..]), "{name}");
+        }
         // nothing else sits in the current folders
         for d in effect_defs().iter().filter(|d| d.kind == EffectKind::Video && d.category.first() == Some(&"Video Effects")) {
             let f = d.category[1];
             if f == "Obsolete" {
                 continue;
             }
-            let listed = CATALOGUE.iter().any(|(cf, names)| *cf == f && names.contains(&d.name));
+            let listed = CATALOGUE.iter().any(|(cf, names)| *cf == f && names.contains(&d.name)) || OURS.contains(&(f, d.name));
             assert!(listed, "{} in {f} is not in Premiere's list", d.name);
         }
         for name in LEGACY_NAMES {
