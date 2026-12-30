@@ -2859,16 +2859,7 @@ fn build() -> Vec<CommandSpec> {
             Ok(Value::Null)
         }),
         cmd!("clip.scaleToFrameSize", "Scale to Frame Size", ["Clip", "Video Options"], None, "{}", has_selection, |s, _| {
-            let sel = s.state.selection.clone();
-            s.edit_sequence("Scale to Frame Size", |q, _, _| {
-                for c in &sel {
-                    if let Some((_, i)) = q.find_item_mut(*c) {
-                        i.scale_to_frame = !i.scale_to_frame;
-                    }
-                }
-                Ok(())
-            })?;
-            Ok(Value::Null)
+            crate::clip_ops::scale_to_frame_size(s)
         }),
         cmd!(
             "clip.audioGain",

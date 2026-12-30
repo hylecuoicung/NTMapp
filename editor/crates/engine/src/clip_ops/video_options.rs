@@ -195,6 +195,45 @@ pub(super) fn set_interpolation(s: &mut Session, p: &Value, m: TimeInterpolation
     Ok(json!({"mode": m.name(), "clips": clips.len()}))
 }
 
+/// Clip ▸ Video Options ▸ Scale to Frame Size on the selection, as a switch.
+///
+/// NTMapp: footage larger than the frame comes in with the Scale that fits it already. The fit of this
+/// switch is on top of Scale, so together they showed 4K footage at half the frame's size; Scale is back
+/// at 100 % then. Any other Scale, or an animated one, was chosen by someone and stays.
+pub(crate) fn scale_to_frame_size(s: &mut Session) -> Result<Value> {
+    let sel = s.state.selection.clone();
+    let q = s.active_sequence().ok_or(EngineError::NoSequence)?;
+    let frame = (f64::from(q.settings.width), f64::from(q.settings.height));
+    let frame_par = q.settings.par;
+    let fits: BTreeMap<ClipId, f64> = sel
+        .iter()
+        .filter_map(|c| {
+            let (w, h) = s.project.conformed_source_size(q.find_item(*c)?.1.item, frame_par)?;
+            Some((*c, (frame.0 / w).min(frame.1 / h) * 100.0))
+        })
+        .collect();
+    s.edit_sequence("Scale to Frame Size", |q, _, _| {
+        for c in &sel {
+            let Some((_, i)) = q.find_item_mut(*c) else { continue };
+            i.scale_to_frame = !i.scale_to_frame;
+            if !i.scale_to_frame {
+                continue;
+            }
+            let Some(m) = i.effect_mut("motion") else { continue };
+            let uniform = m.param("uniform_scale").and_then(|p| p.value.as_bool()) != Some(false);
+            // Set to Frame Size rounds to a tenth of a percent
+            let fitted = |p: &filmcraft_project::Param| {
+                !p.is_animated() && p.value.as_f64().zip(fits.get(c)).is_some_and(|(scale, fit)| (scale - fit).abs() <= 0.05 + 1e-6)
+            };
+            if let Some(scale) = m.param_mut("scale").filter(|p| uniform && fitted(p)) {
+                scale.value = ParamValue::Float(100.0);
+            }
+        }
+        Ok(())
+    })?;
+    Ok(Value::Null)
+}
+
 /// Fit to frame (the whole clip visible) / Fill frame (the frame covered): sets Motion ▸ Scale
 /// and centres the clip.
 pub(super) fn fit_fill(s: &mut Session, p: &Value, fill: bool) -> Result<Value> {

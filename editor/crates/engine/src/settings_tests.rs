@@ -248,6 +248,34 @@ fn an_older_files_scrub_audio_goes_off_once() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// NTMapp: 4K footage comes in fitted to an HD frame; Scale to Frame Size then leaves it filling the
+/// frame, where the two fits together showed it at half that size. A Scale someone chose stays.
+#[test]
+fn scale_to_frame_size_does_not_fit_large_footage_twice() {
+    let dir = tmp_dir("prefs-scale-twice");
+    let mut s = demo();
+    let (w, h) = s.active_sequence().map(|q| (q.settings.width, q.settings.height)).unwrap();
+    let big = import_png(&mut s, &dir, "big.png", w * 2, h * 2);
+    let at = s.active_sequence().unwrap().duration();
+    let r = s.execute("timeline.place", json!({"item": big.0, "track": "V1", "time": at.0})).unwrap();
+    let clip = filmcraft_project::ClipId(r["clips"][0].as_u64().unwrap());
+    // how large the picture shows, as a part of the frame
+    let shown = |s: &Session| {
+        let it = s.active_sequence().unwrap().find_item(clip).unwrap().1;
+        let fit = if it.scale_to_frame { 0.5 } else { 1.0 };
+        it.effect("motion").unwrap().params["scale"].value.as_f64().unwrap() / 100.0 * fit * 2.0
+    };
+    assert_eq!(shown(&s), 1.0);
+    s.execute("timeline.select", json!({"clips": [clip.0]})).unwrap();
+    s.execute("clip.scaleToFrameSize", json!({})).unwrap();
+    assert_eq!(shown(&s), 1.0, "it still fills the frame");
+    s.execute("edit.undo", json!({})).unwrap();
+    s.execute("effects.setParam", json!({"clip": clip.0, "effect": "motion", "param": "scale", "value": 80})).unwrap();
+    s.execute("clip.scaleToFrameSize", json!({})).unwrap();
+    assert_eq!(shown(&s), 0.8, "80 % of the fitted size, as the user set it");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// NTMapp: a file of a version that left large footage at 100 % holds that default ("none").
 #[test]
 fn an_older_files_large_footage_is_fitted_from_now_on() {
