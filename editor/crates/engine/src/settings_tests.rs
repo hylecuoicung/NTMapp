@@ -248,6 +248,31 @@ fn an_older_files_scrub_audio_goes_off_once() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// NTMapp: a file of a version that left large footage at 100 % holds that default ("none").
+#[test]
+fn an_older_files_large_footage_is_fitted_from_now_on() {
+    let dir = tmp_dir("prefs-older-scaling");
+    let path = dir.join("preferences.json");
+    std::fs::write(&path, json!({"version": 3, "media": {"defaultMediaScaling": "none", "enableProxies": true}}).to_string()).unwrap();
+    let mut s = demo();
+    s.start_autosave(crate::autosave::AutosaveConfig::new(&dir)).unwrap();
+    assert!(s.prefs.media.enable_proxies, "the other settings are kept");
+    let (w, h) = s.active_sequence().map(|q| (q.settings.width, q.settings.height)).unwrap();
+    let big = import_png(&mut s, &dir, "big.png", w * 2, h * 2);
+    let at = s.active_sequence().unwrap().duration();
+    let r = s.execute("timeline.place", json!({"item": big.0, "track": "V1", "time": at.0})).unwrap();
+    let clip = filmcraft_project::ClipId(r["clips"][0].as_u64().unwrap());
+    let scale = s.active_sequence().unwrap().find_item(clip).unwrap().1.effect("motion").unwrap().params["scale"].value.as_f64();
+    assert_eq!(scale, Some(50.0), "the whole picture shows in the frame");
+    // what the user picks after that stays, also in the file; and another choice of an older file does too
+    set(&mut s, "media.defaultMediaScaling", json!("none"));
+    s.shutdown();
+    assert_eq!(Preferences::load(&path).media.default_media_scaling, "none");
+    let chosen = Preferences::from_value(json!({"version": 3, "media": {"defaultMediaScaling": "scaleToFrameSize"}}));
+    assert_eq!(chosen.media.default_media_scaling, "scaleToFrameSize");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn v1_preferences_migrate_and_bad_values_are_repaired() {
     let dir = tmp_dir("prefs-migrate");

@@ -776,6 +776,17 @@ pub fn migrate(v: &mut Value) {
         }
         m.insert("version".into(), json!(3));
     }
+    // NTMapp: footage larger than the frame was put in at 100 % by default until it was fitted by
+    // default. As above, a "none" in an older file is mostly that default, and 4K footage goes on
+    // showing only its middle: it is fitted from now on, and stays as the user sets it after that.
+    if ver < 4 {
+        if let Some(media) = m.get_mut("media").and_then(Value::as_object_mut)
+            && media.get("defaultMediaScaling").and_then(Value::as_str) == Some("none")
+        {
+            media.remove("defaultMediaScaling");
+        }
+        m.insert("version".into(), json!(4));
+    }
     // Files from before appearance modes had one Color Theme: keep showing it, as a fixed Dark or
     // Light mode, instead of switching established users to another theme or to Auto.
     if let Some(a) = m.get_mut("appearance").and_then(Value::as_object_mut)
