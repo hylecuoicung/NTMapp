@@ -181,6 +181,26 @@ fn placed_auto_points_resolve_once_the_source_size_is_final() {
     assert_eq!(q, once);
 }
 
+/// NTMapp: a standard effect of an imported clip turns about the middle of the clip's own picture,
+/// also when that is larger than the frame (4K footage in an HD sequence).
+#[test]
+fn a_standard_effects_placed_auto_points_are_in_the_clips_picture() {
+    let (mut p, clip, seq) = demo_project();
+    let (w, h) = p.source_size(clip).unwrap();
+    let rate = p.sequence(seq).unwrap().settings.frame_rate;
+    let mut ti = p.make_track_item(clip, TrackKind::Video, Tick::ZERO, TimeRange::new(Tick::ZERO, Tick(TICKS_PER_SECOND)), rate).unwrap();
+    ti.effects.push(find_effect("mirror").unwrap().instance());
+    let id = ti.id;
+    let q = p.sequence_mut(seq).unwrap();
+    (q.settings.width, q.settings.height) = (w / 2, h / 2);
+    q.video_tracks[0].items.push(ti);
+    let centre = |p: &Project| p.sequence(seq).unwrap().find_item(id).unwrap().1.effect("mirror").unwrap().vec2_at("center", Tick::ZERO);
+    p.resolve_placed_auto_points(|_| true, |_| false);
+    assert!(centre(&p).x.is_nan(), "left to the renderer while the size is not known");
+    p.resolve_placed_auto_points(|_| true, |_| true);
+    assert_eq!(centre(&p), Vec2::new(f64::from(w) / 2.0, f64::from(h) / 2.0));
+}
+
 #[test]
 fn item_at_and_source_time() {
     let (mut p, clip, seq) = demo_project();

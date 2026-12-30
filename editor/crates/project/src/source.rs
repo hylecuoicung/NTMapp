@@ -148,12 +148,12 @@ impl Project {
 
     /// Resolve the "auto" (NaN) points of the clips in the sequences `sequences` selects, for
     /// clips that did not go through a placing command (an interchange import builds them with
-    /// the effect defaults). Points measured in the frame use the sequence's size. `anchor` is
-    /// measured in the clip's source ([`Project::source_size`], a subclip through its parent) and
-    /// is resolved only when `size_is_final` says so for that source item (the media item for a
-    /// subclip); otherwise it stays "auto", which the renderer centres in whatever size the media
-    /// turns out to have. Points that are not NaN are never touched, so this can run again when
-    /// more sizes are known.
+    /// the effect defaults). Points measured in the frame use the sequence's size. `anchor`, and
+    /// (NTMapp) every point of a standard effect, is measured in the clip's source
+    /// ([`Project::source_size`], a subclip through its parent) and is resolved only when
+    /// `size_is_final` says so for that source item (the media item for a subclip); otherwise it
+    /// stays "auto", which the renderer places in whatever size the media turns out to have. Points
+    /// that are not NaN are never touched, so this can run again when more sizes are known.
     pub fn resolve_placed_auto_points(&mut self, sequences: impl Fn(ItemId) -> bool, size_is_final: impl Fn(&ProjectItem) -> bool) {
         let seq_ids: Vec<ItemId> = self.items.values().filter(|i| matches!(i.kind, ItemKind::Sequence(_)) && sequences(i.id)).map(|i| i.id).collect();
         for seq_id in seq_ids {
@@ -173,7 +173,12 @@ impl Project {
             for clip in seq.all_tracks_mut().flat_map(|t| t.items.iter_mut()) {
                 let Some(source) = sources.get(&clip.id) else { continue };
                 for e in &mut clip.effects {
-                    resolve_auto_points_sized(e, frame, *source);
+                    if e.def().is_none_or(|d| d.intrinsic) {
+                        resolve_auto_points_sized(e, frame, *source);
+                    } else if let Some(size) = *source {
+                        // NTMapp: a standard effect runs on the clip's own picture, not in the frame
+                        resolve_auto_points_sized(e, size, *source);
+                    }
                 }
             }
         }
