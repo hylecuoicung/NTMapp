@@ -152,6 +152,10 @@ const NEW_IDS: &[&str] = &[
     "venetian_blinds_effect",
     "bevel_edges",
     "radial_shadow",
+    "difference_matte",
+    "dust_scratches",
+    "rolling_shutter_repair",
+    "equalize",
     "change_color",
     "remove_matte",
 ];

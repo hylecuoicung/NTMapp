@@ -329,6 +329,28 @@ fn dense_flow(pa: &[Gray], pb: &[Gray]) -> Option<Flow> {
     flow
 }
 
+/// NTMapp: how every pixel of one picture moves to the next (Rolling Shutter Repair).
+pub(crate) struct MotionField {
+    flow: Flow,
+    /// Picture pixels per flow pixel.
+    s: f32,
+}
+
+impl MotionField {
+    /// The motion from `a` to `b`; None for pictures of different sizes.
+    pub(crate) fn between(a: &Image, b: &Image) -> Option<Self> {
+        if (a.w, a.h) != (b.w, b.h) {
+            return None;
+        }
+        let s = a.w.div_ceil(WORK_W).max(1);
+        Some(Self { flow: dense_flow(&pyramid(work_luma(a, s)), &pyramid(work_luma(b, s)))?, s: s as f32 })
+    }
+    /// Where the pixel of `a` at (`x`, `y`) has gone, relative to there, in picture pixels.
+    pub(crate) fn at(&self, x: f32, y: f32) -> [f32; 2] {
+        self.flow.sample(x / self.s - 0.5, y / self.s - 0.5).map(|v| v * self.s)
+    }
+}
+
 /// The flow (in the 0 → 1 direction) of the surface seen at each pixel at time `t`, by forward
 /// splatting both flows (see the module docs).
 fn flow_at(a: &Gray, b: &Gray, f01: &Flow, f10: &Flow, t: f32) -> Flow {

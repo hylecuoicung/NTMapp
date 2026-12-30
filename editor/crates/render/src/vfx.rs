@@ -17,6 +17,7 @@ pub use blur::{KERNEL_REACH, bokeh_kernel};
 mod color;
 pub(crate) use color::cdl;
 mod distort;
+mod extra;
 mod immersive;
 mod lights;
 mod stylize;
@@ -56,6 +57,11 @@ pub trait FxEnv: Sync {
     /// Seconds from the clip's start to now.
     fn clip_offset(&self) -> f64;
     fn frame_rate(&self) -> f64;
+    /// NTMapp: timeline seconds from the clip's frame shown now to the next one of its media
+    /// (negative for a reversed clip; not finite for a clip that stands still).
+    fn media_frame_step(&self) -> f64 {
+        1.0 / self.frame_rate()
+    }
     fn media_timecode(&self) -> String;
     /// The sequence time now in `display` (Feet + Frames, Frames, ...); `None` when the host can't
     /// format it, and the burn-in falls back to the sequence timecode.
@@ -105,7 +111,7 @@ fn resize(img: Image, w: usize, h: usize) -> Image {
 
 /// Effects that read other frames (skipped when rendering another frame for one of them).
 pub fn is_temporal(id: &str) -> bool {
-    matches!(id, "posterize_time" | "echo" | "warp_stabilizer" | "auto_reframe")
+    matches!(id, "posterize_time" | "echo" | "warp_stabilizer" | "auto_reframe" | "rolling_shutter_repair")
 }
 
 /// Whether `item` has an enabled Auto Reframe on the sequence's aspect, with no mask. Rendering with
@@ -168,6 +174,11 @@ impl FxEnv for ItemEnv<'_> {
     }
     fn frame_rate(&self) -> f64 {
         self.seq.settings.frame_rate.as_f64()
+    }
+    fn media_frame_step(&self) -> f64 {
+        let rate = self.sources.source(self.item.item).map(|s| s.info().frame_rate().as_f64()).filter(|r| r.is_finite() && *r > 0.0);
+        let step = 1.0 / (rate.unwrap_or_else(|| self.frame_rate()) * self.item.speed.abs());
+        if self.item.reverse { -step } else { step }
     }
     fn media_timecode(&self) -> String {
         let s = &self.seq.settings;
@@ -605,7 +616,7 @@ pub fn apply(img: &mut Image, e: &EffectInstance, cx: &FxCtx) -> bool {
         "simple_text" => text::simple_text(img, e, cx),
         "metadata_burnin" => text::metadata_burnin(img, e, cx),
         id if id.starts_with("vr_") => immersive::apply(img, e, cx),
-        _ => return false,
+        _ => return extra::apply(img, e, cx), // NTMapp
     }
     true
 }

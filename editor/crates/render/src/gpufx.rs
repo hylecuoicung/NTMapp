@@ -399,7 +399,7 @@ fn minifies(m: &Affine, w: usize, h: usize) -> bool {
 }
 
 /// NTMapp: `v` within `lo..=hi`, `lo` for a NaN.
-fn within(v: f32, lo: f32, hi: f32) -> f32 {
+pub(crate) fn within(v: f32, lo: f32, hi: f32) -> f32 {
     v.max(lo).min(hi)
 }
 

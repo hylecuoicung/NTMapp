@@ -113,7 +113,7 @@ pub(crate) fn combine_echoes(layers: &[(Image, f32)], op: u32) -> Image {
 
 // ------------------------------------------------------------------ analysis helpers
 
-fn gray_of(img: &Image) -> Gray {
+pub(super) fn gray_of(img: &Image) -> Gray {
     let px = img.px.par_chunks(4).map(|p| filmcraft_color::linear_to_srgb(luma([p[0], p[1], p[2]]).clamp(0.0, 1.0))).collect();
     Gray::new(img.w, img.h, px)
 }

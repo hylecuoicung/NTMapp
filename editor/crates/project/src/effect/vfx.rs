@@ -1158,6 +1158,7 @@ pub(super) fn apply_badges(v: &mut [EffectDef]) {
                 | "spin"
                 | "wiggle"
                 | "proc_amp"
+                | "difference_matte" // NTMapp
         ) || folder == "Lights & Glows";
         let yuv = matches!(id, "proc_amp" | "lumetri" | "video_limiter" | "black_white" | "alpha_adjust" | "luma_key" | "track_matte");
         let accel = match e.category.first().copied() {
@@ -1264,8 +1265,12 @@ mod tests {
 
     /// NTMapp: what this fork adds to those folders (`effect::extra`; the wipes are in the Legacy bin).
     const OURS: &[(&str, &str)] = &[
+        ("Adjust", "Equalize"),
         ("Color Correction", "Change Color"),
+        ("Distort", "Rolling Shutter Repair"),
+        ("Keying", "Difference Matte"),
         ("Keying", "Remove Matte"),
+        ("Noise & Grain", "Dust & Scratches"),
         ("Perspective", "Bevel Edges"),
         ("Perspective", "Radial Shadow"),
         ("Stylize", "Solarize"),

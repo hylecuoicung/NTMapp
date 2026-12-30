@@ -1,12 +1,13 @@
 //! NTMapp: video effects this fork adds to the catalogue of [`super::vfx`]. They live in their own
-//! file so a merge from upstream leaves them alone. Pixel implementations: `filmcraft_render::gpufx`.
+//! file so a merge from upstream leaves them alone. Pixel implementations: the per-pixel ones are
+//! `filmcraft_render::gpufx` ops, the others are in `filmcraft_render::vfx`'s `extra` module.
 //!
 //! Three of them share their display name with a video transition (Solarize, Radial Wipe, Venetian
 //! Blinds), whose ids are taken: these ids end in `_effect`. Look a transition up with
 //! [`crate::vtransition::find_transition`], never by plain name.
 
-use super::vfx::{LEGACY, pct, px};
-use super::{COLOR_CORR, EffectDef, KEYING, PERSPECTIVE, STYLIZE, ang, b, ch, col, fs, pt, video};
+use super::vfx::{LEGACY, TRACK_CHOICES, pct, px};
+use super::{ADJUST, COLOR_CORR, DISTORT, EffectDef, KEYING, NOISE, PERSPECTIVE, STYLIZE, ang, b, ch, col, fs, pt, video};
 
 /// The definitions, in no particular order (the Effects panel sorts each folder by name).
 pub(super) fn defs() -> Vec<EffectDef> {
@@ -59,6 +60,35 @@ pub(super) fn defs() -> Vec<EffectDef> {
                 b("only", "Shadow Only", false),
             ],
         ),
+        video(
+            "difference_matte",
+            "Difference Matte",
+            KEYING,
+            vec![
+                ch("view", "View", &["Final Output", "Source Only", "Matte Only"], 0),
+                ch("layer", "Difference Layer", TRACK_CHOICES, 0),
+                pct("tolerance", "Matching Tolerance", 15.0),
+                pct("softness", "Matching Softness", 0.0),
+                px("blur", "Blur Before Difference", 0.0, 1000.0, 100.0),
+            ],
+        ),
+        video(
+            "dust_scratches",
+            "Dust & Scratches",
+            NOISE,
+            vec![fs("radius", "Radius", 1.0, (1.0, 100.0), (1.0, 16.0), "", 0), fs("threshold", "Threshold", 0.0, (0.0, 255.0), (0.0, 255.0), "", 0)],
+        ),
+        video(
+            "rolling_shutter_repair",
+            "Rolling Shutter Repair",
+            DISTORT,
+            vec![
+                pct("rate", "Rolling Shutter Rate", 50.0),
+                ch("scan", "Scan Direction", &["Top to Bottom", "Bottom to Top", "Left to Right", "Right to Left"], 0),
+                ch("method", "Method", &["Warp", "Pixel Motion"], 0),
+            ],
+        ),
+        video("equalize", "Equalize", ADJUST, vec![ch("method", "Equalize", &["RGB", "Brightness"], 0), pct("amount", "Amount to Equalize", 100.0)]),
         video(
             "change_color",
             "Change Color",

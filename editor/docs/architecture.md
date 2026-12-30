@@ -334,7 +334,8 @@ file ──► codecs (MP4/MOV, MKV, audio)        demux + decode, GOP-aware see
   (and their legacy aliases), Camera Blur, Sharpen, Unsharp Mask, Crop, Edge Feather, Transform,
   Horizontal / Vertical Flip, Mirror, Offset, Vignette and Video Limiter; and of this fork's own
   effects (`effect::extra`) Solarize, Radial Wipe, Venetian Blinds, Bevel Edges, Radial Shadow,
-  Change Color and Remove Matte. When every enabled effect of a media clip is in
+  Change Color and Remove Matte, while Difference Matte, Dust & Scratches, Equalize and Rolling
+  Shutter Repair (`vfx::extra`) run on the CPU. When every enabled effect of a media clip is in
   that set (unmasked, with finite parameters, and no Transform shrinking the picture below half
   size, which the CPU pre-filters), the plan hands the GPU the clip's source with
   the effects' parameters evaluated at that time: the source is drawn into an `Rgba32Float`
