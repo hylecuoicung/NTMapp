@@ -14,25 +14,28 @@
 //! `Pouf/py-premiere` (MIT) at `726283686e`, each named where it is used. The file is untrusted:
 //! references are followed one step at a time and every list is bounded by the document.
 
+use std::cell::Cell;
 use std::collections::HashMap;
 
 use filmcraft_geom::{Affine, Vec2};
 use filmcraft_interchange::{PremiereClips, Report};
-use filmcraft_project::effect::EffectKind;
+use filmcraft_project::effect::{EffectKind, TRACK_CHOICES};
 use filmcraft_project::mask::{MaskPath, MaskVertex, mask_param_defs};
-use filmcraft_project::{EffectInstance, ItemId, ItemKind, Keyframe, Mask, Param, ParamValue, Project, TrackItem, TrackKind, find_effect};
+use filmcraft_project::{EffectInstance, ItemId, ItemKind, Keyframe, Mask, Param, ParamKind, ParamValue, Project, TrackItem, TrackKind, find_effect};
 use filmcraft_time::Tick;
 use roxmltree::{Document, Node, ParsingOptions};
 
 use crate::prfpset::{
-    Objects, Origin, RawParam, child_text, component_display_name, parse_bool, parse_component, parse_param, resolve_effect, unsupported_name,
+    CHANGES, Objects, Origin, RawParam, child_text, component_display_name, parse_bool, parse_component, parse_param, resolve_effect, unsupported_name,
 };
 
 /// As many nodes as `craft-prproj` accepts.
 const MAX_NODES: u32 = 16_000_000;
-/// The most effects one import puts on its clips, and the most masks on one effect: a small file can
-/// name one component any number of times.
-const MAX_EFFECTS: usize = 100_000;
+/// How much one import reads from its clips, counted in components, their controls, keyframes and mask
+/// points: a small file can name one component any number of times. (16 000 clips with Motion,
+/// Opacity and an effect each come to a quarter of it.)
+const MAX_WORK: usize = 2_000_000;
+/// The most masks on one effect.
 const MAX_MASKS: usize = 64;
 /// The most points one mask path may have.
 const MAX_POINTS: usize = 10_000;
@@ -47,7 +50,7 @@ pub(crate) fn carry(xml: &str, clips: &PremiereClips, project: &mut Project, rep
         report.warn("the effects on the clips could not be read");
         return;
     };
-    let mut source = Source::index(&doc);
+    let source = Source::index(&doc);
     let sequences: Vec<ItemId> = project.items.values().filter(|i| matches!(i.kind, ItemKind::Sequence(_))).map(|i| i.id).collect();
     for id in sequences {
         let Some(sequence) = project.sequence(id) else { continue };
@@ -72,7 +75,7 @@ pub(crate) fn carry(xml: &str, clips: &PremiereClips, project: &mut Project, rep
             }
         }
     }
-    if source.left == 0 {
+    if source.left.get() == 0 {
         report.warn("the project has more effects than can be carried; the last ones were left out");
     }
 }
@@ -86,15 +89,17 @@ struct Source<'a> {
     shared: Objects<'a, 'a>,
     /// Base64 data by its `BinaryHash`: only the first element with a hash holds the data.
     data: HashMap<&'a str, &'a str>,
-    /// How many more effects may be put on clips.
-    left: usize,
+    /// What is left of [`MAX_WORK`].
+    left: Cell<usize>,
 }
 
 fn children<'a>(node: Object<'a>, tag: &'static str) -> impl Iterator<Item = Object<'a>> {
     node.children().filter(move |n| n.has_tag_name(tag))
 }
 
-/// The size of the picture a clip plays, as the clip stores it (`FrameRect`: `0,0,1920,1080`).
+/// The size of the picture a clip plays, as the clip stores it (`FrameRect`: `0,0,1920,1080`). It is a
+/// copy of the media's, or for a graphic template the size it is drawn at (py-premiere, MIT,
+/// `src/py_premiere/models/track.py`), so it comes before what is known of the media.
 fn stored_size(item: Node<'_, '_>) -> Option<Vec2> {
     let text = child_text(item, "FrameRect")?;
     let mut sides = text.split(',').map(|s| s.trim().parse::<f64>().ok());
@@ -108,13 +113,18 @@ fn match_name(component: Node<'_, '_>) -> String {
     child_text(component, "MatchName").or_else(|| child_text(component, "FilterMatchName")).map(|s| s.trim().to_string()).unwrap_or_default()
 }
 
+/// How many keyframes an effect has.
+fn keyframes(effect: &EffectInstance) -> usize {
+    effect.params.values().map(|p| p.keyframes.len()).sum()
+}
+
 fn is_off(component: Node<'_, '_>) -> bool {
     component.descendants().find(|n| n.has_tag_name("Bypass")).and_then(|n| n.text()).is_some_and(parse_bool)
 }
 
 impl<'a> Source<'a> {
     fn index(doc: &'a Document<'a>) -> Self {
-        let mut source = Source { objects: HashMap::new(), shared: HashMap::new(), data: HashMap::new(), left: MAX_EFFECTS };
+        let mut source = Source { objects: HashMap::new(), shared: HashMap::new(), data: HashMap::new(), left: Cell::new(MAX_WORK) };
         for node in doc.root_element().children() {
             if let Some(id) = node.attribute("ObjectID") {
                 source.objects.insert(id, node);
@@ -145,10 +155,18 @@ impl<'a> Source<'a> {
         }
     }
 
+    /// Take `work` from what is left; whether it was enough.
+    fn spend(&self, work: usize) -> bool {
+        let left = self.left.get().saturating_sub(work);
+        self.left.set(left);
+        left > 0
+    }
+
     /// The components of a chain, in the order they are applied.
     fn chain(&self, chain: Option<Object<'a>>) -> Vec<Object<'a>> {
         let Some(chain) = chain else { return Vec::new() };
-        chain.descendants().filter(|n| n.has_tag_name("Component")).filter_map(|c| self.object(c)).collect()
+        let components = chain.descendants().filter(|n| n.has_tag_name("Component")).filter_map(|c| self.object(c));
+        components.take_while(|c| self.spend(1 + c.descendants().filter(|n| n.has_tag_name("Param")).count())).collect()
     }
 
     /// The controls of a component with their places in it.
@@ -166,13 +184,17 @@ impl<'a> Source<'a> {
     }
 
     /// Everything a video clip carries.
-    fn picture(&mut self, item: Object<'a>, clip: &mut TrackItem, frame: Vec2, size: Vec2, report: &mut Report) {
+    fn picture(&self, item: Object<'a>, clip: &mut TrackItem, frame: Vec2, size: Vec2, report: &mut Report) {
         let played = self.referred(item, "SubClip").and_then(|sub| self.referred(sub, "Clip"));
         if let Some(played) = played {
             // seen on a master clip in `70_scale_to_frame.prproj`; a clip placed from it is a copy
             clip.scale_to_frame |= child_text(played, "ScaleToFramePolicy").is_some_and(|s| s.trim() == "1");
             if played.descendants().any(|n| n.has_tag_name("TimeRemapping")) {
                 report.warn("the speed changes inside a clip (time remapping) were left out: it plays at one speed");
+            }
+            // py-premiere (MIT) names the switch; what its in and out points then count from is not known
+            if played.descendants().any(|n| n.has_tag_name("PlayBackwards") && n.text().is_some_and(parse_bool)) {
+                report.warn("a clip that plays backwards came playing forwards: turn on Reverse Speed in its Speed/Duration and check its part of the footage");
             }
         }
         // Lumetri came with the clip, in the order of the chain
@@ -182,11 +204,14 @@ impl<'a> Source<'a> {
         let master = self.referred(item, "SubClip").and_then(|sub| self.referred(sub, "MasterClip")).and_then(|m| self.referred(m, "VideoComponentChain"));
         let owned = item.descendants().find(|n| n.has_tag_name("ComponentOwner")).and_then(|n| self.referred(n, "Components"));
         let mut crop = None;
-        for component in self.chain(master).into_iter().chain(self.chain(owned)) {
+        let (master, owned) = (self.chain(master), self.chain(owned));
+        for (component, on_master) in master.into_iter().map(|c| (c, true)).chain(owned.into_iter().map(|c| (c, false))) {
             let name = match_name(component);
             match name.strip_prefix("AE.").unwrap_or(&name) {
                 "ADBE Motion" => crop = self.motion(component, clip, frame, size, report),
                 "ADBE Opacity" => self.opacity(component, clip, size, report),
+                // `craft-prproj` reads, and names in the report, only the clip's own
+                "ADBE Lumetri" if on_master => {}
                 "ADBE Lumetri" => {
                     if let Some(mut effect) = graded.pop() {
                         self.mask(component, "Lumetri Color", &mut effect, size, report);
@@ -212,7 +237,7 @@ impl<'a> Source<'a> {
     }
 
     /// What a sound clip carries beside its levels.
-    fn sound(&mut self, item: Object<'a>, clip: &mut TrackItem, report: &mut Report) {
+    fn sound(&self, item: Object<'a>, clip: &mut TrackItem, report: &mut Report) {
         let owned = item.descendants().find(|n| n.has_tag_name("ComponentOwner")).and_then(|n| self.referred(n, "Components"));
         for component in self.chain(owned) {
             let name = match_name(component);
@@ -223,7 +248,7 @@ impl<'a> Source<'a> {
     }
 
     /// An effect that a user has put on the clip.
-    fn effect(&mut self, component: Object<'a>, name: &str, clip: &mut TrackItem, kind: EffectKind, size: Vec2, report: &mut Report) {
+    fn effect(&self, component: Object<'a>, name: &str, clip: &mut TrackItem, kind: EffectKind, size: Vec2, report: &mut Report) {
         let display = component_display_name(component).unwrap_or_default();
         let shown = if display.is_empty() { unsupported_name(name, "") } else { display.clone() };
         let found = resolve_effect(name, &display, &[kind]).filter(|id| find_effect(id).is_some_and(|d| !d.intrinsic));
@@ -232,12 +257,16 @@ impl<'a> Source<'a> {
             report.warn(format!("effect {} has no counterpart here and was left out", unsupported_name(name, &display)));
             return;
         };
-        if self.left == 0 {
+        if !self.spend(keyframes(&effect)) {
             return;
         }
-        self.left -= 1;
         for control in dropped {
             report.info(format!("effect {shown}: its setting \"{control}\" has no counterpart here and was left out"));
+        }
+        // How a project numbers the tracks is not known: none is better than the wrong one.
+        for def in effect.def().into_iter().flat_map(|d| &d.params).filter(|p| p.kind == ParamKind::Choice(TRACK_CHOICES)) {
+            effect.params.insert(def.id.to_string(), Param::new(def.default.clone()));
+            report.warn(format!("effect {shown}: choose its track again (\"{}\" in Effect Controls)", def.label));
         }
         if effect.effect == "warp_stabilizer" {
             report.info(format!("effect {shown}: press Stabilize in Effect Controls to analyse the clip here"));
@@ -294,7 +323,13 @@ impl<'a> Source<'a> {
     /// Opacity with its blend mode and masks.
     fn opacity(&self, component: Object<'a>, clip: &mut TrackItem, size: Vec2, report: &mut Report) {
         let origin = Origin { time: 0, size, clip: true };
-        let Ok((mut effect, _)) = parse_component("opacity", "AE.ADBE Opacity", component, origin, &self.objects) else { return };
+        let Ok((mut effect, dropped)) = parse_component("opacity", "AE.ADBE Opacity", component, origin, &self.objects) else { return };
+        if !self.spend(keyframes(&effect)) {
+            return;
+        }
+        if dropped.iter().any(|control| control.ends_with(CHANGES)) {
+            report.warn("a blend mode that changes over time keeps its first one");
+        }
         self.mask(component, "Opacity", &mut effect, size, report);
         if let Some(own) = clip.effect_mut("opacity") {
             *own = effect;
@@ -364,6 +399,9 @@ impl<'a> Source<'a> {
                 _ => {}
             }
         }
+        if !self.spend(path.vertices.len() * (1 + place.times().len())) {
+            return Err(());
+        }
         out.path = place.apply(&path);
         Ok(Some(out))
     }
@@ -388,12 +426,18 @@ impl Place {
         path.transformed(&Affine::motion(position, scale, number(&self.rotation, 0.0), anchor))
     }
 
-    /// The shape where it is put, with a keyframe at each time the placing has one.
-    fn apply(&self, path: &MaskPath) -> Param {
+    /// The keyframes of the placing, one for each time that has any.
+    fn times(&self) -> Vec<(Tick, &Keyframe)> {
         let all = [&self.position, &self.anchor, &self.rotation, &self.width, &self.height];
         let mut keys: Vec<(Tick, &Keyframe)> = all.into_iter().flatten().flat_map(|p| p.keyframes.iter().map(|k| (k.time, k))).collect();
         keys.sort_by_key(|(time, _)| *time);
         keys.dedup_by_key(|(time, _)| *time);
+        keys
+    }
+
+    /// The shape where it is put, with a keyframe at each time the placing has one.
+    fn apply(&self, path: &MaskPath) -> Param {
+        let keys = self.times();
         let first = keys.first().map_or(Tick::ZERO, |(time, _)| *time);
         let mut out = Param::new(ParamValue::Path(self.at(path, first)));
         out.keyframes = keys.into_iter().map(|(time, k)| Keyframe { value: ParamValue::Path(self.at(path, time)), ..k.clone() }).collect();

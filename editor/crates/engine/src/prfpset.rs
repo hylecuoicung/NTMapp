@@ -463,6 +463,10 @@ pub(crate) fn unsupported_name(match_name: &str, display: &str) -> String {
 
 // ---------------------------------------------------------------- components
 
+/// NTMapp: what follows the name of a control in the list of what was left out when only its changes
+/// over time were.
+pub(crate) const CHANGES: &str = " (its keyframes)";
+
 /// Parse a Premiere component node into a FilmCraft `EffectInstance`.
 pub(crate) fn parse_component<'a, 'input>(
     effect_id: &str,
@@ -518,6 +522,10 @@ pub(crate) fn parse_component<'a, 'input>(
             continue;
         }
         if let Some(value) = parse_param(pdef, effect_id, raw.id, &raw, origin) {
+            // NTMapp: a switch or a list, which can have keyframes there and none here
+            if raw.is_animated() && value.keyframes.is_empty() {
+                dropped.push(label() + CHANGES);
+            }
             instance.params.insert(target.to_string(), value);
         } else {
             dropped.push(label());

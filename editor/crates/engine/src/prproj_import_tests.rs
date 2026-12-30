@@ -295,6 +295,53 @@ fn an_effects_mask_covers_the_same_part_of_the_picture() {
 }
 
 #[test]
+fn a_masked_grade_keeps_its_mask_and_place_when_the_source_clip_is_graded_too() {
+    let subs = r#"<SubComponents><SubComponent Index="0" ObjectRef="mask"/></SubComponents>"#;
+    let grade = |id: &str, saturation: &str, more: &str| component(id, "AE.ADBE Lumetri", "Lumetri Color", &[(20, "Saturation", still(saturation))], more);
+    let blur = component("vc-0", "AE.ADBE Gaussian Blur 2", "Gaussian Blur", &[(1, "Blurriness", still("10."))], "");
+    let source = format!(
+        r#"<MasterClip ObjectUID="mc"><VideoComponentChains><VideoComponentChain Index="0" ObjectRef="mch"/></VideoComponentChains></MasterClip><VideoComponentChain ObjectID="mch"><ComponentChain><Components><Component Index="0" ObjectRef="mg"/></Components></ComponentChain></VideoComponentChain>{}</PremiereData>"#,
+        grade("mg", "150.", "")
+    );
+    let xml = project_with_effects(&[blur, grade("vc-1", "0.", subs) + &mask("mask", 2)], &[], FRAME)
+        .replace(r#"<Clip ObjectRef="vc"/>"#, r#"<Clip ObjectRef="vc"/><MasterClip ObjectURef="mc"/>"#)
+        .replace("</PremiereData>", &source);
+    let (v, _, report) = imported_clips("prproj-grades", &xml);
+    let own: Vec<_> = v.effects.iter().filter(|e| e.def().is_some_and(|d| !d.intrinsic)).map(|e| (e.effect.as_str(), e.masks.len())).collect();
+    assert_eq!(own, [("gaussian_blur", 0), ("lumetri", 1)], "{report}");
+    assert!(report.contains("Lumetri"), "the source clip's own grade is named as missing: {report}");
+}
+
+#[test]
+fn what_an_effect_loses_on_the_way_is_said() {
+    let t = TICKS_PER_SECOND;
+    let keyed = |from: &str, to: &str| format!("{}<Keyframes>0,{from},4,0,0,0,0,0;{t},{to},4,0,0,0,0,0;</Keyframes>", still(from));
+    let video = [
+        component("vc-0", "AE.ADBE Opacity", "Opacity", &[(2, "Blend Mode", keyed("18", "22"))], ""),
+        component("vc-1", "AE.ADBE Invert", "Invert", &[(1, "Channel", keyed("0", "3"))], ""),
+        component("vc-2", "AE.ADBE Track Matte Key", "Track Matte Key", &[(1, "Matte", still("2"))], ""),
+    ];
+    let xml =
+        project_with_effects(&video, &[], FRAME).replace("<PlaybackSpeed>1</PlaybackSpeed></VideoClip>", "<PlayBackwards>true</PlayBackwards></VideoClip>");
+    let (v, _, report) = imported_clips("prproj-losses", &xml);
+    assert!(report.contains("blend mode that changes") && report.contains("Channel"), "changes that cannot be kept: {report}");
+    let matte = v.effect("track_matte").unwrap();
+    assert!(matte.def().unwrap().params.iter().all(|p| matte.params[p.id].value == p.default), "no track is better than a wrong one");
+    assert!(report.contains("choose its track") && report.contains("backwards"), "{report}");
+}
+
+#[test]
+fn a_small_file_cannot_make_a_huge_project() {
+    let keys: String = (0..40_000).map(|i| format!("{},1.,0,0,0,0,0,0;", i * 1000)).collect();
+    let blur = component("vc-0", "AE.ADBE Gaussian Blur 2", "Blur", &[(1, "Blurriness", format!("{}<Keyframes>{keys}</Keyframes>", still("0.")))], "");
+    let again = r#"<Component ObjectRef="vc-0"/>"#.repeat(500);
+    let xml = project_with_effects(&[blur], &[], FRAME).replace(r#"<Component Index="0" ObjectRef="vc-0"/>"#, &again);
+    let (v, _, report) = imported_clips("prproj-huge", &xml);
+    let carried = v.effects.iter().filter(|e| e.effect == "gaussian_blur").count();
+    assert!(carried > 0 && carried < 500 && report.contains("more effects than can be carried"), "{carried}: {report}");
+}
+
+#[test]
 fn a_sound_effect_takes_only_the_settings_whose_unit_is_known() {
     let gain = "<UpperBound>5.6234130859375</UpperBound><UnitsString>dB</UnitsString>";
     let sound = component("ac-0", "Internal Bass Stereo", "Bass", &[(1, "Boost", format!("{}{gain}", still("2."))), (2, "Bypass", still("false"))], "")
