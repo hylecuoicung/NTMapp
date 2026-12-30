@@ -1,0 +1,38 @@
+# NTMapp: the manifest of craft-libs' crates/prproj with the keys it inherits from its workspace
+# written out, and craft-timeline at the revision the editor's workspace pins (which the editor
+# replaces with its own copy). See README.md for the patches this copy carries.
+[package]
+name = "craft-prproj"
+description = "Reader for Premiere project files (.prproj): bins, project items, sequences, tracks, clips, markers and effect parameters, with exact times."
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+rust-version = "1.95"
+repository = "https://github.com/storytold/craft-libs"
+publish = false
+autotests = false
+
+[lib]
+# The crate's own tests are not here (they need craft-libs' development crates); the editor's tests
+# cover the patches.
+test = false
+doctest = false
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+cognitive_complexity = "deny"
+too_many_arguments = "deny"
+wildcard_imports = "deny"
+dbg_macro = "warn"
+todo = "warn"
+
+[dependencies]
+base64 = "0.23"
+craft-timeline = { git = "https://github.com/storytold/craft-libs", rev = "96d844229469f2d40ee567162f3179991e3bcd5c" }
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+roxmltree = "0.21"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"

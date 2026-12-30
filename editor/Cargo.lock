@@ -2364,7 +2364,6 @@ dependencies = [
 [[package]]
 name = "craft-prproj"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=96d844229469f2d40ee567162f3179991e3bcd5c#96d844229469f2d40ee567162f3179991e3bcd5c"
 dependencies = [
  "base64 0.23.1",
  "craft-timeline",

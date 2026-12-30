@@ -363,11 +363,7 @@ pub fn import_with(bytes: &[u8], format: Format, opts: &ImportOptions) -> Result
         return Ok((imported, report));
     }
     if format == Format::Prproj {
-        // gzip or plain XML: `craft-prproj` takes the bytes as they are on disk.
-        let mut report = Report::default();
-        let mut imported = timeline_model::import_prproj(bytes, opts, &mut report)?;
-        finish_import(&mut imported, &mut report)?;
-        return Ok((imported, report));
+        return import_premiere(bytes, opts).map(|(imported, _, report)| (imported, report));
     }
     let text = decode_text(bytes);
     let mut report = Report::default();
@@ -382,6 +378,25 @@ pub fn import_with(bytes: &[u8], format: Format, opts: &ImportOptions) -> Result
     let mut imported = imported;
     finish_import(&mut imported, &mut report)?;
     Ok((imported, report))
+}
+
+/// NTMapp: the clips of an imported Premiere Pro project, each with its `ObjectID` in the document.
+pub type PremiereClips = HashMap<filmcraft_project::ClipId, String>;
+
+/// NTMapp: [`import_with`] of a Premiere Pro project, with the object each clip is in the document
+/// ([`premiere_xml_of`]). The clips come without Motion, Opacity and the effects the shared reader
+/// does not know, and the report does not name those: the engine reads them.
+pub fn import_premiere(bytes: &[u8], opts: &ImportOptions) -> Result<(Imported, PremiereClips, Report)> {
+    // gzip or plain XML: `craft-prproj` takes the bytes as they are on disk.
+    let mut report = Report::default();
+    let (mut imported, clips) = timeline_model::import_prproj(bytes, opts, &mut report)?;
+    finish_import(&mut imported, &mut report)?;
+    Ok((imported, clips, report))
+}
+
+/// NTMapp: the project XML in the bytes of a Premiere Pro project.
+pub fn premiere_xml_of(bytes: &[u8]) -> Result<String> {
+    timeline_model::prproj_xml(bytes)
 }
 
 /// The last step of every import ([`import_with`], [`aaf::import`], [`omf::import`]): bound what

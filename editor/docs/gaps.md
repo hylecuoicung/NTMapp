@@ -58,9 +58,11 @@ platforms** G4, G9, G17; **performance** G16; **ecosystem** G11; **measurement**
   `craft-prproj`: sequences, bins, media, subclips, clips with speed and links, nested sequences,
   transitions, markers with their colours, Motion, audio levels and basic Color Grading. What an
   import leaves out, it reports.
+  NTMapp: also Opacity with its blend mode, Scale to Frame Size, and the effects of a clip that have
+  a counterpart, with their settings, keyframes and masks (`crates/engine/src/prproj_effects.rs`).
   A folder import leaves Premiere projects out, so a job's auto-saves don't all import.
-- **Missing:** File ▸ Open; captions, graphics' layers, Opacity and blend modes, and effects
-  `craft-prproj` doesn't read; saving a `.prproj` ("Selection as Premiere Project"); measurement
+- **Missing:** File ▸ Open; captions, graphics' layers, time remapping, masks whose shape changes,
+  effects without a counterpart; saving a `.prproj` ("Selection as Premiere Project"); measurement
   against real projects (G6).
 - **Impact:** the beta bar requires opening the target's main format; every switching editor's
   existing work is behind this.

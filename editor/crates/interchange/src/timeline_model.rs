@@ -986,7 +986,8 @@ fn into_film(imported: craft_timeline::Imported, report: &mut crate::Report) -> 
 }
 
 /// Read a Premiere Pro project (gzip or plain XML bytes) with `craft-prproj` into FilmCraft's model.
-pub(crate) fn import_prproj(bytes: &[u8], opts: &crate::ImportOptions, report: &mut crate::Report) -> crate::Result<crate::Imported> {
+/// NTMapp: with the object each clip is in the document ([`crate::PremiereClips`]).
+pub(crate) fn import_prproj(bytes: &[u8], opts: &crate::ImportOptions, report: &mut crate::Report) -> crate::Result<(crate::Imported, crate::PremiereClips)> {
     let catalog = FilmCatalog;
     let shared_opts =
         craft_timeline::ImportOptions { base_dir: opts.base_dir.as_deref(), name: opts.name.as_deref(), catalog: &catalog, namespace: "filmcraft" };
@@ -997,7 +998,30 @@ pub(crate) fn import_prproj(bytes: &[u8], opts: &crate::ImportOptions, report: &
         craft_prproj::Error::Parse { format, message } => crate::Error::Parse { format, message },
         craft_prproj::Error::Empty => crate::Error::Empty,
     })?;
-    into_film(imported, report)
+    let clips = premiere_clips(&imported.project);
+    Ok((into_film(imported, report)?, clips))
+}
+
+/// NTMapp: each clip of a `craft-prproj` import, by the id [`from_track_item`] keeps, and its object in the document.
+fn premiere_clips(project: &shared::Project) -> crate::PremiereClips {
+    let sequences = project.items.values().filter_map(|item| match &item.kind {
+        shared::ItemKind::Sequence(seq) => Some(seq),
+        _ => None,
+    });
+    let clips = sequences.flat_map(|seq| seq.video_tracks.iter().chain(&seq.audio_tracks)).flat_map(|track| &track.items);
+    clips
+        .filter_map(|clip| {
+            let ext: serde_json::Value = serde_json::from_str(clip.ext.as_deref()?).ok()?;
+            Some((film::ClipId(clip.id.0), ext.pointer("/prproj/object")?.as_str()?.to_string()))
+        })
+        .collect()
+}
+
+/// NTMapp: the XML of a Premiere Pro project, plain or gzip, as text.
+pub(crate) fn prproj_xml(bytes: &[u8]) -> crate::Result<String> {
+    let parse = |message| crate::Error::parse(crate::Format::Prproj, message);
+    let xml = craft_prproj::expand(bytes).map_err(|e| parse(e.to_string()))?;
+    String::from_utf8(xml.into_owned()).map_err(|e| parse(e.to_string()))
 }
 
 /// Write `seq` with a shared timeline writer, after noting the marker details it cannot keep.

@@ -144,6 +144,13 @@ pub(crate) fn read(s: &Session, path: &str, bytes: &[u8], format: Format, fps: O
             }
             (fragment, report)
         }
+        // NTMapp: with the effects of the clips, which the shared reader leaves to us
+        Format::Prproj => {
+            let failed = |e: filmcraft_interchange::Error| EngineError::Other(format!("{path}: {e}"));
+            let (mut fragment, clips, mut report) = filmcraft_interchange::import_premiere(bytes, &opts).map_err(failed)?;
+            crate::prproj_effects::carry(&filmcraft_interchange::premiere_xml_of(bytes).map_err(failed)?, &clips, &mut fragment.project, &mut report);
+            (fragment, report)
+        }
         _ => {
             let read = |opts: &ImportOptions| filmcraft_interchange::import_with(bytes, format, opts).map_err(|e| EngineError::Other(format!("{path}: {e}")));
             let first = read(&opts)?;

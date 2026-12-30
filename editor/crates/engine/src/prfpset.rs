@@ -24,7 +24,7 @@
 use std::collections::{HashMap, HashSet};
 
 use filmcraft_geom::Vec2;
-use filmcraft_project::effect::{LIGHT_IDS, find_effect_by_name};
+use filmcraft_project::effect::{EffectKind, LIGHT_IDS};
 use filmcraft_project::graphic::is_layer_id;
 use filmcraft_project::{EffectInstance, Interpolation, Keyframe, Param, ParamDef, ParamKind, ParamValue, find_effect};
 use filmcraft_time::{TICKS_PER_SECOND, Tick};
@@ -76,7 +76,26 @@ impl PrfpsetImport {
     }
 }
 
-type Objects<'a, 'input> = HashMap<&'input str, Node<'a, 'input>>;
+pub(crate) type Objects<'a, 'input> = HashMap<&'input str, Node<'a, 'input>>;
+
+/// NTMapp: what the times and points of a component are counted from: a preset's in point and the
+/// frame it was made for, or a clip's media and picture (`prproj_effects.rs`).
+#[derive(Clone, Copy)]
+pub(crate) struct Origin {
+    /// The media tick a keyframe's time is relative to.
+    pub time: i64,
+    /// The picture a point's 0..1 coordinates span, in pixels.
+    pub size: Vec2,
+    /// A component of a clip in a project rather than of a preset. Its points are always 0..1, and
+    /// a sound control is taken only when its stored range tells which unit it is in.
+    pub clip: bool,
+}
+
+impl Origin {
+    fn preset(anchor_in: i64) -> Self {
+        Origin { time: anchor_in, size: Vec2::new(1920.0, 1080.0), clip: false }
+    }
+}
 
 /// Parse a Premiere `.prfpset` XML document.
 pub fn parse_prfpset(text: &str) -> Result<PrfpsetImport, String> {
@@ -378,7 +397,7 @@ fn parse_item<'a, 'input>(
         if match_name.is_empty() && display.is_empty() {
             continue;
         }
-        let Some(effect_id) = resolve_effect(match_name, &display) else {
+        let Some(effect_id) = resolve_effect(match_name, &display, &[EffectKind::Video, EffectKind::Audio]) else {
             unsupported.push(unsupported_name(match_name, &display));
             continue;
         };
@@ -386,7 +405,7 @@ fn parse_item<'a, 'input>(
             unsupported.push(unsupported_name(match_name, &display));
             continue;
         };
-        match parse_component(effect_id, match_name, component, anchor_in, objects) {
+        match parse_component(effect_id, match_name, component, Origin::preset(anchor_in), objects) {
             Ok((instance, missing)) => {
                 dropped.extend(missing);
                 effects.push(instance);
@@ -425,12 +444,12 @@ fn parse_item<'a, 'input>(
 }
 
 /// Extract the human-readable display name from a component node.
-fn component_display_name(component: Node<'_, '_>) -> Option<String> {
+pub(crate) fn component_display_name(component: Node<'_, '_>) -> Option<String> {
     component.descendants().find(|n| n.tag_name().name() == "DisplayName").and_then(|n| n.text()).map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
 }
 
 /// Format a descriptive name for an unsupported effect for warnings and logs.
-fn unsupported_name(match_name: &str, display: &str) -> String {
+pub(crate) fn unsupported_name(match_name: &str, display: &str) -> String {
     match (display.trim(), match_name.trim()) {
         ("", "") => "unknown effect".into(),
         ("", m) => m.into(),
@@ -445,11 +464,11 @@ fn unsupported_name(match_name: &str, display: &str) -> String {
 // ---------------------------------------------------------------- components
 
 /// Parse a Premiere component node into a FilmCraft `EffectInstance`.
-fn parse_component<'a, 'input>(
+pub(crate) fn parse_component<'a, 'input>(
     effect_id: &str,
     match_name: &str,
     component: Node<'a, 'input>,
-    anchor_in: i64,
+    origin: Origin,
     objects: &Objects<'a, 'input>,
 ) -> Result<(EffectInstance, Vec<String>), String> {
     let def = find_effect(effect_id).ok_or_else(|| effect_id.to_string())?;
@@ -480,6 +499,10 @@ fn parse_component<'a, 'input>(
         if is_adbe && matches!(param_by_premiere_id(effect_id, raw.id), Some("")) {
             continue;
         }
+        // NTMapp: the same for the newer Gaussian Blur, which numbers its controls differently
+        if match_name == NEWER_GAUSSIAN_BLUR && raw.is_neutral_in_newer_blur() {
+            continue;
+        }
         let label = || if raw.name.trim().is_empty() { format!("parameter {}", raw.id) } else { raw.name.trim().to_string() };
         let Some(target) = resolve_param(def, effect_id, match_name, raw.id, index, &raw.name, &used) else {
             dropped.push(label());
@@ -490,7 +513,11 @@ fn parse_component<'a, 'input>(
             dropped.push(label());
             continue;
         };
-        if let Some(value) = parse_param(pdef, effect_id, raw.id, &raw, anchor_in) {
+        if origin.clip && !raw.has_the_unit_of(pdef) {
+            dropped.push(label());
+            continue;
+        }
+        if let Some(value) = parse_param(pdef, effect_id, raw.id, &raw, origin) {
             instance.params.insert(target.to_string(), value);
         } else {
             dropped.push(label());
@@ -499,38 +526,120 @@ fn parse_component<'a, 'input>(
     Ok((instance, dropped))
 }
 
-struct RawParam {
-    id: i32,
-    name: String,
+pub(crate) struct RawParam {
+    pub(crate) id: i32,
+    pub(crate) name: String,
     current: Option<String>,
     start: Option<String>,
     keyframes: Option<String>,
+    /// NTMapp: every keyframe holds its value (`DiscontinuousInterpolate`).
+    hold: bool,
+    /// NTMapp: the range and unit stored with the control, and whether it is one of a sound effect.
+    lower: Option<f64>,
+    upper: Option<f64>,
+    units: String,
+    sound: bool,
 }
+
+/// NTMapp: `ParameterControlType` of what is stored among an effect's controls and is none: the start
+/// and the end of a group, and what the panel does not show (seen in the samples of py-premiere,
+/// MIT, `26_effect_mask.prproj`).
+const NOT_A_CONTROL: [&str; 3] = ["11", "12", "16"];
 
 impl RawParam {
     /// Read raw parameter attributes and keyframe strings from an XML node.
-    fn read(node: Node<'_, '_>) -> Option<Self> {
+    pub(crate) fn read(node: Node<'_, '_>) -> Option<Self> {
+        let number = |tag| child_text(node, tag).and_then(|s| parse_f64(&s));
+        let kind = child_text(node, "ParameterControlType");
+        if kind.is_some_and(|k| NOT_A_CONTROL.contains(&k.trim())) || child_text(node, "Name").is_some_and(|n| n.starts_with("_ ")) {
+            return None;
+        }
         Some(RawParam {
             id: child_text(node, "ParameterID").and_then(|s| parse_i64(&s)).and_then(|n| i32::try_from(n).ok()).unwrap_or(-1),
             name: child_text(node, "Name").unwrap_or_default(),
             current: child_text(node, "CurrentValue"),
             start: child_text(node, "StartKeyframe"),
             keyframes: child_text(node, "Keyframes"),
+            hold: child_text(node, "DiscontinuousInterpolate").is_some_and(|s| parse_bool(&s)),
+            lower: number("LowerBound"),
+            upper: number("UpperBound"),
+            units: child_text(node, "UnitsString").map(|s| s.trim().to_string()).unwrap_or_default(),
+            sound: node.tag_name().name().starts_with("Audio"),
         })
     }
 
+    /// NTMapp: whether the control changes over time.
+    pub(crate) fn is_animated(&self) -> bool {
+        self.keyframes.as_deref().is_some_and(|k| !k.trim().is_empty())
+    }
+
+    /// NTMapp: whether this control is a gain (1 is 0 dB) that is shown in dB.
+    fn is_gain(&self) -> bool {
+        self.sound && self.units.eq_ignore_ascii_case("dB") && self.lower.unwrap_or(0.0) == 0.0 && self.upper.is_some_and(|u| u > 0.0 && u <= 100.0)
+    }
+
+    /// NTMapp: a stored number in the unit of `pdef`: a gain in dB, and a percentage that is stored as
+    /// a fraction or in 255 parts.
+    fn in_unit_of(&self, pdef: &ParamDef, value: f64) -> f64 {
+        let ParamKind::Float { max, unit, .. } = &pdef.kind else { return value };
+        if self.is_gain() && *unit == "dB" {
+            return if value > 0.0 { 20.0 * value.log10() } else { f64::MIN };
+        }
+        match self.upper {
+            Some(upper) if unit.trim() == "%" && *max == 100.0 && (upper == 1.0 || upper == 255.0) => value * 100.0 / upper,
+            _ => value,
+        }
+    }
+
+    /// NTMapp: whether the stored numbers of a sound control are in the unit of `pdef`, which only
+    /// its range and unit can tell. A picture control is stored as it is shown.
+    fn has_the_unit_of(&self, pdef: &ParamDef) -> bool {
+        if !self.sound {
+            return true;
+        }
+        match &pdef.kind {
+            ParamKind::Bool => true,
+            ParamKind::Float { min, max, unit, .. } => {
+                let near = |a: f64, b: f64| (a - b).abs() <= (max - min).abs() * 0.01;
+                (self.is_gain() && *unit == "dB")
+                    || self.upper.is_some_and(|u| near(u, *max) && near(self.lower.unwrap_or(0.0), *min))
+                    || (!self.units.is_empty() && !self.is_gain() && self.units.eq_ignore_ascii_case(unit.trim()))
+            }
+            _ => false,
+        }
+    }
+
+    /// NTMapp: the newer Gaussian Blur's controls that the older one has not, at the value that
+    /// leaves the picture as the older one does. `Thickness` counts only without `Uniform Blur`.
+    fn is_neutral_in_newer_blur(&self) -> bool {
+        let value = self.static_value();
+        !self.is_animated()
+            && match self.id {
+                2 | 6 => value.and_then(parse_f64) == Some(0.0),
+                5 => value.is_some_and(parse_bool),
+                4 | 8 | 8041 => true,
+                _ => false,
+            }
+    }
+
     /// Return the static parameter value string, preferring the start keyframe sentinel.
-    fn static_value(&self) -> Option<&str> {
+    pub(crate) fn static_value(&self) -> Option<&str> {
         self.start.as_deref().and_then(start_keyframe_value).or_else(|| self.current.as_deref().map(str::trim).filter(|s| !s.is_empty()))
     }
 }
 
 // ---------------------------------------------------------------- effect mapping
 
-/// Resolve a Premiere match name or display name to a FilmCraft effect ID.
-fn resolve_effect(match_name: &str, display: &str) -> Option<&'static str> {
+/// NTMapp: the match name of the Gaussian Blur that Premiere 25 and later put on a clip (seen in
+/// py-premiere's `26_effect_mask.prproj`).
+const NEWER_GAUSSIAN_BLUR: &str = "AE.Impact_Blur_FX";
+
+/// Resolve a Premiere match name or display name to a FilmCraft effect ID. NTMapp: of the kinds
+/// given, because an effect and a transition can have the same name.
+pub(crate) fn resolve_effect(match_name: &str, display: &str, kinds: &[EffectKind]) -> Option<&'static str> {
+    let wanted = |d: &&'static filmcraft_project::EffectDef| !is_layer_id(d.id) && kinds.contains(&d.kind);
     if let Some(id) = explicit_effect(match_name)
-        && let Some(def) = find_effect(id).filter(|d| !is_layer_id(d.id))
+        && let Some(def) = find_effect(id).filter(wanted)
     {
         return Some(def.id);
     }
@@ -539,16 +648,16 @@ fn resolve_effect(match_name: &str, display: &str) -> Option<&'static str> {
         if candidate.is_empty() {
             continue;
         }
-        if let Some(def) = find_effect(candidate).or_else(|| find_effect_by_name(candidate))
-            && !is_layer_id(def.id)
-        {
+        let defs = || filmcraft_project::effect_defs().iter().filter(wanted);
+        let named = |d: &&'static filmcraft_project::EffectDef| d.id.eq_ignore_ascii_case(candidate) || d.name.eq_ignore_ascii_case(candidate);
+        if let Some(def) = find_effect(candidate).filter(wanted).or_else(|| defs().find(named)) {
             return Some(def.id);
         }
         let key = normalize_effect_name(candidate);
         if key.is_empty() {
             continue;
         }
-        if let Some(def) = filmcraft_project::effect_defs().iter().find(|def| !is_layer_id(def.id) && loose_effect_eq(&key, &normalize_effect_name(def.name))) {
+        if let Some(def) = defs().find(|def| loose_effect_eq(&key, &normalize_effect_name(def.name))) {
             return Some(def.id);
         }
     }
@@ -565,7 +674,7 @@ fn explicit_effect(match_name: &str) -> Option<&'static str> {
         "ae.adbe timeremap" | "ae.adbe time remapping" => "time_remap",
         "ae.adbe geometry2" | "ae.adbe geometry" => "transform",
         "ae.adbe aecrop" => "crop",
-        "ae.adbe fast blur" | "ae.adbe fastblur" => "gaussian_blur",
+        "ae.adbe fast blur" | "ae.adbe fastblur" | "ae.impact_blur_fx" => "gaussian_blur",
         "ae.adbe motion blur" => "directional_blur",
         "ae.adbe lightingeffect" => "lighting_effects",
         "ae.adbe linear wipe" => "linear_wipe_legacy",
@@ -686,6 +795,10 @@ fn resolve_param(
             return Some(target);
         }
     }
+    // NTMapp: its Amount is the older one's Blurriness, whatever language its name is in
+    if match_name == NEWER_GAUSSIAN_BLUR {
+        return (id == 3).then_some("blurriness");
+    }
     let key = compact(name);
     if !key.is_empty() {
         if let Some(p) = def.params.iter().find(|p| !used.contains(p.id) && (compact(p.label) == key || compact(p.id) == key)) {
@@ -713,6 +826,18 @@ fn resolve_param(
 /// Stable Premiere parameter ids, for effects whose ids are known. `""` means "known, ignore".
 fn param_by_premiere_id(effect_id: &str, id: i32) -> Option<&'static str> {
     let target = match effect_id {
+        // NTMapp: as craft-prproj reads 1, 2 and 5, the rest from py-premiere's `05_features.prproj`
+        "motion" => match id {
+            1 => "position",
+            2 => "scale",
+            3 => "scale_width",
+            4 => "uniform_scale",
+            5 => "rotation",
+            6 => "anchor",
+            7 => "anti_flicker",
+            8..=11 => "", // its own crop: FilmCraft's Motion has none
+            _ => return None,
+        },
         "transform" => match id {
             1 => "anchor",
             2 => "position",
@@ -990,9 +1115,16 @@ fn param_synonyms(effect_id: &str, key: &str) -> Vec<&'static str> {
 // ---------------------------------------------------------------- values
 
 /// Parse and convert a raw parameter into a typed FilmCraft `Param`.
-fn parse_param(pdef: &ParamDef, effect_id: &str, premiere_id: i32, raw: &RawParam, anchor_in: i64) -> Option<Param> {
+pub(crate) fn parse_param(pdef: &ParamDef, effect_id: &str, premiere_id: i32, raw: &RawParam, origin: Origin) -> Option<Param> {
+    let anchor_in = origin.time;
     let static_text = raw.static_value();
-    let raw_keys = raw.keyframes.as_deref().map(raw_keyframes).unwrap_or_default();
+    let mut raw_keys = raw.keyframes.as_deref().map(raw_keyframes).unwrap_or_default();
+    settle_easing(&mut raw_keys, raw.hold);
+    let convert_float = |effect_id: &str, premiere_id: i32, value: f64| {
+        let converted = convert_float(effect_id, premiere_id, value);
+        if converted == value { raw.in_unit_of(pdef, value) } else { converted }
+    };
+    let parse_point = |text: &str| parse_point(text, origin);
     match &pdef.kind {
         ParamKind::Float { min, max, .. } => {
             let base = static_text.and_then(parse_f64).unwrap_or_else(|| pdef.default.as_f64().unwrap_or(0.0));
@@ -1071,7 +1203,8 @@ fn parse_param(pdef: &ParamDef, effect_id: &str, premiere_id: i32, raw: &RawPara
         }
         ParamKind::Choice(options) => {
             let base = static_text.and_then(parse_f64).unwrap_or_else(|| pdef.default.as_f64().unwrap_or(0.0));
-            let mut choice = choice_index(effect_id, pdef.id, base);
+            // NTMapp: a list that is stored counted from 1 says so with its lower bound
+            let mut choice = choice_index(effect_id, pdef.id, base - raw.lower.unwrap_or(0.0));
             if options.is_empty() || choice as usize >= options.len() {
                 choice = 0;
             }
@@ -1116,13 +1249,16 @@ fn choice_index(effect_id: &str, param: &str, value: f64) -> u32 {
         return 0;
     }
     let n = value as u32;
-    // Premiere's opacity blend-mode enum numbers Normal as 18; the rest of the list is not
-    // guaranteed to match FilmCraft's, so only the common default is translated.
-    if effect_id == "opacity" && param == "blend" && n == 18 {
-        return 0;
+    if effect_id == "opacity" && param == "blend" {
+        return OPACITY_BLEND_MODES.get(n as usize).copied().unwrap_or(0);
     }
     n
 }
+
+/// NTMapp: the place in `BLEND_MODES` of each number the Opacity component's second parameter can
+/// have. Read off py-premiere's `81_blend_modes.prproj` (MIT), whose 27 clips carry the 27 modes in
+/// the order of the list; the third parameter is the row in that list.
+const OPACITY_BLEND_MODES: [u32; 27] = [25, 4, 9, 2, 6, 19, 1, 20, 14, 18, 23, 7, 11, 5, 10, 16, 26, 3, 0, 12, 17, 24, 8, 13, 15, 21, 22];
 
 /// Clamp a floating-point value to the specified range, handling non-finite numbers.
 fn clamp_float(v: f64, min: f64, max: f64) -> f64 {
@@ -1138,6 +1274,51 @@ struct RawKey {
     interp: Interpolation,
     in_influence: f64,
     out_influence: f64,
+    /// NTMapp: how fast the value changes at the key, in its units per second, before and after it.
+    in_slope: Option<f64>,
+    out_slope: Option<f64>,
+}
+
+impl RawKey {
+    /// NTMapp: how fast the value changes from here to `next` on average, in units per second.
+    fn mean_slope(&self, next: &RawKey) -> Option<f64> {
+        let seconds = (next.time as f64 - self.time as f64) / TICKS_PER_SECOND as f64;
+        let change = match (self.value.split_once(':'), next.value.split_once(':')) {
+            (Some((ax, ay)), Some((bx, by))) => (parse_f64(bx)? - parse_f64(ax)?).hypot(parse_f64(by)? - parse_f64(ay)?),
+            _ => parse_f64(&next.value)? - parse_f64(&self.value)?,
+        };
+        (seconds > 0.0).then_some(change / seconds)
+    }
+}
+
+/// NTMapp: FilmCraft's Bezier keyframes always come to rest at the key. A stored one says how fast
+/// the value passes it, which is as often the speed of a straight line: such a side is not eased.
+fn settle_easing(keys: &mut [RawKey], hold: bool) {
+    // which sides of each key slow down: before it, after it
+    let rests = |slope: Option<f64>, mean: Option<f64>| match (slope, mean) {
+        (Some(slope), Some(mean)) if mean != 0.0 => slope.abs() < mean.abs() * 0.5,
+        _ => true,
+    };
+    let sides: Vec<(bool, bool)> = (0..keys.len())
+        .map(|i| {
+            let before = i.checked_sub(1).and_then(|p| keys.get(p)).and_then(|p| p.mean_slope(keys.get(i)?));
+            let after = keys.get(i).zip(keys.get(i + 1)).and_then(|(k, n)| k.mean_slope(n));
+            keys.get(i).map_or((true, true), |k| (rests(k.in_slope, before), rests(k.out_slope, after)))
+        })
+        .collect();
+    for (key, (before, after)) in keys.iter_mut().zip(sides) {
+        if hold {
+            key.interp = Interpolation::Hold;
+        } else if key.interp == Interpolation::Bezier && (key.in_slope.is_some() || key.out_slope.is_some()) {
+            key.interp = match (before, after) {
+                // eases both of its own sides, and leaves the next key's to that key
+                (true, true) => Interpolation::AutoBezier,
+                (true, false) => Interpolation::EaseIn,
+                (false, true) => Interpolation::EaseOut,
+                (false, false) => Interpolation::Linear,
+            };
+        }
+    }
 }
 
 /// Parse raw semicolon/comma delimited keyframe text into structured keys.
@@ -1162,6 +1343,8 @@ fn raw_keyframes(text: &str) -> Vec<RawKey> {
             interp: parse_interp(parts.get(2).copied()),
             in_influence: parts.get(5).and_then(|s| s.trim().parse::<f64>().ok()).filter(|v| v.is_finite()).unwrap_or(1.0 / 3.0),
             out_influence: parts.get(7).and_then(|s| s.trim().parse::<f64>().ok()).filter(|v| v.is_finite()).unwrap_or(1.0 / 3.0),
+            in_slope: parts.get(4).and_then(|s| parse_f64(s)),
+            out_slope: parts.get(6).and_then(|s| parse_f64(s)),
         });
     }
     out
@@ -1178,7 +1361,7 @@ fn relative_time(time: i64, anchor_in: i64) -> i64 {
 }
 
 /// Parse a 2D point string into a Vec2 in pixel space.
-fn parse_point(text: &str) -> Option<Vec2> {
+fn parse_point(text: &str, origin: Origin) -> Option<Vec2> {
     let raw = text.trim();
     if raw.is_empty() {
         return None;
@@ -1190,7 +1373,11 @@ fn parse_point(text: &str) -> Option<Vec2> {
         return None;
     }
     // Premiere stores geometry as normalised 0..1 coordinates. A few effects already use pixels.
-    if (-2.0..=2.0).contains(&x) && (-2.0..=2.0).contains(&y) { Some(Vec2::new(x * 1920.0, y * 1080.0)) } else { Some(Vec2::new(x, y)) }
+    if origin.clip || ((-2.0..=2.0).contains(&x) && (-2.0..=2.0).contains(&y)) {
+        Some(Vec2::new(x * origin.size.x, y * origin.size.y))
+    } else {
+        Some(Vec2::new(x, y))
+    }
 }
 
 /// Parse a Premiere 64-bit color integer into RGBA float components.
@@ -1211,7 +1398,7 @@ fn parse_color(text: &str) -> Option<[f32; 4]> {
 }
 
 /// Parse a boolean string from common textual representations.
-fn parse_bool(text: &str) -> bool {
+pub(crate) fn parse_bool(text: &str) -> bool {
     matches!(text.trim().to_ascii_lowercase().as_str(), "true" | "1" | "yes")
 }
 
@@ -1232,12 +1419,16 @@ fn parse_usize(text: &str) -> Option<usize> {
 }
 
 /// Map Premiere keyframe interpolation codes to FilmCraft `Interpolation` enum.
+///
+/// NTMapp: 4 is Hold and 5 Bezier, as Premiere's published scripting guide numbers them
+/// (`setInterpolationTypeAtKey`) and py-premiere's `09_keyframes.prproj` stores them. 1 to 3 are the
+/// older one-sided eases.
 fn parse_interp(code: Option<&str>) -> Interpolation {
     match code.map(str::trim) {
-        Some("0") => Interpolation::Linear,
-        Some("1") => Interpolation::Hold,
-        Some("4") => Interpolation::ContinuousBezier,
-        Some("5") => Interpolation::Bezier,
+        Some("1") => Interpolation::EaseIn,
+        Some("2") => Interpolation::EaseOut,
+        Some("4") => Interpolation::Hold,
+        Some("3" | "5") => Interpolation::Bezier,
         Some("7") => Interpolation::AutoBezier,
         _ => Interpolation::Linear,
     }
@@ -1246,7 +1437,7 @@ fn parse_interp(code: Option<&str>) -> Interpolation {
 // ---------------------------------------------------------------- helpers
 
 /// Extract trimmed text from a child element matching the given tag.
-fn child_text(node: Node<'_, '_>, tag: &str) -> Option<String> {
+pub(crate) fn child_text(node: Node<'_, '_>, tag: &str) -> Option<String> {
     node.children().find(|n| n.tag_name().name() == tag).and_then(|n| n.text()).map(|s| s.to_string())
 }
 
