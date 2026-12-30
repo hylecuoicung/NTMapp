@@ -656,6 +656,11 @@ impl shared::Catalog for FilmCatalog {
     fn effect_by_name(&self, name: &str) -> Option<shared::EffectDef> {
         film::effect::find_effect_by_name(name).and_then(Self::convert)
     }
+    fn transition_by_name(&self, name: &str, kind: shared::EffectKind) -> Option<shared::EffectDef> {
+        // NTMapp: by kind, since "Mosaic" or "Radial Wipe" also name effects
+        let kind = if kind == shared::EffectKind::AudioTransition { film::EffectKind::AudioTransition } else { film::EffectKind::VideoTransition };
+        film::vtransition::find_transition(name, kind).and_then(Self::convert)
+    }
     fn generator_by_name(&self, name: &str) -> Option<shared::Generator> {
         let scene = filmcraft_media::DemoScene::ALL.iter().find(|scene| scene.file_name().eq_ignore_ascii_case(name))?;
         to_generator(&filmcraft_media::Generator::Demo(*scene)).ok()

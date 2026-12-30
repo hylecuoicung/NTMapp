@@ -908,6 +908,11 @@ pub trait Catalog {
     fn effect(&self, id: &str) -> Option<EffectDef>;
     /// The effect a document names (its [`EffectDef::name`], or a name the application also answers to).
     fn effect_by_name(&self, name: &str) -> Option<EffectDef>;
+    /// NTMapp: the transition of `kind` a document names. An application whose effects and transitions
+    /// share names ("Radial Wipe") answers for the transition here.
+    fn transition_by_name(&self, name: &str, kind: EffectKind) -> Option<EffectDef> {
+        self.effect_by_name(name).filter(|d| d.kind == kind)
+    }
     /// The fixed effects a new clip on a track of `kind` starts with.
     fn intrinsic(&self, kind: TrackKind) -> Vec<EffectInstance>;
     /// A generator a document names, when it is one of the application's own.

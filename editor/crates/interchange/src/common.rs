@@ -7,7 +7,7 @@ use filmcraft_color::ColorInfo;
 use filmcraft_media::{AudioStreamInfo, Generator, MediaInfo, MediaKind, VideoStreamInfo};
 use filmcraft_project::{
     BinId, ClipId, EffectInstance, EffectKind, Interpretation, ItemId, ItemKind, Label, MediaClip, MediaRef, Param, Project, Sequence, SequenceSettings, Track,
-    TrackId, TrackItem, TrackKind, effect, effect::find_effect_by_name, find_effect,
+    TrackId, TrackItem, TrackKind, effect, find_effect,
 };
 use filmcraft_time::{FrameRate, Tick};
 
@@ -749,7 +749,8 @@ pub(crate) fn transition_effect(name: &str, audio: bool, report: &mut Report) ->
         return d.instance();
     }
     let want = if audio { EffectKind::AudioTransition } else { EffectKind::VideoTransition };
-    if let Some(d) = find_effect_by_name(name.trim()).filter(|d| d.kind == want) {
+    // NTMapp: by kind, since "Mosaic" or "Radial Wipe" also name effects
+    if let Some(d) = filmcraft_project::vtransition::find_transition(name, want) {
         return d.instance();
     }
     let fallback = if audio { "constant_power" } else { "cross_dissolve" };

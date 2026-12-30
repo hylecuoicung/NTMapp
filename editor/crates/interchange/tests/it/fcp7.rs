@@ -337,6 +337,26 @@ fn rich_project() -> (Project, filmcraft_project::ItemId) {
     (p, s)
 }
 
+/// NTMapp: a transition whose name an effect has too ("Mosaic", "Radial Wipe") comes back as itself,
+/// not as the Cross Dissolve an unknown name becomes, in every format that names transitions.
+#[test]
+fn transitions_named_like_an_effect_come_back() {
+    let r = FrameRate::FPS_25;
+    for id in ["mosaic_transition", "radial_wipe", "solarize", "venetian_blinds"] {
+        for format in [Format::Fcp7Xml, Format::Fcpxml, Format::Otio] {
+            let mut p = Project::new("P");
+            let a = media(&mut p, "/m/a.mov", true, false, r);
+            let s = sequence(&mut p, "Main", r, false);
+            let v1 = clip(&mut p, s, TrackKind::Video, 0, a, 0..60, 20);
+            let v2 = clip(&mut p, s, TrackKind::Video, 0, a, 60..120, 200);
+            transition(&mut p, s, (TrackKind::Video, 0), id, (Some(v1), Some(v2)), 50..70, TransitionAlign::CenterAtCut);
+            let (imp, text, rep) = roundtrip(&p, s, format, &ExportOptions::default());
+            let back: Vec<_> = imp.project.items.values().filter_map(|i| i.as_sequence()).flat_map(|q| &q.video_tracks).flat_map(|t| &t.transitions).collect();
+            assert_eq!(back.iter().map(|t| t.effect.effect.as_str()).collect::<Vec<_>>(), [id], "{format:?}: {rep}\n{text}");
+        }
+    }
+}
+
 #[test]
 fn rich_roundtrip() {
     let (p, s) = rich_project();
