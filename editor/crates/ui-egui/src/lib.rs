@@ -91,6 +91,7 @@ pub mod scope_worker;
 pub mod scrub;
 pub mod sequence_tabs;
 mod shuttle;
+mod slow_frames;
 pub mod source_playback;
 pub mod state;
 #[cfg(not(target_arch = "wasm32"))]

@@ -446,17 +446,31 @@ impl FilmcraftApp {
         }
         self.logic_theme(ctx);
         let (now, dt) = self.logic_clock(ctx);
-        panels::meters::step(self, ctx, dt);
-        panels::voiceover::step(self);
+        // NTMapp: the steps are timed for the record of slow frames.
+        {
+            let _part = crate::slow_frames::part("meters and voice-over");
+            panels::meters::step(self, ctx, dt);
+            panels::voiceover::step(self);
+        }
         self.theme.sync();
         appearance::save_accepted(self);
-        self.drain_control(ctx);
+        {
+            let _part = crate::slow_frames::part("control channel");
+            self.drain_control(ctx);
+        }
         // NTMapp: before the fired commands run, so the keys a clicked control gives up run with them.
         self.clicked_keys(ctx);
-        self.handle_shortcuts(ctx);
-        self.logic_background(ctx, now);
+        {
+            let _part = crate::slow_frames::part("commands");
+            self.handle_shortcuts(ctx);
+        }
+        {
+            let _part = crate::slow_frames::part("background work");
+            self.logic_background(ctx, now);
+        }
         self.logic_session_events();
         self.logic_os_requests(ctx);
+        let _part = crate::slow_frames::part("playback and jobs");
         self.advance_playback(ctx);
         // Help's example plays in its private monitor while that shows in Source.
         if panels::script::with_example_monitor(self, |preview| preview.advance_source_playback(ctx)).is_none() {
@@ -489,6 +503,7 @@ impl FilmcraftApp {
             // only): what it clicks or types is an agent's or a script's. Later passes of the same frame get no new
             // input, so they keep the first pass's answer.
             self.synthetic_pass = self.control_input_only || craft::ui::runtime::windows::WindowHost::of(&ctx).injected_pass();
+            let _part = crate::slow_frames::part("settings and project follow-up");
             // Setup and fresh-input handling happen where `RawInput::events` are available. Pass 1+
             // has no new events and must not re-run a click, shortcut or drop.
             self.apply_prefs(&ctx);
@@ -504,7 +519,11 @@ impl FilmcraftApp {
         }
         // A panic in one panel must not close the app (losing unsaved work) or leave a blank
         // window: catch it, keep the session, and say what happened.
-        if let Err(payload) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.frame(ui))) {
+        let drawn = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _part = crate::slow_frames::part("shell and panels");
+            self.frame(ui);
+        }));
+        if let Err(payload) = drawn {
             // the hook's record of a panic, else the payload of an unwind that did not panic (`injected_fault`)
             let raised = payload.downcast_ref::<String>().cloned();
             self.ui_error = Some(craft::platform::logs::crash::take_last().or(raised).unwrap_or_else(|| "unknown error".into()));
@@ -552,6 +571,9 @@ impl eframe::App for FilmcraftApp {
     /// Under `--control-input-only` the runtime drops the window system's input
     /// (`WindowInput::Dropped`).
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        // NTMapp: a frame begins here; one that was never drawn (only its logic ran) ends first.
+        crate::slow_frames::begin();
+        let _stage = crate::slow_frames::stage("input");
         crate::framework::before_input(ctx, self);
         self.native_window_focused = Some(raw_input.focused);
         crate::framework::restore_dropped_paste_press(ctx, raw_input);
@@ -566,6 +588,7 @@ impl eframe::App for FilmcraftApp {
 
     /// Eframe's hidden logic callback: run the logic pass. The root window's close path runs last.
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        let _stage = crate::slow_frames::stage("logic");
         self.logic_inner(ctx);
         crate::framework::close_path(ctx, self);
     }
@@ -589,10 +612,18 @@ impl eframe::App for FilmcraftApp {
     /// Eframe's UI entry: hand the runtime the root's native window, draw `ui_inner`, then show the file panels the
     /// pass asked for.
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        // NTMapp: a frame that keeps the window waiting is written to the log with what took its time.
+        let stage = crate::slow_frames::stage("ui");
+        crate::slow_frames::note_before(frame.info().cpu_usage);
         #[cfg(not(target_arch = "wasm32"))]
         crate::framework::before_ui(&ui.ctx().clone(), frame);
         self.ui_inner(ui, frame);
         #[cfg(not(target_arch = "wasm32"))]
         self.pump_file_panels(ui.ctx(), frame);
+        drop(stage);
+        // A pass whose picture is thrown away is followed by another one of the same frame.
+        if !ui.ctx().will_discard() {
+            crate::slow_frames::end_frame(self, ui.ctx());
+        }
     }
 }

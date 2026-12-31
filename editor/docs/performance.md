@@ -4,6 +4,23 @@
 and `.md` (options and sections: [testing.md](testing.md) §5). Agents read live counters with
 `perf.stats` ([control-protocol.md](control-protocol.md)).
 
+## Slow frames in the log (this fork)
+
+A frame of the window in which the app's own code runs for 150 ms or longer, or one that began that late
+although the frame before had asked for it at once, writes one line to the log (`<data folder>/Logs`):
+
+```text
+slow frame: the app ran 2140 ms, it began 3 ms after the frame before had asked for it, the frame before took 2150 ms with its painting: ui 2139 ms, shell and panels 2130 ms, dock 2125 ms, window "Program" 2004 ms, Timeline 80 ms, logic 1 ms | edit screen; main window 1536x824 scale 1.25 maximized focused; ordinary window Program 640x360 scale 1 normal; 1.25 pixels a point; monitors drawn on the GPU
+```
+
+The parts overlap (a panel runs inside the dock, the dock inside the UI pass), and each is given the
+whole time it ran: the frame's stages (`input`, `logic`, `ui`), the steps of the logic, the dock or
+the screen shown in its place, every panel by its title, and every window of a floated panel by its
+title, with its painting and its wait for a frame (`crates/ui-egui/src/slow_frames.rs`). After the
+bar the line says how the app stood. Lines are at least two seconds apart and a run writes 200 of
+them at most; `perf.stats` counts every slow frame in `ui.slowFrames` and keeps the last line in
+`ui.lastSlowFrame`. A machine that is slow where no test machine is says so in its own log.
+
 ## Interactive builds and redraw work
 
 For interactive editing, build with `cargo build --release -p filmcraft` (speech-to-text included) and

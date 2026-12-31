@@ -227,7 +227,11 @@ pub fn before_input(ctx: &Context, app: &mut FilmcraftApp) {
             }
             Err(error) => app.ui.status = error.to_string(),
         }
-        menus::refresh_command_states(app);
+        {
+            // NTMapp: timed for the record of slow frames.
+            let _part = crate::slow_frames::part("command states");
+            menus::refresh_command_states(app);
+        }
         let commands = commands.states(&app.command_states).overrides(app.session.shortcuts.overrides_for_current()).paste_reads_clipboard(true);
         let mut root = appearance::app_root_env(app, &system).scale(Scale::new(ctx.zoom_factor()));
         if let Some(theme) = app.theme.theme(root.theme_id()) {

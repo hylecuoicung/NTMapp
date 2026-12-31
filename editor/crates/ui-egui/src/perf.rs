@@ -57,7 +57,9 @@ pub fn stats(app: &FilmcraftApp) -> Value {
         "projectRevision": app.session.render_revision(),
         "playheadFrame": app.session.active_sequence().map(|q| q.settings.frame_rate.frame_at(app.session.playhead())),
     });
-    v["ui"] = json!({"fps": app.fps, "frameMs": if app.fps > 0.0 { 1000.0 / app.fps as f64 } else { 0.0 }});
+    // NTMapp: the frames that kept the window waiting, as the log has them (`slow_frames`)
+    let (slow_frames, last_slow_frame) = crate::slow_frames::seen();
+    v["ui"] = json!({"fps": app.fps, "frameMs": if app.fps > 0.0 { 1000.0 / app.fps as f64 } else { 0.0 }, "slowFrames": slow_frames, "lastSlowFrame": last_slow_frame});
     v["process"] = json!({"cpuS": crate::frames::process_cpu_time().map(|d| d.as_secs_f64())});
     v
 }

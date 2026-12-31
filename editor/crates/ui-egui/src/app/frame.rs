@@ -149,6 +149,13 @@ impl FilmcraftApp {
                 let mut dropped = Vec::new();
                 let _ = DropVeil::new(tl!("Import").to_string()).positional().show_with_files(ui, |ui, files| {
                     dropped = files.map(|files| files.files.clone()).unwrap_or_default();
+                    // NTMapp: timed for the record of slow frames.
+                    let _part = crate::slow_frames::part(match app.ui.mode {
+                        state::Mode::Edit => "dock",
+                        state::Mode::Home => "home screen",
+                        state::Mode::Import => "import screen",
+                        state::Mode::Export => "export screen",
+                    });
                     match app.ui.mode {
                         state::Mode::Edit => app.dock_area(ui, rect),
                         state::Mode::Home => panels::home::show(app, ui),
@@ -162,6 +169,7 @@ impl FilmcraftApp {
         self.ui.fullscreen_program = shown.screen_mode == ScreenMode::FullScreen;
         panels::keyboard::apply_pending_monitor_fullscreen(self, &ctx);
 
+        let overlays = crate::slow_frames::part("notices and dialogs");
         let notices = NoticeCenter::new().show(ui);
         crate::graphics_notice::ends(self, &ctx, &notices.ends);
         crate::notices::ends(self, &ctx, &notices.ends);
@@ -170,6 +178,7 @@ impl FilmcraftApp {
         // after the panels, so a Cancel pressed in this pass wins over a download finishing in it
         panels::speech_model::poll(self, &ctx);
         updates_ui::show(self, ui);
+        drop(overlays);
 
         if cancel_job && let Some(job) = &job {
             // Go through the command so a Warp Stabilizer analysis also sees its stop flag; a bare

@@ -37,6 +37,41 @@ pub(crate) struct ViewportOpen<'a> {
     pub moved_by_app: bool,
 }
 
+// NTMapp: what the windows shown lately took, for an app's record of slow frames.
+thread_local! {
+    static WINDOW_TIMES: std::cell::RefCell<Vec<WindowTime>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// The windows noted and not yet taken are no more than this, where no app takes them.
+const WINDOW_TIMES_KEPT: usize = 64;
+
+/// NTMapp: what showing one window took in a frame: its pass, its painting and the wait for its frame together.
+#[derive(Clone, Debug, PartialEq)]
+pub struct WindowTime {
+    /// The window's title.
+    pub title: String,
+    /// The app's state hides the window: a palette under a dialog or a popup, or while the main window is minimized.
+    pub hidden: bool,
+    /// How long the window took.
+    pub took: web_time::Duration,
+}
+
+/// Notes what showing the window `title` took.
+fn note_window_time(title: &str, hidden: bool, took: web_time::Duration) {
+    WINDOW_TIMES.with(|times| {
+        if let Ok(mut times) = times.try_borrow_mut()
+            && times.len() < WINDOW_TIMES_KEPT
+        {
+            times.push(WindowTime { title: title.to_owned(), hidden, took });
+        }
+    });
+}
+
+/// NTMapp: the windows shown since the last call, with what each took.
+pub fn take_window_times() -> Vec<WindowTime> {
+    WINDOW_TIMES.with(|times| times.try_borrow_mut().map(|mut times| std::mem::take(&mut *times)).unwrap_or_default())
+}
+
 /// Opens the OS viewport of a mount and runs `body` once for each pass it gets: with the saved placement, the OS
 /// close request turned into a request to the container, and the placement saved after the pass.
 ///
@@ -146,6 +181,8 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
         app_id: &app,
         x11_type: x11_window_type(spec.kind),
     };
+    // NTMapp: timed for an app's record of slow frames ([`take_window_times`]).
+    let started = web_time::Instant::now();
     let ran = viewports::show_immediate(ctx, viewport, &opens, |ui| {
         let ctx = ui.ctx().clone();
         let facts = viewports::current(&ctx);
@@ -168,6 +205,7 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
             record_placement(&ctx, viewport, key, &at_known(&ctx, viewport, viewports::current(&ctx)));
         }
     });
+    note_window_time(open.title, hidden, started.elapsed());
     if ran.is_none() {
         // The window did not open: it is not shown, and its container is asked to close, so the app neither waits for
         // it nor asks again every frame.
