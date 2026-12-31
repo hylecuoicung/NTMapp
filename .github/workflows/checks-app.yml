@@ -211,3 +211,5 @@ jobs:
         run: |
           cargo test --locked -p winit --lib drop_handler
           cargo test --locked -p epaint --test patches
+          # the copy of egui-wgpu is the editor's alone
+          if [ "${{ inputs.app }}" = editor ]; then cargo test --locked -p egui-wgpu --test patches; fi
