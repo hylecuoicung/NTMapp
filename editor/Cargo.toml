@@ -189,7 +189,9 @@ epaint = { path = "../vendor/epaint" }
 epaint_default_fonts = { git = "https://github.com/storytold/egui.git", rev = "c4550042e06a4bb43b2c453464b21e247e295dff" }
 egui = { git = "https://github.com/storytold/egui.git", rev = "c4550042e06a4bb43b2c453464b21e247e295dff" }
 egui-winit = { git = "https://github.com/storytold/egui.git", rev = "c4550042e06a4bb43b2c453464b21e247e295dff" }
-egui-wgpu = { git = "https://github.com/storytold/egui.git", rev = "c4550042e06a4bb43b2c453464b21e247e295dff" }
+# NTMapp: a copy with one fix; vendor/egui-wgpu/README.md says when it goes. eframe takes egui-wgpu from its own
+# repository, so the second [patch] below puts the copy in there too.
+egui-wgpu = { path = "vendor/egui-wgpu" }
 egui_glow = { git = "https://github.com/storytold/egui.git", rev = "c4550042e06a4bb43b2c453464b21e247e295dff" }
 egui_extras = { git = "https://github.com/storytold/egui.git", rev = "c4550042e06a4bb43b2c453464b21e247e295dff" }
 egui_kittest = { git = "https://github.com/storytold/egui.git", rev = "c4550042e06a4bb43b2c453464b21e247e295dff" }
@@ -218,6 +220,7 @@ winit = { path = "../vendor/winit" }
 
 [patch."https://github.com/storytold/egui.git"]
 epaint = { path = "../vendor/epaint" }
+egui-wgpu = { path = "vendor/egui-wgpu" }
 
 # NTMapp: single craft-libs crates with fixes from newer revisions; the README.md of each folder lists them and
 # says when it goes.
