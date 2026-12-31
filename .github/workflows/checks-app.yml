@@ -120,6 +120,11 @@ jobs:
           path: ${{ runner.temp }}/tests.tar.zst
           retention-days: 1
           compression-level: 0
+      # the copy of egui-wgpu is no member of the workspace, so the archive above has none of its tests; they are plain
+      # logic and run here in every check, not only in the Windows job
+      - name: Test the copy of egui-wgpu
+        if: ${{ !cancelled() && inputs.app == 'editor' }}
+        run: cargo test --locked -p egui-wgpu --test patches
 
   test:
     needs: build
