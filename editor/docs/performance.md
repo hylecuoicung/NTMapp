@@ -21,6 +21,22 @@ bar the line says how the app stood. Lines are at least two seconds apart and a 
 them at most; `perf.stats` counts every slow frame in `ui.slowFrames` and keeps the last line in
 `ui.lastSlowFrame`. A machine that is slow where no test machine is says so in its own log.
 
+## Windows that take no frame (this fork)
+
+Every panel in a window of its own is drawn in every frame of the app, and before it is drawn its
+window is asked for the next frame to draw into. On Windows that can wait for up to a second per
+window, when the window's swap chain takes no frames, and the whole frame waits with it. The copy of
+egui-wgpu in `vendor/egui-wgpu` therefore leaves a window alone that the system reports as hidden or
+minimized (the app hides its panel windows under a menu or a dialog and while the main window is
+minimized), and one that kept a frame waiting for that second. The log then says
+
+```text
+the window of ViewportId(4F2A) took no frame for 1000 ms (1 in a row; focused: false, pointer over it: false, at Some((2600, 120)), 640 x 360): it is drawn again in 1 s, or when it changes
+```
+
+and the window is asked again later, at once when it moves, changes size or focus or the pointer
+comes over it. `vendor/egui-wgpu/README.md` has the rules and what is known about the cause.
+
 ## Interactive builds and redraw work
 
 For interactive editing, build with `cargo build --release -p filmcraft` (speech-to-text included) and

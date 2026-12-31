@@ -1,0 +1,49 @@
+# Local copy of egui-wgpu
+
+NTMapp: this is `crates/egui-wgpu` of [storytold/egui](https://github.com/storytold/egui) (MIT OR
+Apache-2.0, `LICENSE-MIT` and `LICENSE-APACHE` here), the fork of
+[emilk/egui](https://github.com/emilk/egui) the editor is built with, at revision
+`c4550042e06a4bb43b2c453464b21e247e295dff`, the one the editor pins, with the patch below. It is here
+so that a single fix of the library reaches the editor without moving all of egui to a newer
+revision. `README.upstream.md` is the crate's own readme.
+
+The `[patch]` entries in `editor/Cargo.toml` put this copy in place of the pinned crate: the one for
+crates.io for every library that names egui-wgpu, the one for the egui repository for eframe, which
+takes egui-wgpu from there. The other egui crates stay at the pinned revision (epaint is the copy in
+`vendor/epaint` of the repository).
+
+## What differs from the pinned revision
+
+- `Cargo.toml`: the keys the crate inherits from its workspace are written out. `epaint`, `egui` and
+  `winit` are named by version, so that the editor's `[patch.crates-io]` supplies them.
+- The changelog and the development dependencies are left out, and the crate's own tests are not
+  built. `tests/patches.rs` is ours and covers the patch: `cargo test --locked -p egui-wgpu
+  --test patches` in `editor/`.
+- `src/`: only the patch. Each patched place says `NTMapp:`; every other file is as it is at the
+  pinned revision. `src/frame_slots.rs` is ours.
+
+## Patches
+
+- `src/frame_slots.rs` and `Painter::paint_and_update_textures` in `src/winit.rs`: a window is not
+  asked for a frame in every pass, whatever its state. Asking can wait: wgpu's DX12 backend waits for
+  the window's swap chain to take another frame, for a second at most, and then goes on. Every panel
+  in a window of its own is asked in every pass of the editor, also while the editor has hidden it
+  (under a menu or a dialog, or while the main window is minimized), so each window whose swap chain
+  takes no frames adds a second to every pass. The editor answered clicks seconds late on PCs with a
+  graphics card while its processor rested (reported for 0.21.14). With the patch a window the system
+  reports as hidden or minimized is not asked, once it has shown its first frame; a window that kept a
+  pass waiting for that second is left alone for a while (longer each time in a row, 30 s at most,
+  and not at all once it moves, changes size or focus, or the pointer comes over it), and says so in
+  the log. What is drawn meanwhile reaches the textures as before; a screenshot is served as before.
+
+  That a hidden window's swap chain takes no frames on a graphics card is a suspicion: the machines
+  the checks run on draw in software, where no window ever waited. The second rule holds whatever the
+  reason is, and the log line names the window's state.
+
+## When the folder can go
+
+When the egui revision the editor pins leaves hidden windows alone and does not wait a second for a
+window in every pass: point `egui-wgpu` in the `[patch.crates-io]` of `editor/Cargo.toml` at that
+revision again, remove it from `[patch."https://github.com/storytold/egui.git"]`, let Cargo update
+`editor/Cargo.lock`, and remove this folder. When the revision moves earlier than that, copy `src/`
+and the manifest from the new revision, put the patch back in, and name the new revision above.
