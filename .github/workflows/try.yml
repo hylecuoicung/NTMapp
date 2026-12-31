@@ -1,0 +1,36 @@
+name: "Try: the test build beside the released editor (panel windows seen, hidden, shown again)"
+on:
+  push:
+    branches: ['try/**']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  app:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - shell: pwsh
+        run: try { Set-DisplayResolution -Width 1920 -Height 1080 -Force | Out-Null; Write-Host "the screen is 1920x1080 now" } catch { Write-Host "the screen keeps its size" }
+      - shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          W="$(cygpath -m "$RUNNER_TEMP")/lag"; mkdir -p "$W/zip-0.21.14" "$W/app-0.21.14" "$W/art" "$W/app-new"; echo "W=$W" >> "$GITHUB_ENV"
+          gh release download editor-pixel-v0.21.14 --repo "$GITHUB_REPOSITORY" --pattern '*-portable.zip' --dir "$W/zip-0.21.14"
+          (cd "$W/app-0.21.14" && 7z x -y ../zip-0.21.14/*-portable.zip > /dev/null)
+          gh run download "$(tr -d '[:space:]' < build-run.txt)" --repo "$GITHUB_REPOSITORY" --dir "$W/art"
+          find "$W/art" -type f | sed "s|$W/art/||"
+          (cd "$W/app-new" && 7z x -y "$(find "$W/art" -name '*-portable.zip' | head -1)" > /dev/null)
+          find "$W/app-new" -maxdepth 2 -name '*.exe'
+      - shell: bash
+        run: python drive.py fix "$W"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: shots
+          path: ${{ env.W }}/shots
+          if-no-files-found: ignore
+          retention-days: 3
