@@ -37,8 +37,9 @@ pub mod capture;
 #[cfg(feature = "winit")]
 pub mod winit;
 
-// NTMapp: see the module.
+// NTMapp: see the modules.
 pub mod frame_slots;
+pub mod slow_paints;
 
 use core::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;

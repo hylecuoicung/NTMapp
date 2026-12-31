@@ -1,8 +1,9 @@
-//! NTMapp: the tests of the patch in this copy. The crate's own tests are not here.
+//! NTMapp: the tests of the patches in this copy. The crate's own tests are not here.
 
 use std::time::{Duration, Instant};
 
 use egui_wgpu::frame_slots::{Ask, FrameSlots, STARVED_WAIT, WindowLook, rest};
+use egui_wgpu::slow_paints::{PaintTimes, SLOW, SlowPaints};
 
 /// A window that is seen and that nobody works in.
 fn shown() -> WindowLook {
@@ -180,4 +181,38 @@ fn a_pass_that_presents_nothing_rests_only_while_no_window_paces_the_app() {
     assert_eq!(rest(None), Some(long));
     // and far shorter than the wait it replaces
     assert!(long < STARVED_WAIT / 10, "{long:?}");
+}
+
+#[test]
+fn a_paint_that_held_up_the_app_is_written_down_and_not_every_one_of_a_row() {
+    let mut paints = SlowPaints::default();
+    let now = Instant::now();
+    assert!(!paints.note(now, SLOW / 10), "a paint in time is none to write");
+    assert!(paints.note(now, SLOW));
+    // the paints right after it are as slow: the log has said so
+    assert!(!paints.note(now + SLOW, SLOW));
+    assert!(!paints.note(now + SLOW * 2, SLOW * 4));
+    // a later one is news again
+    assert!(paints.note(now + Duration::from_secs(60), SLOW));
+    // and no run fills its log, however long it is slow
+    let written = (2..100_000u32)
+        .filter(|at| paints.note(now + Duration::from_secs(60) * *at, SLOW))
+        .count();
+    assert!(written < 1_000, "{written} lines");
+    assert!(!paints.note(now + Duration::from_secs(60) * 200_000, SLOW));
+}
+
+#[test]
+fn a_slow_paint_names_the_call_it_waited_in() {
+    let times = PaintTimes {
+        frame: Duration::from_millis(1001),
+        present: Duration::from_millis(7),
+        ..PaintTimes::default()
+    };
+    let line = times.line(Duration::from_millis(1012));
+    let at = |word: &str| line.find(word).unwrap_or_else(|| panic!("no {word:?} in {line:?}"));
+    assert!(at("1012 ms") < at("1001 ms"), "the whole comes first: {line}");
+    // each time stands before what it was spent on
+    assert!(at("1001 ms") < at("gave a frame") && at("gave a frame") < at("7 ms"), "{line}");
+    assert!(at("7 ms") < at("presenting"), "{line}");
 }
