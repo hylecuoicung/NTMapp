@@ -4,6 +4,7 @@
 #![expect(unsafe_code)]
 
 use crate::frame_slots::{Ask, FrameSlots, WindowLook};
+use crate::slow_paints::{PaintTimes, SlowPaints};
 use crate::{RenderState, SurfaceConfig, SurfaceErrorAction, WgpuConfiguration, renderer};
 use crate::{RendererOptions, capture::CaptureState};
 use core::num::NonZeroU32;
@@ -192,6 +193,11 @@ pub struct Painter {
 
     /// NTMapp: how many times a surface that took no frames has taken them again.
     recoveries: u32,
+
+    /// NTMapp: what the paint that runs now waited for, and which slow ones were written to the
+    /// log (see `slow_paints`).
+    paint_times: PaintTimes,
+    slow_paints: SlowPaints,
 }
 
 impl Painter {
@@ -232,6 +238,8 @@ impl Painter {
             transparent: Default::default(),
             last_present: None,
             recoveries: 0,
+            paint_times: PaintTimes::default(),
+            slow_paints: SlowPaints::default(),
         }
     }
 
@@ -836,6 +844,41 @@ impl Painter {
         capture_data: Vec<egui::ScreenshotCallback>,
         window: &Arc<winit::window::Window>,
     ) -> f32 {
+        // NTMapp: a paint that held up the app says in the log what it waited for (see
+        // `slow_paints`).
+        let start = web_time::Instant::now();
+        self.paint_times = PaintTimes::default();
+        let vsync_sec = self.paint_now(
+            viewport_id,
+            pixels_per_point,
+            clear_color,
+            clipped_primitives,
+            textures_delta,
+            capture_data,
+            window,
+        );
+        let took = start.elapsed();
+        if self.slow_paints.note(start + took, took) {
+            log::warn!(
+                "slow paint: the window of {viewport_id:?} took {}",
+                self.paint_times.line(took)
+            );
+        }
+        vsync_sec
+    }
+
+    /// NTMapp: the paint itself, as upstream wrote it.
+    #[expect(clippy::too_many_arguments)]
+    fn paint_now(
+        &mut self,
+        viewport_id: ViewportId,
+        pixels_per_point: f32,
+        clear_color: [f32; 4],
+        clipped_primitives: &[epaint::ClippedPrimitive],
+        textures_delta: &mut epaint::textures::TexturesDelta,
+        capture_data: Vec<egui::ScreenshotCallback>,
+        window: &Arc<winit::window::Window>,
+    ) -> f32 {
         profiling::function_scope!();
 
         /// Guard to ensure that commands are always submitted to the renderer queue
@@ -870,10 +913,14 @@ impl Painter {
             .surfaces
             .get(&viewport_id)
             .is_some_and(|s| s.needs_recreate)
-            && let Err(err) = self.recreate_surface(viewport_id, window)
         {
-            log::error!("Failed to recreate surface for {viewport_id:?}: {err}");
-            return vsync_sec;
+            let start = web_time::Instant::now();
+            let recreated = self.recreate_surface(viewport_id, window);
+            self.paint_times.configure += start.elapsed();
+            if let Err(err) = recreated {
+                log::error!("Failed to recreate surface for {viewport_id:?}: {err}");
+                return vsync_sec;
+            }
         }
 
         let Some(render_state) = self.render_state.as_mut() else {
@@ -927,7 +974,9 @@ impl Painter {
         };
 
         if surface_state.needs_reconfigure {
+            let start = web_time::Instant::now();
             Self::configure_surface(surface_state, render_state, &self.config.surface);
+            self.paint_times.configure += start.elapsed();
             surface_state.needs_reconfigure = false;
         }
 
@@ -966,6 +1015,7 @@ impl Painter {
                 let output_frame = surface_state.surface.get_current_texture();
                 let waited = start.elapsed();
                 vsync_sec += waited.as_secs_f32();
+                self.paint_times.frame = waited;
                 let was_starved = surface_state.frame_slots.times_starved() > 0;
                 if let Some(pause) = surface_state
                     .frame_slots
@@ -1012,7 +1062,9 @@ impl Painter {
             Some(other) => {
                 match (*self.config.on_surface_status)(&other) {
                     SurfaceErrorAction::Reconfigure => {
+                        let start = web_time::Instant::now();
                         Self::configure_surface(surface_state, render_state, &self.config.surface);
+                        self.paint_times.configure += start.elapsed();
                         self.context.request_repaint_of(viewport_id);
                     }
                     SurfaceErrorAction::RecreateSurface => {
@@ -1160,7 +1212,9 @@ impl Painter {
             render_state
                 .queue
                 .submit(core::iter::chain(user_cmd_bufs, [encoded]));
-            vsync_sec += start.elapsed().as_secs_f32();
+            let took = start.elapsed();
+            vsync_sec += took.as_secs_f32();
+            self.paint_times.submit = took;
         };
 
         // Ensure that the queue guard does not do unnecessary work when dropped
@@ -1190,7 +1244,9 @@ impl Painter {
             // wgpu doesn't document where vsync can happen. Maybe here?
             let start = web_time::Instant::now();
             render_state.queue.present(output_frame);
-            vsync_sec += start.elapsed().as_secs_f32();
+            let took = start.elapsed();
+            vsync_sec += took.as_secs_f32();
+            self.paint_times.present = took;
             // NTMapp: from now on the window is drawn only while it shows.
             surface_state.frame_slots.presented();
             self.last_present = Some(web_time::Instant::now());

@@ -38,6 +38,17 @@ and the window is asked again later; in every frame all the same while it has th
 pointer is over it. `the window of … takes frames again` ends it. `vendor/egui-wgpu/README.md` has
 the rules and what is known about the cause.
 
+Any paint of a window that takes 300 ms or longer is written down too, with the calls that can wait
+for the graphics card or the screen:
+
+```text
+slow paint: the window of ViewportId(ROOT) took 1012 ms: 0 ms setting its surface up, 1001 ms until the surface gave a frame, 2 ms handing the drawing to the graphics card, 7 ms presenting the frame
+```
+
+A `slow frame` line (above) gives the window of a floated panel the whole time of its paint, and
+does not see the paint of the main window, which runs after the app's own code. Where the app
+answers late and neither kind of line is in the log, the time is lost outside the app.
+
 ## Interactive builds and redraw work
 
 For interactive editing, build with `cargo build --release -p filmcraft` (speech-to-text included) and
