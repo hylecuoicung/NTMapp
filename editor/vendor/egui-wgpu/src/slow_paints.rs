@@ -5,6 +5,9 @@
 //! over, the frame is presented. On a machine that is well each returns within milliseconds. On
 //! one where a call waits, the app answers late while its processor rests, and nothing else says
 //! which call it was: the app's own code ran no longer than usual.
+//!
+//! [`Lines`] keeps such lines, and the ones of `frame_slots`, from filling the log: each window
+//! has its own count for each kind of line.
 
 use core::time::Duration;
 
@@ -13,11 +16,16 @@ use web_time::Instant;
 /// A paint this long is felt as a hitch.
 pub const SLOW: Duration = Duration::from_millis(300);
 
-/// Lines are at least this far apart, so an app whose every paint is slow does not fill its log.
+/// Lines of one kind about one window are at least this far apart, so a window whose every
+/// paint is slow does not fill the log.
 const APART: Duration = Duration::from_secs(2);
 
-/// A run writes no more lines than this.
+/// After this many lines of one kind about one window, the further ones are [`RARELY`] apart.
 const MOST_LINES: u32 = 200;
+
+/// How far apart the lines are after the first [`MOST_LINES`]: a run of days still says what
+/// goes on in it, and its log stays small.
+const RARELY: Duration = Duration::from_secs(60);
 
 /// The calls of one paint that can wait, with the time each took.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -46,27 +54,75 @@ impl PaintTimes {
     }
 }
 
-/// Which slow paints are written down.
+/// A line that is due: what to say with it about the ones that were not written.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Due {
+    /// How many lines were kept back since the last one written.
+    pub kept_back: u32,
+    /// This is the last line before the lines become rare.
+    pub last_often: bool,
+}
+
+impl Due {
+    /// What the line says after its own text: nothing, or what was left out and will be.
+    pub fn note(&self) -> String {
+        let mut note = String::new();
+        if self.kept_back > 0 {
+            note = format!(
+                " ({} more like it since the last such line)",
+                self.kept_back
+            );
+        }
+        if self.last_often {
+            note.push_str(
+                "; from here on the log gets such a line about this window once a minute at most",
+            );
+        }
+        note
+    }
+}
+
+/// Which lines of one kind about one window are written to the log.
 #[derive(Clone, Copy, Debug, Default)]
-pub struct SlowPaints {
+pub struct Lines {
     /// When the last line was written, and how many there are.
     written: Option<Instant>,
     lines: u32,
+    /// How many were kept back since.
+    kept_back: u32,
 }
 
-impl SlowPaints {
-    /// Whether the paint that ended at `now` after `took` is written down. It counts as
-    /// written when this says so.
-    pub fn note(&mut self, now: Instant, took: Duration) -> bool {
-        let due = took >= SLOW
-            && self.lines < MOST_LINES
-            && self
-                .written
-                .is_none_or(|written| now.saturating_duration_since(written) >= APART);
-        if due {
-            self.written = Some(now);
-            self.lines += 1;
+impl Lines {
+    /// Whether a line is written at `now`. It counts as written when this says so.
+    pub fn due(&mut self, now: Instant) -> Option<Due> {
+        let apart = if self.lines < MOST_LINES {
+            APART
+        } else {
+            RARELY
+        };
+        let due = self
+            .written
+            .is_none_or(|written| now.saturating_duration_since(written) >= apart);
+        if !due {
+            self.kept_back = self.kept_back.saturating_add(1);
+            return None;
         }
-        due
+        self.written = Some(now);
+        self.lines = self.lines.saturating_add(1);
+        Some(Due {
+            kept_back: core::mem::take(&mut self.kept_back),
+            last_often: self.lines == MOST_LINES,
+        })
     }
+}
+
+/// The lines about one window, by kind.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct WindowLines {
+    /// A paint of the window was slow.
+    pub slow_paint: Lines,
+    /// The window took no frame.
+    pub no_frame: Lines,
+    /// The window takes frames again.
+    pub frames_again: Lines,
 }

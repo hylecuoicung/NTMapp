@@ -38,24 +38,28 @@ minimized (the app hides its panel windows under a menu or a dialog and while th
 minimized), and one that kept a frame waiting for that second. The log then says
 
 ```text
-the window of ViewportId(4F2A) took no frame for 1000 ms (1 in a row; focused: false, pointer over it: false, at Some((2600, 120)), 640 x 360): unless the user works in it, it is drawn again in 2 s at the latest, or when it moves
+window 4F2A took no frame for 1000 ms (1 in a row; focused: false, pointer at work in it: false, a window of the app has the focus: true, at Some((2600, 120)), 640 x 360): unless the user works in it, it is drawn again in 2 s at the latest, or when it moves
 ```
 
 and the window is asked again later (after 15 s at most while no window of the app has the focus);
-in every frame all the same while it has the focus or the pointer is over it. `the window of … takes
-frames again` ends it. `vendor/egui-wgpu/README.md` has
-the rules and what is known about the cause.
+in every frame all the same while it has the focus, or while the pointer is over it and moved or
+pressed within the last 3 s. `window 4F2A takes frames again` ends it. The digits are the ones a
+`slow frame` line puts beside the panel's name; the main window is `the main window`.
+`vendor/egui-wgpu/README.md` has the rules and what is known about the cause.
 
-Any paint of a window that takes 300 ms or longer is written down too, with the calls that can wait
+A paint of a window that takes 300 ms or longer is written down too, with the calls that can wait
 for the graphics card or the screen:
 
 ```text
-slow paint: the window of ViewportId(ROOT) took 1012 ms: 0 ms setting its surface up, 1001 ms until the surface gave a frame, 2 ms handing the drawing to the graphics card, 7 ms presenting the frame
+slow paint: the main window took 1012 ms: 0 ms setting its surface up, 1001 ms until the surface gave a frame, 2 ms handing the drawing to the graphics card, 7 ms presenting the frame
 ```
+
+These three kinds of line are counted for each window by itself: two seconds apart at least, and
+after 200 of a kind one a minute at most, each saying how many were left out since the last.
 
 A `slow frame` line (above) gives the window of a floated panel the whole time of its paint, and
 does not see the paint of the main window, which runs after the app's own code. Where the app
-answers late and neither kind of line is in the log, the time is lost outside the app.
+answers late and the log has none of these lines for that time, the time is lost outside the app.
 
 ## Interactive builds and redraw work
 

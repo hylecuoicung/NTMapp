@@ -35,13 +35,16 @@ takes egui-wgpu from there. The other egui crates stay at the pinned revision (e
   - a window the system reports as hidden or minimized is not asked, once it has shown its first
     frame;
   - a window that kept a pass waiting for that second is left alone for a while (2 s, then longer
-    each time in a row, five minutes at most) and says so in the log. It is asked in every pass all the same
-    while the user works in it (it has the focus, or the pointer is over it), and at once when it
-    moves or changes size, or when another window of the app that took no frames takes them again.
-    While no window of the app has the focus it is left alone for 15 s at most: the second costs
-    nobody anything then, and a window that comes into sight again shows what the app does now;
-  - a pass that leaves a window alone that is seen rests for 10 ms while no window of the app is
-    presented, since nothing else paces an app that draws without a break then.
+    each time in a row, five minutes at most) and says so in the log. It is asked in every pass all
+    the same while the user works in it (it has the focus, or the pointer is over it and moved or
+    pressed within the last 3 s), and at once when it moves or changes size, or when another window
+    of the app that took no frames takes them again. The user leaving it is no reason to ask. While
+    no window of the app has the focus it is left alone for 15 s at most, and the pass that asked it
+    wakes the app in time for the next ask: the second costs nobody anything then, and a window
+    that comes into sight again shows what the app does now;
+  - a pass that leaves a window alone that is seen rests for 10 ms when no frame of any window was
+    presented since that window's turn in the pass before, once a pass at most: nothing else paces
+    an app that draws without a break then. (A frame of two passes can rest once.)
 
   What is drawn meanwhile reaches the textures as before, and a screenshot is served as before.
 
@@ -49,11 +52,17 @@ takes egui-wgpu from there. The other egui crates stay at the pinned revision (e
   the checks run on draw in software, where no window ever waited. The second rule holds whatever the
   reason is, and its log line names the window's state.
 
+  The log names the main window `the main window` and any other one `window` with the four digits
+  of its viewport; the app's `slow frame` lines put the same digits beside the panel's name. The
+  lines about a window (it took no frame, it takes frames again, its paint was slow) are counted
+  for each window and kind: two seconds apart at least, and after 200 of them one a minute at most,
+  each saying how many were left out since the last.
+
 - `src/slow_paints.rs` and `Painter::paint_and_update_textures` in `src/winit.rs` (the paint itself
   is `Painter::paint_now` now, unchanged but for the times it notes): a paint that takes 300 ms or
   longer writes a line to the log with the time of each call that can wait for the graphics card or
   the screen (setting the surface up again, the wait for the next frame, handing the drawing over,
-  presenting). Lines are two seconds apart at least and a run writes 200 at most. The app's own
+  presenting), counted as said above. The app's own
   record of slow frames (`crates/ui-egui/src/slow_frames.rs`) gives the window of a floated panel
   the whole time of its paint without the call, and does not see the paint of the main window,
   which runs after the app's code. It changes nothing a paint does.
@@ -63,5 +72,8 @@ takes egui-wgpu from there. The other egui crates stay at the pinned revision (e
 When the egui revision the editor pins leaves hidden windows alone and does not wait a second for a
 window in every pass, and the log line of a slow paint is no longer wanted: point `egui-wgpu` in the `[patch.crates-io]` of `editor/Cargo.toml` at that
 revision again, remove it from `[patch."https://github.com/storytold/egui.git"]`, let Cargo update
-`editor/Cargo.lock`, and remove this folder. When the revision moves earlier than that, copy `src/`
-and the manifest from the new revision, put the patches back in, and name the new revision above.
+`editor/Cargo.lock`, and remove this folder; take the lines that test this copy out of
+`.github/workflows/checks-app.yml`, and the two sections about it out of
+`editor/docs/performance.md`. When the revision moves earlier than that, copy `src/` and the
+manifest from the new revision, put the patches back in (every patched place says `NTMapp:`), and
+name the new revision above.

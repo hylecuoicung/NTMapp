@@ -1,7 +1,7 @@
 # NTMapp: the manifest of egui's crates/egui-wgpu with the keys it inherits from its workspace
 # written out. The other egui crates and winit come from crates.io here, so that the
-# [patch.crates-io] of the app that builds this copy supplies them. See README.md for the patch
-# this copy carries.
+# [patch.crates-io] of the app that builds this copy supplies them. See README.md for the
+# patches this copy carries.
 [package]
 name = "egui-wgpu"
 version = "0.37.0"
@@ -23,7 +23,7 @@ publish = false
 autotests = false
 
 [lib]
-# The crate's own tests need its development crates; tests/patches.rs covers the patch.
+# The crate's own tests need its development crates; tests/patches.rs covers the patches.
 test = false
 doctest = false
 

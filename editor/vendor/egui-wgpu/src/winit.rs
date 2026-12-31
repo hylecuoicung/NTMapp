@@ -3,8 +3,9 @@
 #![expect(clippy::unwrap_used)] // TODO(emilk): avoid unwraps
 #![expect(unsafe_code)]
 
+// NTMapp: the two modules of the patches.
 use crate::frame_slots::{Ask, FrameSlots, WindowLook};
-use crate::slow_paints::{PaintTimes, SlowPaints};
+use crate::slow_paints::{PaintTimes, WindowLines};
 use crate::{RenderState, SurfaceConfig, SurfaceErrorAction, WgpuConfiguration, renderer};
 use crate::{RendererOptions, capture::CaptureState};
 use core::num::NonZeroU32;
@@ -34,6 +35,18 @@ struct SurfaceState {
     needs_recreate: bool,
     /// NTMapp: whether the surface is asked for a frame in a pass.
     frame_slots: FrameSlots,
+    /// NTMapp: when the surface last had its turn in a pass (see `frame_slots::unpaced`).
+    turn: Option<web_time::Instant>,
+}
+
+/// NTMapp: how the log names the window of `viewport_id`. The app's record of slow frames
+/// (`crates/ui-egui/src/slow_frames.rs`) names its windows the same way.
+fn window_name(viewport_id: ViewportId) -> String {
+    if viewport_id == ViewportId::ROOT {
+        "the main window".to_owned()
+    } else {
+        format!("window {}", format!("{viewport_id:?}").trim_matches('"'))
+    }
 }
 
 /// NTMapp: what `window` looks like to [`FrameSlots`].
@@ -191,13 +204,17 @@ pub struct Painter {
     /// NTMapp: when a frame of any window was last presented (see `frame_slots`).
     last_present: Option<web_time::Instant>,
 
+    /// NTMapp: when a pass that presented nothing last rested (see `frame_slots::unpaced`).
+    last_rest: Option<web_time::Instant>,
+
     /// NTMapp: how many times a surface that took no frames has taken them again.
     recoveries: u32,
 
-    /// NTMapp: what the paint that runs now waited for, and which slow ones were written to the
-    /// log (see `slow_paints`).
+    /// NTMapp: what the paint that runs now waited for (see `slow_paints`).
     paint_times: PaintTimes,
-    slow_paints: SlowPaints,
+
+    /// NTMapp: which lines about each window were written to the log (see `slow_paints`).
+    lines: ViewportIdMap<WindowLines>,
 }
 
 impl Painter {
@@ -236,10 +253,12 @@ impl Painter {
             surfaces: Default::default(),
             msaa_texture_view: Default::default(),
             transparent: Default::default(),
+            // NTMapp: the state of the patches.
             last_present: None,
+            last_rest: None,
             recoveries: 0,
             paint_times: PaintTimes::default(),
-            slow_paints: SlowPaints::default(),
+            lines: Default::default(),
         }
     }
 
@@ -638,7 +657,9 @@ impl Painter {
                 resizing,
                 needs_reconfigure: false,
                 needs_recreate: false,
+                // NTMapp: a new surface is asked for its first frame.
                 frame_slots: FrameSlots::default(),
+                turn: None,
             },
         );
         let Some(width) = NonZeroU32::new(width) else {
@@ -858,10 +879,19 @@ impl Painter {
             window,
         );
         let took = start.elapsed();
-        if self.slow_paints.note(start + took, took) {
+        if took >= crate::slow_paints::SLOW
+            && let Some(due) = self
+                .lines
+                .entry(viewport_id)
+                .or_default()
+                .slow_paint
+                .due(start + took)
+        {
             log::warn!(
-                "slow paint: the window of {viewport_id:?} took {}",
-                self.paint_times.line(took)
+                "slow paint: {} took {}{}",
+                window_name(viewport_id),
+                self.paint_times.line(took),
+                due.note()
             );
         }
         vsync_sec
@@ -914,6 +944,7 @@ impl Painter {
             .get(&viewport_id)
             .is_some_and(|s| s.needs_recreate)
         {
+            // NTMapp: timed for the log (see `slow_paints`).
             let start = web_time::Instant::now();
             let recreated = self.recreate_surface(viewport_id, window);
             self.paint_times.configure += start.elapsed();
@@ -983,6 +1014,7 @@ impl Painter {
         };
 
         if surface_state.needs_reconfigure {
+            // NTMapp: timed for the log (see `slow_paints`).
             let start = web_time::Instant::now();
             Self::configure_surface(surface_state, render_state, &self.config.surface);
             self.paint_times.configure += start.elapsed();
@@ -991,16 +1023,20 @@ impl Painter {
 
         // NTMapp: a window that shows nowhere, or whose surface takes no frames, is not asked for
         // one in every pass (see `frame_slots`): the wait for it holds up the whole app.
-        let look = window_look(
-            window,
-            self.context
-                .input_for(viewport_id, |input| input.pointer.has_pointer()),
-            self.recoveries,
-        );
-        let output_frame = match surface_state
-            .frame_slots
-            .ask(web_time::Instant::now(), &look, in_use)
-        {
+        let pointed_at = self.context.input_for(viewport_id, |input| {
+            crate::frame_slots::pointed_at(
+                input.pointer.has_pointer(),
+                core::time::Duration::try_from_secs_f32(input.pointer.time_since_last_movement())
+                    .unwrap_or(core::time::Duration::MAX),
+                !input.events.is_empty() || input.pointer.any_down(),
+            )
+        });
+        let look = window_look(window, pointed_at, self.recoveries);
+        let output_frame = match surface_state.frame_slots.ask(
+            web_time::Instant::now(),
+            &look,
+            in_use,
+        ) {
             Ask::Leave { again } => {
                 if let Some(again) = again {
                     // Whatever is drawn until then shows when the surface is asked again.
@@ -1010,42 +1046,63 @@ impl Painter {
                 // is seen and presents nothing is not.
                 #[cfg(not(target_arch = "wasm32"))]
                 if !look.hidden
-                    && let Some(rest) =
-                        crate::frame_slots::rest(self.last_present.map(|at| at.elapsed()))
+                    && crate::frame_slots::unpaced(
+                        surface_state.turn,
+                        self.last_present,
+                        self.last_rest,
+                    )
                 {
-                    std::thread::sleep(rest);
+                    std::thread::sleep(crate::frame_slots::REST);
+                    self.last_rest = Some(web_time::Instant::now());
                 }
+                surface_state.turn = Some(web_time::Instant::now());
                 None
             }
             Ask::Frame => {
                 profiling::scope!("get_current_texture");
                 // This is what vsync-waiting happens on my Mac.
                 let start = web_time::Instant::now();
+                surface_state.turn = Some(start);
                 let output_frame = surface_state.surface.get_current_texture();
                 let waited = start.elapsed();
                 vsync_sec += waited.as_secs_f32();
+                // NTMapp: kept for the log (see `slow_paints`).
                 self.paint_times.frame = waited;
                 let was_starved = surface_state.frame_slots.times_starved() > 0;
-                if let Some(pause) = surface_state
-                    .frame_slots
-                    .asked(start + waited, waited, look)
+                let lines = self.lines.entry(viewport_id).or_default();
+                if let Some(pause) =
+                    surface_state
+                        .frame_slots
+                        .asked(start + waited, waited, look, in_use)
                 {
-                    log::warn!(
-                        "the window of {viewport_id:?} took no frame for {} ms ({} in a row; focused: {}, pointer over it: {}, at {:?}, {} x {}): unless the user works in it, it is drawn again in {} s at the latest, or when it moves",
-                        waited.as_millis(),
-                        surface_state.frame_slots.times_starved(),
-                        look.focused,
-                        look.pointed_at,
-                        look.position,
-                        look.size.0,
-                        look.size.1,
-                        pause.as_secs(),
-                    );
+                    if let Some(due) = lines.no_frame.due(start + waited) {
+                        log::warn!(
+                            "{} took no frame for {} ms ({} in a row; focused: {}, pointer at work in it: {}, a window of the app has the focus: {}, at {:?}, {} x {}): unless the user works in it, it is drawn again in {} s at the latest, or when it moves{}",
+                            window_name(viewport_id),
+                            waited.as_millis(),
+                            surface_state.frame_slots.times_starved(),
+                            look.focused,
+                            look.pointed_at,
+                            in_use,
+                            look.position,
+                            look.size.0,
+                            look.size.1,
+                            pause.as_secs(),
+                            due.note(),
+                        );
+                    }
+                    // The pass that asks again: no other one may come while the app rests.
                     self.context.request_repaint_after_for(pause, viewport_id);
                 } else if was_starved {
                     // Whatever kept this window from taking frames may have kept the others.
                     self.recoveries = self.recoveries.wrapping_add(1);
-                    log::warn!("the window of {viewport_id:?} takes frames again");
+                    if let Some(due) = lines.frames_again.due(start + waited) {
+                        log::warn!(
+                            "{} takes frames again{}",
+                            window_name(viewport_id),
+                            due.note()
+                        );
+                    }
                     self.context.request_repaint_of(ViewportId::ROOT);
                 }
                 Some(output_frame)
@@ -1071,6 +1128,7 @@ impl Painter {
             Some(other) => {
                 match (*self.config.on_surface_status)(&other) {
                     SurfaceErrorAction::Reconfigure => {
+                        // NTMapp: timed for the log (see `slow_paints`).
                         let start = web_time::Instant::now();
                         Self::configure_surface(surface_state, render_state, &self.config.surface);
                         self.paint_times.configure += start.elapsed();
@@ -1223,6 +1281,7 @@ impl Painter {
                 .submit(core::iter::chain(user_cmd_bufs, [encoded]));
             let took = start.elapsed();
             vsync_sec += took.as_secs_f32();
+            // NTMapp: kept for the log (see `slow_paints`).
             self.paint_times.submit = took;
         };
 
@@ -1255,6 +1314,7 @@ impl Painter {
             render_state.queue.present(output_frame);
             let took = start.elapsed();
             vsync_sec += took.as_secs_f32();
+            // NTMapp: kept for the log (see `slow_paints`).
             self.paint_times.present = took;
             // NTMapp: from now on the window is drawn only while it shows.
             surface_state.frame_slots.presented();
@@ -1272,6 +1332,8 @@ impl Painter {
             .retain(|id, _| active_viewports.contains(id));
         self.transparent
             .retain(|id, _| active_viewports.contains(id));
+        // NTMapp: a window that is gone has no lines to count.
+        self.lines.retain(|id, _| active_viewports.contains(id));
     }
 
     /// Whether the device has been lost; see [`RenderState::is_device_lost`].
