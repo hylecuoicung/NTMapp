@@ -22,6 +22,8 @@ impl FilmcraftApp {
     /// directory. The theme store opens from the copy of the suite choice the preferences saved.
     pub fn new(session: Session, ctx: &egui::Context) -> Self {
         let frames = Arc::new(FrameServer::new(session.media.clone(), session.services.clone(), session.previews.clone(), FrameServer::default_workers()));
+        // NTMapp: the record of slow frames hears what asks this context for a frame at once.
+        crate::slow_frames::watch(ctx);
         Self::with_frames(session, frames, ctx)
     }
 
@@ -573,7 +575,7 @@ impl eframe::App for FilmcraftApp {
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
         // NTMapp: a frame begins here; one that was never drawn (only its logic ran) ends first.
         crate::slow_frames::begin();
-        let _stage = crate::slow_frames::stage("input");
+        let _stage = crate::slow_frames::stage_before_pass("input");
         crate::framework::before_input(ctx, self);
         self.native_window_focused = Some(raw_input.focused);
         crate::framework::restore_dropped_paste_press(ctx, raw_input);

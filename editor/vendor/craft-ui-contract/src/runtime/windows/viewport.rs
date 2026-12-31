@@ -46,23 +46,24 @@ thread_local! {
 const WINDOW_TIMES_KEPT: usize = 64;
 
 /// NTMapp: what showing one window took in a frame: its pass, its painting and the wait for its frame together.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct WindowTime {
-    /// The window's title.
-    pub title: String,
+    /// The window's viewport. Not its title: a title can carry what the user named (a bin, a sequence), and these
+    /// times go to an app's log.
+    pub viewport: ViewportId,
     /// The app's state hides the window: a palette under a dialog or a popup, or while the main window is minimized.
     pub hidden: bool,
     /// How long the window took.
     pub took: web_time::Duration,
 }
 
-/// Notes what showing the window `title` took.
-fn note_window_time(title: &str, hidden: bool, took: web_time::Duration) {
+/// Notes what showing the window of `viewport` took.
+fn note_window_time(viewport: ViewportId, hidden: bool, took: web_time::Duration) {
     WINDOW_TIMES.with(|times| {
         if let Ok(mut times) = times.try_borrow_mut()
             && times.len() < WINDOW_TIMES_KEPT
         {
-            times.push(WindowTime { title: title.to_owned(), hidden, took });
+            times.push(WindowTime { viewport, hidden, took });
         }
     });
 }
@@ -205,7 +206,7 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
             record_placement(&ctx, viewport, key, &at_known(&ctx, viewport, viewports::current(&ctx)));
         }
     });
-    note_window_time(open.title, hidden, started.elapsed());
+    note_window_time(viewport, hidden, started.elapsed());
     if ran.is_none() {
         // The window did not open: it is not shown, and its container is asked to close, so the app neither waits for
         // it nor asks again every frame.

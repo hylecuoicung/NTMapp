@@ -7,18 +7,25 @@ and `.md` (options and sections: [testing.md](testing.md) §5). Agents read live
 ## Slow frames in the log (this fork)
 
 A frame of the window in which the app's own code runs for 150 ms or longer, or one that began that late
-although the frame before had asked for it at once, writes one line to the log (`<data folder>/Logs`):
+although it had been asked for at once, writes one line to the log (`<data folder>/Logs`):
 
 ```text
-slow frame: the app ran 2140 ms, it began 3 ms after the frame before had asked for it, the frame before took 2150 ms with its painting: ui 2139 ms, shell and panels 2130 ms, dock 2125 ms, window "Program" 2004 ms, Timeline 80 ms, logic 1 ms | edit screen; main window 1536x824 scale 1.25 maximized focused; ordinary window Program 640x360 scale 1 normal; 1.25 pixels a point; monitors drawn on the GPU
+slow frame: the app ran 2140 ms, it began 3 ms after it had been asked for, the frame before took 2150 ms with its painting: ui 2139 ms, shell and panels 2130 ms, dock 2125 ms, window Program (4F2A) 2004 ms, Timeline 80 ms, logic 1 ms | edit screen; main window 1536x824 scale 1.25 maximized focused; ordinary window Program (4F2A) 640x360 scale 1 normal; 1.25 pixels a point; monitors drawn on the GPU
 ```
+
+A frame was asked for at once when a repaint with no delay was requested while the frame before ran
+its pass, or after that frame (a worker that has something to show); it is late from then on. A frame
+that follows a timer (the poll of the auto-save, a status text that goes away) or the user's next
+move comes when it comes, and its line carries no `it began`.
 
 The parts overlap (a panel runs inside the dock, the dock inside the UI pass), and each is given the
 whole time it ran: the frame's stages (`input`, `logic`, `ui`), the steps of the logic, the dock or
-the screen shown in its place, every panel by its title, and every window of a floated panel by its
-title, with its painting and its wait for a frame (`crates/ui-egui/src/slow_frames.rs`). After the
-bar the line says how the app stood. Lines are at least two seconds apart and a run writes 200 of
-them at most; `perf.stats` counts every slow frame in `ui.slowFrames` and keeps the last line in
+the screen shown in its place, every panel by its name, and every window of a floated panel by its
+panel and the four digits of its viewport (never by its title, which can carry the name of a bin),
+with its painting and its wait for a frame (`crates/ui-egui/src/slow_frames.rs`). After the bar the
+line says how the app stood. Lines are at least two seconds apart, and after 200 of them a run
+writes one a minute at most; a line says how many slow frames were left out since the last.
+`perf.stats` counts every slow frame in `ui.slowFrames` and keeps the last line in
 `ui.lastSlowFrame`. A machine that is slow where no test machine is says so in its own log.
 
 ## Windows that take no frame (this fork)
