@@ -31,11 +31,12 @@ minimized (the app hides its panel windows under a menu or a dialog and while th
 minimized), and one that kept a frame waiting for that second. The log then says
 
 ```text
-the window of ViewportId(4F2A) took no frame for 1000 ms (1 in a row; focused: false, pointer over it: false, at Some((2600, 120)), 640 x 360): unless the user works in it, it is drawn again in 2 s or when it moves
+the window of ViewportId(4F2A) took no frame for 1000 ms (1 in a row; focused: false, pointer over it: false, at Some((2600, 120)), 640 x 360): unless the user works in it, it is drawn again in 2 s at the latest, or when it moves
 ```
 
-and the window is asked again later; in every frame all the same while it has the focus or the
-pointer is over it. `the window of … takes frames again` ends it. `vendor/egui-wgpu/README.md` has
+and the window is asked again later (after 15 s at most while no window of the app has the focus);
+in every frame all the same while it has the focus or the pointer is over it. `the window of … takes
+frames again` ends it. `vendor/egui-wgpu/README.md` has
 the rules and what is known about the cause.
 
 Any paint of a window that takes 300 ms or longer is written down too, with the calls that can wait

@@ -932,6 +932,15 @@ impl Painter {
             commands_submitted: false,
         };
 
+        // NTMapp: whether the user works in the app (see `frame_slots`).
+        let in_use = window.has_focus()
+            || self.surfaces.values().any(|surface| {
+                surface
+                    .window
+                    .as_ref()
+                    .is_some_and(|window| window.has_focus())
+            });
+
         let Some(surface_state) = self.surfaces.get_mut(&viewport_id) else {
             return vsync_sec;
         };
@@ -990,7 +999,7 @@ impl Painter {
         );
         let output_frame = match surface_state
             .frame_slots
-            .ask(web_time::Instant::now(), &look)
+            .ask(web_time::Instant::now(), &look, in_use)
         {
             Ask::Leave { again } => {
                 if let Some(again) = again {
@@ -1022,7 +1031,7 @@ impl Painter {
                     .asked(start + waited, waited, look)
                 {
                     log::warn!(
-                        "the window of {viewport_id:?} took no frame for {} ms ({} in a row; focused: {}, pointer over it: {}, at {:?}, {} x {}): unless the user works in it, it is drawn again in {} s or when it moves",
+                        "the window of {viewport_id:?} took no frame for {} ms ({} in a row; focused: {}, pointer over it: {}, at {:?}, {} x {}): unless the user works in it, it is drawn again in {} s at the latest, or when it moves",
                         waited.as_millis(),
                         surface_state.frame_slots.times_starved(),
                         look.focused,

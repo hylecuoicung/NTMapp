@@ -37,7 +37,9 @@ takes egui-wgpu from there. The other egui crates stay at the pinned revision (e
   - a window that kept a pass waiting for that second is left alone for a while (2 s, then longer
     each time in a row, five minutes at most) and says so in the log. It is asked in every pass all the same
     while the user works in it (it has the focus, or the pointer is over it), and at once when it
-    moves or changes size, or when another window of the app that took no frames takes them again;
+    moves or changes size, or when another window of the app that took no frames takes them again.
+    While no window of the app has the focus it is left alone for 15 s at most: the second costs
+    nobody anything then, and a window that comes into sight again shows what the app does now;
   - a pass that leaves a window alone that is seen rests for 10 ms while no window of the app is
     presented, since nothing else paces an app that draws without a break then.
 

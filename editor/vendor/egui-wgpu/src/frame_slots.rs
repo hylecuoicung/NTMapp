@@ -14,7 +14,10 @@
 //!   each time it happens again. It is asked in every pass all the same while the user works in
 //!   its window (it has the focus, or the pointer is over it), and at once when the window moves
 //!   or changes size, or when another window of the app that took no frames takes them again
-//!   (the screen was locked, the display slept).
+//!   (the screen was locked, the display slept). While the user works in none of the app's
+//!   windows it is never left alone for long: the second then costs nobody anything, and a
+//!   window that comes into sight again (another program stood in front of it) soon shows what
+//!   the app does now.
 //!
 //! The second rule needs no knowledge of why the surface takes no frames.
 //!
@@ -39,6 +42,9 @@ const PAUSE_GROWTH: u32 = 3;
 /// surface that takes no frames costs the app a second, and a window that did so this often is
 /// one nobody sees.
 const LONGEST_PAUSE: Duration = Duration::from_secs(300);
+
+/// The longest a surface is left alone while no window of the app has the focus.
+const LONGEST_PAUSE_AWAY: Duration = Duration::from_secs(15);
 
 /// How long ago a frame of any window must have been presented for a pass to count as unpaced.
 const UNPACED_AFTER: Duration = Duration::from_millis(50);
@@ -86,10 +92,23 @@ pub enum Ask {
 struct Starved {
     /// How many times in a row.
     times: u32,
-    /// When the surface is asked again.
-    again: Instant,
+    /// When it last did, and for how long the surface is left alone since then.
+    at: Instant,
+    pause: Duration,
     /// What its window looked like at the last wait.
     look: WindowLook,
+}
+
+impl Starved {
+    /// When the surface is asked again; `in_use` as in [`FrameSlots::ask`].
+    fn again(&self, in_use: bool) -> Instant {
+        let pause = if in_use {
+            self.pause
+        } else {
+            self.pause.min(LONGEST_PAUSE_AWAY)
+        };
+        self.at + pause
+    }
 }
 
 /// Decides, pass by pass, whether one surface is asked for a frame.
@@ -102,7 +121,8 @@ pub struct FrameSlots {
 
 impl FrameSlots {
     /// Whether to ask the surface for a frame at `now`, its window looking like `look`.
-    pub fn ask(&self, now: Instant, look: &WindowLook) -> Ask {
+    /// `in_use`: the user works in the app, one of its windows has the keyboard focus.
+    pub fn ask(&self, now: Instant, look: &WindowLook, in_use: bool) -> Ask {
         if !self.presented {
             return Ask::Frame;
         }
@@ -114,15 +134,15 @@ impl FrameSlots {
             return Ask::Frame;
         }
         match &self.starved {
-            Some(starved) if starved.look == *look && now < starved.again => Ask::Leave {
-                again: Some(starved.again - now),
+            Some(starved) if starved.look == *look && now < starved.again(in_use) => Ask::Leave {
+                again: Some(starved.again(in_use) - now),
             },
             _ => Ask::Frame,
         }
     }
 
     /// The surface was asked for a frame at `now` and answered after `waited`. Returns for how
-    /// long the surface is left alone from now on, when it kept the pass waiting.
+    /// long at most the surface is left alone from now on, when it kept the pass waiting.
     pub fn asked(&mut self, now: Instant, waited: Duration, look: WindowLook) -> Option<Duration> {
         if waited < STARVED_WAIT {
             self.starved = None;
@@ -134,7 +154,8 @@ impl FrameSlots {
             .min(LONGEST_PAUSE);
         self.starved = Some(Starved {
             times,
-            again: now + pause,
+            at: now,
+            pause,
             look,
         });
         Some(pause)

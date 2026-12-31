@@ -29,7 +29,7 @@ fn starved(times: usize) -> (FrameSlots, Instant, Vec<Duration>) {
     let mut now = Instant::now();
     let mut pauses = Vec::new();
     for _ in 0..times {
-        assert_eq!(slots.ask(now, &shown()), Ask::Frame, "a due surface is asked");
+        assert_eq!(slots.ask(now, &shown(), true), Ask::Frame, "a due surface is asked");
         let pause = slots.asked(now, STARVED_WAIT, shown());
         pauses.push(pause.expect("a wait that long is the surface taking no frame"));
         now += pauses[pauses.len() - 1];
@@ -42,36 +42,36 @@ fn starved(times: usize) -> (FrameSlots, Instant, Vec<Duration>) {
 fn a_new_window_is_drawn_before_it_shows_and_a_hidden_one_is_left_alone() {
     let mut slots = FrameSlots::default();
     let now = Instant::now();
-    assert_eq!(slots.ask(now, &hidden()), Ask::Frame);
+    assert_eq!(slots.ask(now, &hidden(), true), Ask::Frame);
     assert_eq!(slots.asked(now, Duration::ZERO, hidden()), None);
     slots.presented();
     // nothing but showing again brings it back: there is no time to wait for
-    assert_eq!(slots.ask(now, &hidden()), Ask::Leave { again: None });
+    assert_eq!(slots.ask(now, &hidden(), true), Ask::Leave { again: None });
     let much_later = now + Duration::from_secs(3600);
-    assert_eq!(slots.ask(much_later, &hidden()), Ask::Leave { again: None });
+    assert_eq!(slots.ask(much_later, &hidden(), true), Ask::Leave { again: None });
     // not even the focus: a hidden window can hold it
     let focused = WindowLook {
         focused: true,
         ..hidden()
     };
-    assert_eq!(slots.ask(now, &focused), Ask::Leave { again: None });
-    assert_eq!(slots.ask(now, &shown()), Ask::Frame);
+    assert_eq!(slots.ask(now, &focused, true), Ask::Leave { again: None });
+    assert_eq!(slots.ask(now, &shown(), true), Ask::Frame);
 }
 
 #[test]
 fn a_surface_that_kept_the_pass_waiting_is_left_alone_until_it_is_due() {
     let (slots, at, pauses) = starved(1);
     let pause = pauses[0];
-    let Ask::Leave { again: Some(again) } = slots.ask(at, &shown()) else {
+    let Ask::Leave { again: Some(again) } = slots.ask(at, &shown(), true) else {
         panic!("the surface was asked again in the next pass");
     };
     assert_eq!(again, pause, "the pass is told when the surface is due");
     let later = at + pause / 2;
-    let Ask::Leave { again: Some(left) } = slots.ask(later, &shown()) else {
+    let Ask::Leave { again: Some(left) } = slots.ask(later, &shown(), true) else {
         panic!("the surface was asked before it was due");
     };
     assert!(left < again, "the time left shrinks: {left:?} after {again:?}");
-    assert_eq!(slots.ask(at + pause, &shown()), Ask::Frame);
+    assert_eq!(slots.ask(at + pause, &shown(), true), Ask::Frame);
 }
 
 #[test]
@@ -88,10 +88,10 @@ fn the_pause_grows_with_every_wait_in_a_row_and_stops_growing() {
 fn a_frame_that_came_in_time_ends_it() {
     let (mut slots, at, pauses) = starved(3);
     let due = at + pauses[2];
-    assert_eq!(slots.ask(due, &shown()), Ask::Frame);
+    assert_eq!(slots.ask(due, &shown(), true), Ask::Frame);
     assert_eq!(slots.asked(due, STARVED_WAIT / 2, shown()), None);
     assert_eq!(slots.times_starved(), 0);
-    assert_eq!(slots.ask(due, &shown()), Ask::Frame);
+    assert_eq!(slots.ask(due, &shown(), true), Ask::Frame);
     // and the next wait starts from the shortest pause again
     assert_eq!(slots.asked(due, STARVED_WAIT, shown()), Some(pauses[0]));
 }
@@ -99,7 +99,7 @@ fn a_frame_that_came_in_time_ends_it() {
 #[test]
 fn a_window_the_user_works_in_is_asked_in_every_pass() {
     let (mut slots, at, _) = starved(4);
-    assert!(matches!(slots.ask(at, &shown()), Ask::Leave { again: Some(_) }));
+    assert!(matches!(slots.ask(at, &shown(), true), Ask::Leave { again: Some(_) }));
     let focused = WindowLook {
         focused: true,
         ..shown()
@@ -109,21 +109,21 @@ fn a_window_the_user_works_in_is_asked_in_every_pass() {
         ..shown()
     };
     for look in [focused, pointed_at] {
-        assert_eq!(slots.ask(at, &look), Ask::Frame, "{look:?}");
+        assert_eq!(slots.ask(at, &look, true), Ask::Frame, "{look:?}");
     }
     // also when it kept the pass waiting again while the user was in it
     assert!(slots.asked(at, STARVED_WAIT, focused).is_some());
-    assert_eq!(slots.ask(at, &focused), Ask::Frame);
+    assert_eq!(slots.ask(at, &focused, true), Ask::Frame);
     // once the user has left, it is asked one more time and then left alone
-    assert_eq!(slots.ask(at, &shown()), Ask::Frame);
+    assert_eq!(slots.ask(at, &shown(), true), Ask::Frame);
     assert!(slots.asked(at, STARVED_WAIT, shown()).is_some());
-    assert!(matches!(slots.ask(at, &shown()), Ask::Leave { again: Some(_) }));
+    assert!(matches!(slots.ask(at, &shown(), true), Ask::Leave { again: Some(_) }));
 }
 
 #[test]
 fn a_window_that_changes_is_asked_at_once() {
     let (slots, at, _) = starved(4);
-    assert!(matches!(slots.ask(at, &shown()), Ask::Leave { again: Some(_) }));
+    assert!(matches!(slots.ask(at, &shown(), true), Ask::Leave { again: Some(_) }));
     let changes = [
         WindowLook {
             position: Some((101, 100)),
@@ -144,10 +144,10 @@ fn a_window_that_changes_is_asked_at_once() {
         },
     ];
     for look in changes {
-        assert_eq!(slots.ask(at, &look), Ask::Frame, "{look:?}");
+        assert_eq!(slots.ask(at, &look, true), Ask::Frame, "{look:?}");
     }
     // hiding it is no reason to draw it
-    assert_eq!(slots.ask(at, &hidden()), Ask::Leave { again: None });
+    assert_eq!(slots.ask(at, &hidden(), true), Ask::Leave { again: None });
 }
 
 #[test]
@@ -157,7 +157,7 @@ fn a_window_that_changed_and_still_takes_no_frame_waits_from_its_new_look() {
         position: Some((500, 100)),
         ..shown()
     };
-    assert_eq!(slots.ask(at, &moved), Ask::Frame);
+    assert_eq!(slots.ask(at, &moved, true), Ask::Frame);
     let pause = slots
         .asked(at, STARVED_WAIT, moved)
         .expect("it still takes no frame");
@@ -165,9 +165,37 @@ fn a_window_that_changed_and_still_takes_no_frame_waits_from_its_new_look() {
         pause >= pauses[1],
         "a change does not start the pauses over: {pause:?} after {pauses:?}"
     );
-    assert!(matches!(slots.ask(at, &moved), Ask::Leave { again: Some(_) }));
+    assert!(matches!(slots.ask(at, &moved, true), Ask::Leave { again: Some(_) }));
     // back where it was is a change again
-    assert_eq!(slots.ask(at, &shown()), Ask::Frame);
+    assert_eq!(slots.ask(at, &shown(), true), Ask::Frame);
+}
+
+#[test]
+fn while_the_user_is_away_from_the_app_no_window_is_left_alone_for_long() {
+    // often enough for the longest pause
+    let (slots, at, pauses) = starved(12);
+    let pause = pauses[pauses.len() - 1];
+    // the user leaving the app is no reason to ask at once: the wait is as long as before
+    assert!(matches!(slots.ask(at, &shown(), false), Ask::Leave { again: Some(_) }));
+    // but the window is asked long before the pause is over, which holds while the user works in the app
+    let Ask::Leave { again: Some(away) } = slots.ask(at, &shown(), false) else {
+        panic!("left alone");
+    };
+    assert!(away < pause / 4, "{away:?} of {pause:?}");
+    assert_eq!(slots.ask(at + away, &shown(), false), Ask::Frame);
+    assert!(matches!(slots.ask(at + away, &shown(), true), Ask::Leave { again: Some(_) }));
+    // a first wait is short already: being away makes none longer
+    let (first, at, pauses) = starved(1);
+    assert_eq!(slots_again(&first, at, false), slots_again(&first, at, true));
+    assert_eq!(slots_again(&first, at, true), Some(pauses[0]));
+}
+
+/// For how long the surface is left alone at `at`.
+fn slots_again(slots: &FrameSlots, at: Instant, in_use: bool) -> Option<Duration> {
+    match slots.ask(at, &shown(), in_use) {
+        Ask::Leave { again } => again,
+        Ask::Frame => None,
+    }
 }
 
 #[test]
