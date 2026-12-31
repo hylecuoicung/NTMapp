@@ -709,6 +709,8 @@ impl DockPanels<PanelKind> for FilmPanels<'_> {
                 crate::app::clicked_keys::note_canvas(ui.ctx(), child.scope_id());
             }
         }
+        // NTMapp: each panel is timed for the record of slow frames.
+        let _part = crate::slow_frames::part(panel.title());
         panels::show(self.app, &mut child, *panel, rect);
         // The body fills its frame; allocating it lets a floated panel take its full size.
         ui.allocate_rect(rect, Sense::hover());

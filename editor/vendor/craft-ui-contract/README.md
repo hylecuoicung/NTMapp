@@ -61,6 +61,10 @@ revisions of craft-libs.
   field under the pointer went on into it: the number changed, the typed one was gone, and the edit was never closed,
   so that an Esc much later took back all that was done since. craft-libs `main` has its own rule for fields that do not
   show since a later revision. `effect_rows_ui.rs` of the editor's interface tests covers it.
+- `src/runtime/windows/viewport.rs` (and its name in `src/runtime/windows.rs`), our own: what showing each window
+  of a mount took (its pass, its painting and the wait for its frame) is noted, with whether the app's state hides
+  the window, for the app to take (`take_window_times`). The editor writes it into its record of slow frames
+  (`crates/ui-egui/src/slow_frames.rs`); nothing else reads it, and no more than 64 are kept.
 
 ## When the folder can go
 

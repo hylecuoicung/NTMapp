@@ -72,7 +72,7 @@ fn perf_stats_reports_playback_frames_and_decode() {
         ("decode", &["cacheHitRate", "samplesDecoded", "decodeMs"][..]),
         ("playback", &["shown", "dropped", "dropRate"][..]),
         ("frames", &["jobs", "cancelled", "requestHitRate", "workers", "queued"][..]),
-        ("ui", &["fps", "frameMs"][..]),
+        ("ui", &["fps", "frameMs", "slowFrames"][..]),
     ] {
         for k in keys {
             assert!(!v[section][k].is_null(), "{section}.{k} missing in {v}");
